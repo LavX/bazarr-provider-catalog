@@ -1,0 +1,45 @@
+{
+  "bundle_sha256": "fdf585bd3fb7bceb8c8479eab8bd93d5dcaef08c40f61415440024254247e3f9",
+  "dependencies": {
+    "requirements": []
+  },
+  "description": "Solves Cloudflare challenges for subtitle providers inside an isolated managed container.",
+  "endpoints": [],
+  "files": {
+    "README.md": "07241faa8b8267a3a16e1987b36bb854c6a76b79c9c9972c7db5cc66504e1744"
+  },
+  "id": "flaresolverr",
+  "kind": "service",
+  "kind_api": "bazarr.service.v1",
+  "min_host_version": "2.8.0",
+  "name": "FlareSolverr",
+  "permissions": [
+    "docker",
+    "network"
+  ],
+  "platforms": [
+    "linux-x86_64",
+    "linux-aarch64",
+    "linux-armv7l",
+    "linux-i686"
+  ],
+  "provides": [
+    "flaresolverr.v1"
+  ],
+  "requires": [],
+  "runtime": {
+    "artifact": "oci",
+    "image": "ghcr.io/flaresolverr/flaresolverr",
+    "index_digest": "sha256:c80ae007ce2ccdcd217a12426e4f039ef763ff90738c808d38810c3e59323767",
+    "process": "daemon"
+  },
+  "schema_version": 2,
+  "source": {
+    "commit": "0000000000000000000000000000000000000000",
+    "path": "plugins/flaresolverr",
+    "ref": "main",
+    "repo": "LavX/bazarr-provider-catalog",
+    "type": "github"
+  },
+  "version": "3.5.2"
+}
