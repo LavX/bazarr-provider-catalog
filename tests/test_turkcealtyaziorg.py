@@ -316,6 +316,54 @@ class TurkceAltyaziSearchTests(unittest.TestCase):
         self.assertIn("series_imdb_id", results[0]["matches"])
         self.assertIn("episode", results[0]["matches"])
 
+    def test_episode_search_survives_stray_closing_span(self):
+        # Raw HTML from cloudscraper can contain a stray </span> inside div.alisim
+        # or between div.alisim and div.aldil (LavX/bazarr#928); _TreeBuilder must
+        # not pop ancestor containers when closing an unopened tag.
+        html_body = _episode_search_page().replace(
+            b'<div class="alisim"><div class="fl"><a href="/serie/200/s01e02.html">Episode subtitle</a></div></div>',
+            b'<div class="alisim"><div class="fl"><a href="/serie/200/s01e02.html">Episode subtitle</a></span></div></div></span>',
+        ).replace(
+            b'<div class="alisim"><div class="fl"><a href="/serie/201/season-pack.html">Season pack</a></div></div>',
+            b'<div class="alisim"><div class="fl"><a href="/serie/201/season-pack.html">Season pack</a></div></span></div>',
+        )
+        video = {"kind": "episode", "series": "Example", "series_imdb_id": "tt0903747", "season": 1, "episode": 2}
+
+        parsed = self.mod.parse_search_page(html_body, video)
+        self.assertEqual(len(parsed), 2)
+        self.assertEqual(parsed[0]["language"], "eng")
+        self.assertEqual(parsed[0]["uploader"], "episode-uploader")
+        self.assertIn("HDTV-GROUP", parsed[0]["release_info"])
+        self.assertEqual(parsed[1]["language"], "tur")
+        self.assertEqual(parsed[1]["uploader"], "pack-uploader")
+        self.assertIn("BDRip-GROUP", parsed[1]["release_info"])
+
+        provider = self.mod.TurkceAltyaziOrgProvider()
+        provider._http_get = lambda url, headers, cookies, timeout=30, allow_redirects=True, config=None: self.mod.HttpResponse(
+            200, b"home" if url == "https://turkcealtyazi.org" else html_body, {}
+        )
+        results = provider.search(video, [{"alpha3": "eng"}, {"alpha3": "tur"}], {})
+        self.assertEqual([item["language"]["alpha3"] for item in results], ["eng", "tur"])
+        self.assertEqual(results[0]["display"]["uploader"], "episode-uploader")
+        self.assertIn("HDTV-GROUP", results[0]["release_info"])
+        self.assertEqual(results[1]["display"]["uploader"], "pack-uploader")
+        self.assertIn("BDRip-GROUP", results[1]["release_info"])
+        self.assertTrue(results[1]["provider_payload"]["is_pack"])
+
+    def test_tree_builder_ignores_void_end_tag_and_unwinds_unclosed_inner_tag(self):
+        root = self.mod._parse_html(
+            b"<html><body>"
+            b'<div class="outer"><img src="/x.png"></img><br></br><span><b>text</div>'
+            b'<div class="sibling">after</div>'
+            b"</body></html>"
+        )
+        body = root.first_descendant("body")
+        self.assertIsNotNone(body)
+        div_classes = [tuple(child.classes()) for child in body.children if child.tag == "div"]
+        self.assertEqual(div_classes, [("outer",), ("sibling",)])
+        outer = body.first_descendant("div", {"outer"})
+        self.assertEqual(outer.first_descendant("b").text(), "text")
+
     def test_search_returns_empty_for_not_found_meta(self):
         provider = self.mod.TurkceAltyaziOrgProvider()
         provider._http_get = lambda url, headers, cookies, timeout=30, allow_redirects=True, config=None: self.mod.HttpResponse(
