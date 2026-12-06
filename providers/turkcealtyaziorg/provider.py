@@ -833,6 +833,10 @@ class _TreeBuilder(HTMLParser):
 
     def handle_endtag(self, tag):
         wanted = tag.lower()
+        if wanted in self.VOID_TAGS:
+            return
+        if not any(node.tag == wanted for node in self.stack[1:]):
+            return
         while len(self.stack) > 1:
             node = self.stack.pop()
             if node.tag == wanted:
