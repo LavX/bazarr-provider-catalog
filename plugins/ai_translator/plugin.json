@@ -60,10 +60,10 @@
       },
       {
         "hashes": [
-          "sha256:e15835357a6bf56357244d50efc8830e0ac9fcc7c158f34570be4ecac2de867a"
+          "sha256:0d4c80655e89eb8cec82b54c3736a30db3cd7da629802c02285065ef515c80e0"
         ],
         "name": "lavx-ai-subtitle-translator",
-        "version": "2.2.0rc2"
+        "version": "2.2.0"
       },
       {
         "hashes": [
@@ -129,8 +129,9 @@
       }
     ]
   },
-  "description": "Translate subtitles with OpenRouter, Google Gemini, or an OpenAI-compatible server.",
+  "description": "Translate subtitles with Claude (Anthropic), OpenRouter, Google Gemini, or an OpenAI-compatible server.",
   "endpoints": [
+    "https://api.anthropic.com:443",
     "https://generativelanguage.googleapis.com:443",
     "https://openrouter.ai:443"
   ],
@@ -168,6 +169,134 @@
   "schema_version": 2,
   "settings": {
     "backend_types": {
+      "anthropic": {
+        "endpoints": [
+          "https://api.anthropic.com:443"
+        ],
+        "fields": [
+          {
+            "choices": [],
+            "default": null,
+            "destination": false,
+            "group": null,
+            "help": null,
+            "help_url": "https://console.anthropic.com/settings/keys",
+            "key": "api_key",
+            "label": "API key",
+            "max": null,
+            "min": null,
+            "required": true,
+            "secret": true,
+            "type": "secret"
+          },
+          {
+            "choices": [],
+            "default": "claude-haiku-4-5",
+            "destination": false,
+            "group": null,
+            "help": null,
+            "help_url": null,
+            "key": "model",
+            "label": "Model",
+            "max": null,
+            "min": null,
+            "required": false,
+            "secret": false,
+            "type": "options"
+          },
+          {
+            "choices": [],
+            "default": 0.3,
+            "destination": false,
+            "group": null,
+            "help": null,
+            "help_url": null,
+            "key": "temperature",
+            "label": "Temperature",
+            "max": 1,
+            "min": 0,
+            "required": false,
+            "secret": false,
+            "type": "number"
+          },
+          {
+            "choices": [],
+            "default": 100,
+            "destination": false,
+            "group": null,
+            "help": null,
+            "help_url": null,
+            "key": "batch_size",
+            "label": "Lines per request",
+            "max": 300,
+            "min": 10,
+            "required": false,
+            "secret": false,
+            "type": "integer"
+          },
+          {
+            "choices": [],
+            "default": 2,
+            "destination": false,
+            "group": null,
+            "help": null,
+            "help_url": null,
+            "key": "parallel_batches",
+            "label": "Requests in parallel",
+            "max": 10,
+            "min": 1,
+            "required": false,
+            "secret": false,
+            "type": "integer"
+          },
+          {
+            "choices": [],
+            "default": 8192,
+            "destination": false,
+            "group": null,
+            "help": null,
+            "help_url": null,
+            "key": "max_tokens",
+            "label": "Output budget per request",
+            "max": 64000,
+            "min": 256,
+            "required": false,
+            "secret": false,
+            "type": "integer"
+          },
+          {
+            "choices": [],
+            "default": 0.0,
+            "destination": false,
+            "group": null,
+            "help": "Optional. Set input and output prices so the budget tracks each call.",
+            "help_url": null,
+            "key": "price_input_per_million",
+            "label": "Input price (USD per 1M tokens)",
+            "max": 100000,
+            "min": 0,
+            "required": false,
+            "secret": false,
+            "type": "number"
+          },
+          {
+            "choices": [],
+            "default": 0.0,
+            "destination": false,
+            "group": null,
+            "help": null,
+            "help_url": null,
+            "key": "price_output_per_million",
+            "label": "Output price (USD per 1M tokens)",
+            "max": 100000,
+            "min": 0,
+            "required": false,
+            "secret": false,
+            "type": "number"
+          }
+        ],
+        "label": "Claude (Anthropic)"
+      },
       "gemini": {
         "endpoints": [
           "https://generativelanguage.googleapis.com:443"
@@ -838,5 +967,5 @@
     "repo": "LavX/bazarr-provider-catalog",
     "type": "github"
   },
-  "version": "2.2.0rc2"
+  "version": "2.2.0"
 }
