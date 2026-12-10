@@ -451,13 +451,10 @@ class LegacyCatalogTests(PluginFeedTestCase):
 
 
 class SignedFeedBodyTests(PluginFeedTestCase):
-    def test_the_ai_translator_feed_declares_the_smartfast_order_constraint(self):
-        body = cli.build_signed_feed(ROOT, "beta")
-        manifest = next(item["manifest"] for item in body["plugins"] if item["manifest"]["id"] == "ai_translator")
-        fields = manifest["settings"]["backend_types"]["openrouter"]["fields"]
-        order = next(field for field in fields if field["key"] == "provider_order")
-        self.assertEqual(order["forbidden_if"], {"key": "routing", "equals": "smartfast"})
-        self.assertEqual(order["max_items"], 20)
+    def test_the_repo_publishes_no_non_provider_plugins(self):
+        for channel in cli.SIGNED_FEED_CHANNELS:
+            body = cli.build_signed_feed(ROOT, channel)
+            self.assertEqual(body["plugins"], [])
 
     def test_the_fixture_is_never_published_from_the_repo(self):
         self.assertFalse((ROOT / "plugins" / FIXTURE).exists())
