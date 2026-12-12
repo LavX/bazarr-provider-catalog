@@ -191,12 +191,12 @@ class SdkCliTests(unittest.TestCase):
         result = self.run_cli("runtime-matrix")
         matrix = json.loads(result.stdout)
 
-        self.assertEqual(matrix["python_requires"], ">=3.12,<3.15")
-        self.assertEqual(matrix["python_versions"], ["3.12", "3.13", "3.14"])
-        self.assertEqual(matrix["abi_tags"], ["cp312", "cp313", "cp314", "abi3"])
+        self.assertEqual(matrix["python_requires"], ">=3.13,<3.16")
+        self.assertEqual(matrix["python_versions"], ["3.13", "3.14", "3.15"])
+        self.assertEqual(matrix["abi_tags"], ["cp313", "cp314", "cp315", "abi3"])
         self.assertIn("cp311-abi3", matrix["wheel_coverage"])
         self.assertIn("py3-none-any", matrix["wheel_coverage"])
-        self.assertNotIn("3.11", result.stdout)
+        self.assertNotIn("3.12", result.stdout)
 
     def test_validate_rejects_underhashed_multiwheel_dependency(self):
         from sdk import cli as sdk_cli
@@ -235,8 +235,8 @@ class SdkCliTests(unittest.TestCase):
     def test_readme_python_badge_matches_runtime_matrix(self):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
 
-        self.assertIn("Python-3.12%20to%203.14", readme)
-        self.assertNotIn("Python-3.11%2B", readme)
+        self.assertIn("Python-3.13%20to%203.15", readme)
+        self.assertNotIn("Python-3.12%20to%203.14", readme)
 
     def test_build_catalog_matches_checked_in_catalog(self):
         result = self.run_cli("build-catalog", "--stdout")
