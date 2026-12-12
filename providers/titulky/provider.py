@@ -41,7 +41,6 @@ _DIV_OPEN_RE = re.compile(rb"<div\b(?P<attrs>[^<>]*)>", re.I)
 _HREF_ATTR_RE = re.compile(rb"""\bhref\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)')""", re.I)
 _CLASS_ATTR_RE = re.compile(rb"""\bclass\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)')""", re.I)
 _ULOZIL_TOKEN_RE = re.compile(rb"\bulozil\b", re.I)
-_FPS_VALUE_RE = re.compile(rb"(?<!\d)(?P<fps>\d+(?:[,.]\d+)?)\s*FPS", re.I)
 _SPAN_RE = re.compile(rb"<span\b[^>]*>(?P<value>.*?)</span>", re.I | re.S)
 _ID_RE = re.compile(r"id=(\d+)")
 _TAG_RE = re.compile(rb"<[^>]+>")
@@ -292,6 +291,34 @@ def _first_anchor(data):
     return None
 
 
+def _find_fps_value(data, lower, start):
+    pos = start
+    while True:
+        fps_idx = lower.find(b"fps", pos)
+        if fps_idx < 0:
+            return None
+        pos = fps_idx + 3
+        idx = fps_idx - 1
+        while idx >= start and data[idx:idx + 1].isspace():
+            idx -= 1
+        end = idx + 1
+        while idx >= start and 48 <= data[idx] <= 57:
+            idx -= 1
+        if (
+            idx >= start
+            and data[idx:idx + 1] in (b".", b",")
+            and idx > start
+            and 48 <= data[idx - 1] <= 57
+            and idx + 1 < end
+        ):
+            idx -= 1
+            while idx >= start and 48 <= data[idx] <= 57:
+                idx -= 1
+        raw = data[idx + 1:end]
+        if raw and 48 <= raw[0] <= 57:
+            return _float(_decode(raw).replace(",", "."))
+
+
 def parse_fps(body):
     data = body or b""
     lower = data.lower()
@@ -302,10 +329,7 @@ def parse_fps(body):
         mr_idx = lower.find(b"movieroll.png", match.end())
         if mr_idx < 0:
             return None
-        fps_match = _FPS_VALUE_RE.search(data, mr_idx + len(b"movieroll.png"))
-        if not fps_match:
-            return None
-        return _float(_decode(fps_match.group("fps")).replace(",", "."))
+        return _find_fps_value(data, lower, mr_idx + len(b"movieroll.png"))
     return None
 
 

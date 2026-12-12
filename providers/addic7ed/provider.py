@@ -836,10 +836,34 @@ def _episode_numbers(value):
 
 
 def _has_incomplete_status(texts):
-    for text in texts:
-        match = re.search(r"(?<!\d)(\d+(?:\.\d+)?)\s*%", str(text or ""))
-        if match and float(match.group(1)) < 100:
-            return True
+    for raw in texts:
+        text = str(raw or "")
+        pos = 0
+        while True:
+            pct = text.find("%", pos)
+            if pct < 0:
+                break
+            pos = pct + 1
+            idx = pct - 1
+            while idx >= 0 and text[idx].isspace():
+                idx -= 1
+            end = idx + 1
+            while idx >= 0 and text[idx].isascii() and text[idx].isdigit():
+                idx -= 1
+            if (
+                idx >= 0
+                and text[idx] == "."
+                and idx > 0
+                and text[idx - 1].isascii()
+                and text[idx - 1].isdigit()
+                and idx + 1 < end
+            ):
+                idx -= 1
+                while idx >= 0 and text[idx].isascii() and text[idx].isdigit():
+                    idx -= 1
+            num_str = text[idx + 1:end]
+            if num_str and num_str[0].isdigit() and float(num_str) < 100:
+                return True
     return False
 
 

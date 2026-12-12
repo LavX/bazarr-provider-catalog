@@ -435,13 +435,32 @@ def _member_has_bare_episode(name, episode):
     return bool(re.search(rf"\be0*{episode}(?!\d)", text))
 
 
+def _has_nxm_token(text):
+    pos = 0
+    length = len(text)
+    while True:
+        idx = text.find("x", pos)
+        if idx < 0:
+            return False
+        pos = idx + 1
+        if (
+            idx > 0
+            and idx + 1 < length
+            and text[idx - 1].isascii()
+            and text[idx - 1].isdigit()
+            and text[idx + 1].isascii()
+            and text[idx + 1].isdigit()
+        ):
+            return True
+
+
 def _member_has_season_episode_token(name):
     # True when a member carries an explicit season+episode token (SxxEyy / NxNN): the pack
     # names episodes with their season, so a season-blind bare-eNN match would be unsafe.
     text = _normalize(os.path.basename(name))
     return bool(
         re.search(r"\bs\d+[\s._-]*e\d+(?!\d)", text)
-        or re.search(r"(?<!\d)\d+x\d+(?!\d)", text)
+        or _has_nxm_token(text)
     )
 
 

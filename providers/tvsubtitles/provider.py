@@ -101,7 +101,6 @@ _ROW_RE = re.compile(rb"<tr\b[^>]*>(?P<body>.*?)</tr>", re.I | re.S)
 _CELL_RE = re.compile(rb"<td\b[^>]*>(?P<body>.*?)</td>", re.I | re.S)
 _SHOW_YEAR_RE = re.compile(rb"\b(?P<year>\d{4})(?:\s*-\s*\d{4})?\b")
 _EPISODE_PAGE_RE = re.compile(rb"episode-(?P<id>\d+)\.html", re.I)
-_EPISODE_NUMBER_RE = re.compile(rb"(?<!\d)(\d+)\s*x\s*(\d+)", re.I)
 _FLAG_RE = re.compile(rb"flags/(?P<flag>[a-z]{2})\.(?:gif|png)", re.I)
 _H5_RE = re.compile(rb"<h5\b[^>]*>(?P<body>.*?)</h5>", re.I | re.S)
 _SCRIPT_VAR_RE = re.compile(rb"var\s+s(?P<num>\d+)\s*=\s*['\"](?P<value>[^'\"]+)['\"]", re.I)
@@ -205,16 +204,44 @@ def pick_show_id(suggestions, series, year=None):
     return None
 
 
+def _find_episode_number(data):
+    raw = data or b""
+    lower = raw.lower()
+    length = len(raw)
+    pos = 0
+    while True:
+        x_idx = lower.find(b"x", pos)
+        if x_idx < 0:
+            return None
+        pos = x_idx + 1
+        left_end = x_idx
+        while left_end > 0 and raw[left_end - 1:left_end].isspace():
+            left_end -= 1
+        left_start = left_end
+        while left_start > 0 and 48 <= raw[left_start - 1] <= 57:
+            left_start -= 1
+        if left_start == left_end:
+            continue
+        right_start = x_idx + 1
+        while right_start < length and raw[right_start:right_start + 1].isspace():
+            right_start += 1
+        right_end = right_start
+        while right_end < length and 48 <= raw[right_end] <= 57:
+            right_end += 1
+        if right_end == right_start:
+            continue
+        return int(raw[left_start:left_end]), int(raw[right_start:right_end])
+
+
 def parse_episode_ids(body):
     episode_ids = {}
     for row in _ROW_RE.finditer(body or b""):
         chunk = row.group("body")
-        episode_match = _EPISODE_NUMBER_RE.search(_strip_tags_bytes(chunk))
+        episode_pair = _find_episode_number(_strip_tags_bytes(chunk))
         page_match = _EPISODE_PAGE_RE.search(chunk)
-        if not episode_match or not page_match:
+        if not episode_pair or not page_match:
             continue
-        episode = int(episode_match.group(2))
-        episode_ids[episode] = _decode(page_match.group("id"))
+        episode_ids[episode_pair[1]] = _decode(page_match.group("id"))
     return episode_ids
 
 

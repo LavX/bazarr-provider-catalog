@@ -120,7 +120,7 @@ class RedosHardeningTests(unittest.TestCase):
 
         bad_digits = b"1" * 40000
         self.assertIsNone(
-            self._assert_fast("tvsubtitles._EPISODE_NUMBER_RE", mod._EPISODE_NUMBER_RE.search, bad_digits)
+            self._assert_fast("tvsubtitles._find_episode_number", mod._find_episode_number, bad_digits)
         )
 
         bad_spaces = (" " * 40000) + "Show"

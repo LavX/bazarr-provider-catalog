@@ -1235,6 +1235,21 @@ def select_best_result(results, imdb_id, query, year):
     return max(results, key=lambda item: _score_result(item, imdb_id, query, year))
 
 
+def _first_download_count(row):
+    text = row or ""
+    pos = 0
+    while True:
+        idx = text.find("x", pos)
+        if idx < 0:
+            return None
+        pos = idx + 1
+        start = idx
+        while start > 0 and text[start - 1].isascii() and text[start - 1].isdigit():
+            start -= 1
+        if start < idx:
+            return int(text[start:idx])
+
+
 def _parse_subtitle_rows(html_text, movie_url, language_url=None):
     # movie_url is the base row hrefs are resolved against; language_url is what
     # a row with no language of its own falls back to. They differ when a fetch
@@ -1252,7 +1267,7 @@ def _parse_subtitle_rows(html_text, movie_url, language_url=None):
         year_match = re.search(r"\((?P<year>\d{4})\)", title_text)
         release_name = _release_name_from_row(row, title_text)
 
-        download_match = re.search(r"(?<!\d)(?P<count>\d+)x", row)
+        download_count = _first_download_count(row)
         fps_match = re.search(
             r"""<span[^>]*class=["'][^"']*\bp\b[^"']*["'][^>]*>\s*(?P<fps>\d{2}\.\d{3})""",
             row,
@@ -1274,7 +1289,7 @@ def _parse_subtitle_rows(html_text, movie_url, language_url=None):
                 "filename": f"{release_name.replace(' ', '.')}.{suffix}.srt",
                 "release_name": release_name,
                 "uploader": _strip_tags(uploader_match.group("name")) if uploader_match else "anonymous",
-                "download_count": int(download_match.group("count")) if download_match else 0,
+                "download_count": download_count or 0,
                 "fps": float(fps_match.group("fps")) if fps_match else None,
                 "download_url": page_link,
                 "movie_year": int(year_match.group("year")) if year_match else None,

@@ -392,7 +392,41 @@ def _select_zip_member(body, season, episode):
 # Bare 1-3 digit episode numbers (fansubs anime members are named "Title - 08.ass",
 # not SxxExx), guarded so 720/264 cannot match inside 720p/x264.
 _MEMBER_NUMBER_RE = re.compile(r"(?<![a-z0-9])(\d+)(?![a-z0-9])")
-_MEMBER_RANGE_RE = re.compile(r"(?<![a-z0-9])(\d+)\s*-\s*(\d+)(?![a-z0-9])")
+
+
+def _is_ascii_alnum(ch):
+    return ("a" <= ch <= "z") or ("0" <= ch <= "9")
+
+
+def _iter_member_ranges(base):
+    pos = 0
+    length = len(base)
+    while True:
+        dash = base.find("-", pos)
+        if dash < 0:
+            break
+        pos = dash + 1
+        left_end = dash
+        while left_end > 0 and base[left_end - 1].isspace():
+            left_end -= 1
+        left_start = left_end
+        while left_start > 0 and base[left_start - 1].isascii() and base[left_start - 1].isdigit():
+            left_start -= 1
+        if left_start == left_end:
+            continue
+        if left_start > 0 and _is_ascii_alnum(base[left_start - 1]):
+            continue
+        right_start = dash + 1
+        while right_start < length and base[right_start].isspace():
+            right_start += 1
+        right_end = right_start
+        while right_end < length and base[right_end].isascii() and base[right_end].isdigit():
+            right_end += 1
+        if right_end == right_start:
+            continue
+        if right_end < length and _is_ascii_alnum(base[right_end]):
+            continue
+        yield base[left_start:left_end], base[right_start:right_end]
 
 
 def _parse_bounded_member_int(digits):
@@ -420,7 +454,7 @@ def _member_has_episode(name, season, episode):
     # matched on its bare episode number alone (S02E08 is not the S01E08 we want).
     if season is not None and _member_has_other_season_episode(base, season, episode):
         return False
-    for start, end in _MEMBER_RANGE_RE.findall(base):
+    for start, end in _iter_member_ranges(base):
         start_num = _parse_bounded_member_int(start)
         end_num = _parse_bounded_member_int(end)
         if start_num is not None and end_num is not None and start_num <= episode <= end_num:

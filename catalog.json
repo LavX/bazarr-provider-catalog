@@ -4,7 +4,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "1a1ea98b3d9e78e4b1b5214d96b77195dbb16fec6059ed97c89c8e4fdad3ab30",
+        "bundle_sha256": "7db27720e7edd1bdcb5353d564c40b6453e1836ac684f56bf216d56cfd3f0459",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -59,7 +59,7 @@
         "entry_class": "Addic7edProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "6ffca301a2af6c32e1e5d28f1ec2f25ac65da6ebb88776dd7a1d4075aca28b17"
+          "provider.py": "ba59a39937b7148576a5205471685f14e96ce54749b4d3e9ed485ba305acff05"
         },
         "languages": [
           "ara",
@@ -460,6 +460,286 @@
           "episode"
         ],
         "version": "0.1.8"
+      }
+    },
+    {
+      "manifest": {
+        "api_version": "bazarr.provider-hub.v1",
+        "bundle_sha256": "73852a0dd61564e92fa6d18f1f48548ef870c81942be731c16f268abd752875c",
+        "config_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "allow_any_source_language": {
+              "default": true,
+              "description": "Use any detected source language when none of the preferred source languages are available.",
+              "title": "Fall back to any other detected source language",
+              "type": "boolean"
+            },
+            "hi_fallback": {
+              "default": true,
+              "description": "Allow hearing-impaired local subtitle sources as fallback when translating for non-hearing-impaired targets.",
+              "title": "Use hearing-impaired source as fallback",
+              "type": "boolean"
+            },
+            "included_codecs": {
+              "default": "",
+              "description": "Comma-separated embedded subtitle codecs (subrip, ass, webvtt, mov_text). Leave empty to allow all.",
+              "title": "Allowed embedded codecs",
+              "type": "string"
+            },
+            "preferred_source_languages": {
+              "default": "en",
+              "description": "Comma-separated ISO 639-1 source language codes in priority order (e.g. en, es, de).",
+              "title": "Preferred source languages",
+              "type": "string"
+            },
+            "source_priority": {
+              "default": "external_first",
+              "description": "Order in which local external subtitle files and embedded subtitle tracks are chosen as the translation source.",
+              "enum": [
+                "external_first",
+                "embedded_first",
+                "external_only",
+                "embedded_only"
+              ],
+              "title": "Source preference",
+              "type": "string"
+            },
+            "timeout": {
+              "default": 600,
+              "description": "Embedded extraction and translation timeout in seconds.",
+              "maximum": 86400,
+              "minimum": 1,
+              "title": "Timeout (seconds)",
+              "type": "integer"
+            },
+            "verify_source_language": {
+              "default": true,
+              "description": "Inspect subtitle dialogue text to detect or verify the source language.",
+              "title": "Detect and verify source language from subtitle text",
+              "type": "boolean"
+            }
+          },
+          "required": [],
+          "type": "object"
+        },
+        "dependencies": {
+          "requirements": []
+        },
+        "description": "Translates an available local subtitle file or embedded subtitle track using your active Translation engine. Place above lower-priority providers to translate local tracks before falling back to them.",
+        "entry_class": "AutoTranslateProvider",
+        "entry_module": "provider",
+        "files": {
+          "provider.py": "921d25f21b7b1607dd09c7a1f496d5344d296beb146aac410680c29cf4020924"
+        },
+        "host_translation": true,
+        "languages": [
+          "aar",
+          "abk",
+          "afr",
+          "aka",
+          "amh",
+          "ara",
+          "arg",
+          "asm",
+          "ava",
+          "ave",
+          "aym",
+          "aze",
+          "bak",
+          "bam",
+          "bel",
+          "ben",
+          "bis",
+          "bod",
+          "bos",
+          "bre",
+          "bul",
+          "cat",
+          "ces",
+          "cha",
+          "che",
+          "chu",
+          "chv",
+          "cor",
+          "cos",
+          "cre",
+          "cym",
+          "dan",
+          "deu",
+          "div",
+          "dzo",
+          "ell",
+          "eng",
+          "epo",
+          "est",
+          "eus",
+          "ewe",
+          "fao",
+          "fas",
+          "fij",
+          "fin",
+          "fra",
+          "fry",
+          "ful",
+          "gla",
+          "gle",
+          "glg",
+          "glv",
+          "grn",
+          "guj",
+          "hat",
+          "hau",
+          "hbs",
+          "heb",
+          "her",
+          "hin",
+          "hmo",
+          "hrv",
+          "hun",
+          "hye",
+          "ibo",
+          "ido",
+          "iii",
+          "iku",
+          "ile",
+          "ina",
+          "ind",
+          "ipk",
+          "isl",
+          "ita",
+          "jav",
+          "jpn",
+          "kal",
+          "kan",
+          "kas",
+          "kat",
+          "kau",
+          "kaz",
+          "khm",
+          "kik",
+          "kin",
+          "kir",
+          "kom",
+          "kon",
+          "kor",
+          "kua",
+          "kur",
+          "lao",
+          "lat",
+          "lav",
+          "lim",
+          "lin",
+          "lit",
+          "ltz",
+          "lub",
+          "lug",
+          "mah",
+          "mal",
+          "mar",
+          "mkd",
+          "mlg",
+          "mlt",
+          "mon",
+          "mri",
+          "msa",
+          "mya",
+          "nau",
+          "nav",
+          "nbl",
+          "nde",
+          "ndo",
+          "nep",
+          "nld",
+          "nno",
+          "nob",
+          "nor",
+          "nya",
+          "oci",
+          "oji",
+          "ori",
+          "orm",
+          "oss",
+          "pan",
+          "pli",
+          "pol",
+          "por",
+          "por-BR",
+          "pus",
+          "que",
+          "roh",
+          "ron",
+          "run",
+          "rus",
+          "sag",
+          "san",
+          "sin",
+          "slk",
+          "slv",
+          "sme",
+          "smo",
+          "sna",
+          "snd",
+          "som",
+          "sot",
+          "spa",
+          "spa-MX",
+          "sqi",
+          "srd",
+          "srp",
+          "ssw",
+          "sun",
+          "swa",
+          "swe",
+          "tah",
+          "tam",
+          "tat",
+          "tel",
+          "tgk",
+          "tgl",
+          "tha",
+          "tir",
+          "ton",
+          "tsn",
+          "tso",
+          "tuk",
+          "tur",
+          "twi",
+          "uig",
+          "ukr",
+          "urd",
+          "uzb",
+          "ven",
+          "vie",
+          "vol",
+          "wln",
+          "wol",
+          "xho",
+          "yid",
+          "yor",
+          "zha",
+          "zho",
+          "zho-TW",
+          "zul"
+        ],
+        "name": "Auto Translate",
+        "provider_id": "autotranslate",
+        "schema_version": 1,
+        "secret_fields": [],
+        "source": {
+          "catalog_url": "https://github.com/LavX/bazarr-provider-catalog/blob/main/catalog.json",
+          "commit": "0000000000000000000000000000000000000000",
+          "path": "providers/autotranslate",
+          "ref": "main",
+          "repo": "LavX/bazarr-provider-catalog",
+          "trusted": true,
+          "type": "github"
+        },
+        "supported_media": [
+          "movie",
+          "episode"
+        ],
+        "version": "0.1.0"
       }
     },
     {
@@ -1551,7 +1831,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "72c1c9be09f04a4fe3d83015a8b29a919c608fe7b8efd86e548b5fc5d6e4b0dc",
+        "bundle_sha256": "f93ae1a2e8cb3c06a0f82258296734d043d994ab941799bbbee47080cb4797ea",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -1581,7 +1861,7 @@
         "entry_class": "FansubsProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "dbc51200b5978dcc8741a4f23bceaa7831fc48c84b574023eccae467cc9a9c84"
+          "provider.py": "398a0d88f595f9f7accebaa1a5990a0c0d80260f0e57aa4b67fde61574724f2b"
         },
         "languages": [
           "rus"
@@ -3640,7 +3920,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "5bbc05526d19a409a5d5499b6e6e3c5fcf8a34fb8fd6c036ea0b1c4e19536bc6",
+        "bundle_sha256": "5f35717ab4af99266857282fd9ce342e2c887f90100ef72da43b09c3cd0694dd",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -3976,7 +4256,7 @@
         "entry_class": "OpenSubtitlesOrgProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "65f0e1a78deb763ddb02e5764f69ccf57c73932762219a01a301f497de058ef0"
+          "provider.py": "48521590f7a75a0a8bbb83b3d1bd09b706296377429f01ee4c47a81a29ca6ecb"
         },
         "flaresolverr": true,
         "languages": [
@@ -7482,7 +7762,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "a7c1bcf1dc604d1b19d56144f33034876afe1681ad39df178562ef3347d0df77",
+        "bundle_sha256": "19eb9f01ded0054a442bbd450f369219edfa9feb29c7dc2641de3f6f78c81dd7",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -7512,7 +7792,7 @@
         "entry_class": "SuperSubtitlesProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "755b67d8569f3970b9c7a7614ef6955866cc6988dce7fb4179be24b09f6a6704"
+          "provider.py": "12076a0be7853b1de1d3b3082df56b81ee6ad18f587af78be0be268dab392a4f"
         },
         "languages": [
           "eng",
@@ -7681,7 +7961,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "972b0738ce295a2e0067957834d89c27f7887c8b4b2adb0d65c3344ff6bf95f1",
+        "bundle_sha256": "d389ad29b895d03c65022d2bee46f3e6c2c13e602ab62d4734bf7710a85fb6be",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -7737,7 +8017,7 @@
         "entry_class": "TitulkyProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "093368dc05f7469617498bb81cf1f5ea75f0a817de7680d5104969bff21f2259"
+          "provider.py": "8c3feb3829f2755152b2645b9a61134cc872e096fcc3408cd5a9884df8ae4380"
         },
         "languages": [
           "ces",
@@ -8229,7 +8509,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "2271672c280581727f3a8863ffd8626af9cc38f6a1c5c0a7b750558bc43ec3ad",
+        "bundle_sha256": "da8e5e3154d44558762faac9350cd7e7ac40cb56f635829804cd5d116af35a94",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -8259,7 +8539,7 @@
         "entry_class": "TvSubtitlesProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "3054b852493ec9d2a1f35ca34c1b0074396ce90945897ecafd53c4119c2e517a"
+          "provider.py": "141389a6df352c9087b36f38e1f6f7a1039cc4371d58a1a94faa479026a65a28"
         },
         "languages": [
           "ara",
