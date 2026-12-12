@@ -43,17 +43,17 @@ _ENTRY_MODULE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 ALLOWED_MEDIA = {"movie", "episode"}
 SUPPORTED_CONFIG_TYPES = {"string", "boolean", "number", "integer"}
 DISALLOWED_SCHEMA_KEYS = {"$ref", "oneOf", "anyOf", "allOf", "not", "items"}
-SUPPORTED_PYTHON_REQUIRES = ">=3.12,<3.15"
-SUPPORTED_PYTHON_VERSIONS = ("3.12", "3.13", "3.14")
-SUPPORTED_PYTHON_ABI_TAGS = ("cp312", "cp313", "cp314", "abi3")
+SUPPORTED_PYTHON_REQUIRES = ">=3.13,<3.16"
+SUPPORTED_PYTHON_VERSIONS = ("3.13", "3.14", "3.15")
+SUPPORTED_PYTHON_ABI_TAGS = ("cp313", "cp314", "cp315", "abi3")
 SUPPORTED_WHEEL_PLATFORM_TAGS = ("manylinux2014_x86_64", "manylinux2014_aarch64")
 WHEEL_COVERAGE_POLICY = (
     "Use a py3-none-any wheel when available. ABI-specific wheels must include "
-    "hashes for cp312, cp313, cp314, or a compatible stable-ABI wheel such as "
+    "hashes for cp313, cp314, cp315, or a compatible stable-ABI wheel such as "
     "cp311-abi3, on every Bazarr+ platform you support."
 )
 # Packages that ship ABI/platform-specific wheels and therefore must carry hashes
-# for more than one wheel (cp312/cp313/cp314 across manylinux x86_64 and aarch64,
+# for more than one wheel (cp313/cp314/cp315 across manylinux x86_64 and aarch64,
 # or a compatible abi3 wheel). A single hash means a pip --require-hashes install
 # fails on any worker that resolves a different wheel than the one pinned. Use
 # scripts/expand_wheel_hashes.py to regenerate the full set from PyPI.
@@ -210,7 +210,7 @@ def validate_dependency_lock(manifest_path, dependencies):
         if name in KNOWN_MULTIWHEEL_PACKAGES and len(hashes) < 2:
             raise CatalogError(
                 f"{manifest_path} dependency {name} ships ABI-specific wheels but pins only "
-                f"{len(hashes)} hash; include the cp312/cp313/cp314 manylinux x86_64+aarch64 "
+                f"{len(hashes)} hash; include the cp313/cp314/cp315 manylinux x86_64+aarch64 "
                 f"(or abi3) wheel hashes (run scripts/expand_wheel_hashes.py)"
             )
 
