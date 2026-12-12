@@ -72,7 +72,7 @@ _TAG_RE = re.compile(r"<[^>]+>")
 _BR_RE = re.compile(r"<br\s*/?>", re.I)
 _WS_RE = re.compile(r"\s+")
 _TR_RE = re.compile(r"<tr\b[^>]*>(?P<body>.*?)</tr>", re.I | re.S)
-_ANCHOR_RE = re.compile(r"<a\b(?P<attrs>[^>]*\bclass\s*=\s*['\"][^'\"]*(?:balon|selector)[^'\"]*['\"][^>]*)>(?P<title>.*?)</a>", re.I | re.S)
+_ANCHOR_OPEN_RE = re.compile(r"<a\b(?P<attrs>[^<>]*)>", re.I)
 _A_RE = re.compile(r"<a\b(?P<attrs>[^>]*)>(?P<body>.*?)</a>", re.I | re.S)
 _IMDB_ITEM_RE = re.compile(
     r"<a\b(?P<attrs>[^>]*\bclass\s*=\s*['\"][^'\"]*\bimdb-subtitle-item\b[^'\"]*['\"][^>]*)>(?P<body>.*?)</a>",
@@ -83,7 +83,6 @@ _FW_SPAN_RE = re.compile(
     r"<span\b(?P<attrs>[^>]*\bclass\s*=\s*['\"][^'\"]*\bfw-semibold\b[^'\"]*['\"][^>]*)>(?P<text>.*?)</span>",
     re.I | re.S,
 )
-_CLICK_RE = re.compile(r"<a\b[^>]*\bclass\s*=\s*['\"][^'\"]*click[^'\"]*['\"][^>]*>(?P<text>.*?)</a>", re.I | re.S)
 _SPAN_RE = re.compile(r"<span\b(?P<attrs>[^>]*)>(?P<text>.*?)</span>", re.I | re.S)
 _FORM_RE = re.compile(r"<form\b(?P<attrs>[^>]*)>(?P<body>.*?)</form>", re.I | re.S)
 _INPUT_RE = re.compile(r"<input\b(?P<attrs>[^>]*)>", re.I | re.S)
@@ -97,9 +96,9 @@ _META_REFRESH_RE = re.compile(
     r"""<meta\s+http-equiv=["']refresh["']\s+content=["'](?P<delay>\d+);\s*url=(?P<url>[^"']+)["']""",
     re.I,
 )
-_ANUBIS_CHALLENGE_RE = re.compile(
-    r"""<script\s+id=["']anubis_challenge["'][^>]*>\s*(?P<json>.*?)\s*</script>""",
-    re.I | re.S,
+_ANUBIS_CHALLENGE_OPEN_RE = re.compile(
+    r"""<script\s+id=["']anubis_challenge["'][^<>]*>""",
+    re.I,
 )
 
 
@@ -154,16 +153,31 @@ def _create_cloudscraper_session(user_agent=USER_AGENT):
         return _close_replaced_adapters(cloudscraper.create_scraper(**kwargs))
 
 
+def _first_anchor_with_class(html_text, tokens):
+    source = html_text or ""
+    lower = source.lower()
+    for match in _ANCHOR_OPEN_RE.finditer(source):
+        attrs = _attrs(match.group("attrs"))
+        cls = (attrs.get("class") or "").lower()
+        if not any(token in cls for token in tokens):
+            continue
+        end = lower.find("</a>", match.end())
+        if end < 0:
+            return None
+        return attrs, source[match.end():end]
+    return None
+
+
 def parse_imdb_results(body):
     text = _decode(body)
     rows = []
     seen = set()
     for tr_match in _TR_RE.finditer(text):
         row_html = tr_match.group("body")
-        anchor = _ANCHOR_RE.search(row_html)
+        anchor = _first_anchor_with_class(row_html, ("balon", "selector"))
         if not anchor:
             continue
-        attrs = _attrs(anchor.group("attrs"))
+        attrs, raw_title = anchor
         href = attrs.get("href") or ""
         if not href:
             continue
@@ -171,7 +185,7 @@ def parse_imdb_results(body):
         if page_url in seen:
             continue
         seen.add(page_url)
-        title = _strip_tags(anchor.group("title"))
+        title = _strip_tags(raw_title)
         notes = _strip_tags(html.unescape(attrs.get("content") or ""))
         release = notes or title
         rows.append(
@@ -697,11 +711,15 @@ def _extract_anubis_challenge(html_text):
             "delay": int(meta_match.group("delay")),
             "difficulty": 0,
         }
-    match = _ANUBIS_CHALLENGE_RE.search(html_text or "")
+    text = html_text or ""
+    match = _ANUBIS_CHALLENGE_OPEN_RE.search(text)
     if not match:
         return None
+    end = text.lower().find("</script>", match.end())
+    if end < 0:
+        return None
     try:
-        data = json.loads(match.group("json"))
+        data = json.loads(text[match.end():end].strip())
     except json.JSONDecodeError:
         return None
     challenge = data.get("challenge") or {}
@@ -982,8 +1000,8 @@ def _fps_from_row(row_html):
 
 
 def _uploader_from_row(row_html):
-    match = _CLICK_RE.search(row_html)
-    return _strip_tags(match.group("text")) if match else ""
+    anchor = _first_anchor_with_class(row_html, ("click",))
+    return _strip_tags(anchor[1]) if anchor else ""
 
 
 def _current_uploader_from_row(row_html):

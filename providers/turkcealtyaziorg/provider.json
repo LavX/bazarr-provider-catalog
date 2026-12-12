@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "1419ea2cbd497a7d15b06a49746b9fa8d38d7fc368640f5f7f3cb63afec75f2c",
+  "bundle_sha256": "52815257331f5c0fc8f786af5977d6b4a4dd8d075c4955330bfe2d0998cfc391",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -323,7 +323,7 @@
   "entry_class": "TurkceAltyaziOrgProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "d038e27013f25a3a3058075b7ebd27786ef0467821519b70ca54e3a41e16bae8"
+    "provider.py": "bfe44251680ba2ff07ee76f0b62e2d457aaa53e73b5cb709a046e9bb20303d6c"
   },
   "flaresolverr": true,
   "languages": [
@@ -349,5 +349,5 @@
     "movie",
     "episode"
   ],
-  "version": "0.1.10"
+  "version": "0.1.11"
 }

@@ -38,12 +38,11 @@ _MEDIA_ROW_RE = re.compile(
     r"<li\b[^>]*class=['\"](?P<class>[^'\"]*\b(?:serie|film)\b[^'\"]*)['\"][^>]*>(?P<body>.*?)</li>",
     re.I | re.S,
 )
-_ANCHOR_RE = re.compile(r"<a\b[^>]*href=['\"](?P<href>[^'\"]+)['\"][^>]*>(?P<body>.*?)</a>", re.I | re.S)
+_ANCHOR_OPEN_RE = re.compile(r"<a\b(?P<attrs>[^<>]*)>", re.I)
+_SPAN_OPEN_RE = re.compile(r"<span\b(?P<attrs>[^<>]*)>", re.I)
+_HREF_ATTR_RE = re.compile(r"""\bhref\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)')""", re.I)
+_CLASS_ATTR_RE = re.compile(r"""\bclass\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)')""", re.I)
 _H3_RE = re.compile(r"<h3\b[^>]*>(?P<body>.*?)</h3>", re.I | re.S)
-_SPAN_RE = re.compile(
-    r"<span\b[^>]*class=['\"](?P<class>[^'\"]+)['\"][^>]*>(?P<body>.*?)</span>",
-    re.I | re.S,
-)
 _ANY_SPAN_RE = re.compile(r"<span\b[^>]*>(?P<body>.*?)</span>", re.I | re.S)
 _ARCHIVE_RE = re.compile(
     r"<a\b(?=[^>]*href=['\"](?P<href>[^'\"]+)['\"])(?=[^>]*class=['\"][^'\"]*\bsubList\b[^'\"]*['\"])[^>]*>(?P<body>.*?)</a>",
@@ -73,6 +72,27 @@ _NAME_EXTENSIONS = frozenset(extension[1:] for extension in SUBTITLE_EXTENSIONS)
 _NAME_TOKEN_SPLIT_RE = re.compile(r"[^0-9A-Za-z]+")
 
 
+def _attr_val(attr_re, attrs):
+    match = attr_re.search(attrs or "")
+    if not match:
+        return ""
+    return match.group("dq") if match.group("dq") is not None else (match.group("sq") or "")
+
+
+def _first_anchor(html_text):
+    source = html_text or ""
+    lower = source.lower()
+    for match in _ANCHOR_OPEN_RE.finditer(source):
+        href = _attr_val(_HREF_ATTR_RE, match.group("attrs"))
+        if not href:
+            continue
+        end = lower.find("</a>", match.end())
+        if end < 0:
+            return None
+        return href, source[match.end():end]
+    return None
+
+
 def parse_search_results(body):
     text = _decode_html(body)
     rows = []
@@ -82,10 +102,11 @@ def parse_search_results(body):
         h3 = _H3_RE.search(match.group("body"))
         if not h3:
             continue
-        anchor = _ANCHOR_RE.search(h3.group("body"))
+        anchor = _first_anchor(h3.group("body"))
         if not anchor:
             continue
-        title, year, aliases = _title_from_heading(anchor.group("body"))
+        anchor_href, anchor_body = anchor
+        title, year, aliases = _title_from_heading(anchor_body)
         if not title:
             continue
         rows.append(
@@ -95,7 +116,7 @@ def parse_search_results(body):
                 "year": year,
                 "aliases": aliases,
                 "exact": bool(re.search(r"\bexact\b", class_name, re.I)),
-                "url": _absolute_url(anchor.group("href")),
+                "url": _absolute_url(anchor_href),
             }
         )
     return rows
@@ -559,10 +580,25 @@ def _archive_matches_episode(archive, video):
 
 
 def _span_fields(block):
+    source = block or ""
+    lower = source.lower()
     fields = {}
-    for match in _SPAN_RE.finditer(block or ""):
-        class_name = (match.group("class") or "").split()[0]
-        fields[class_name] = _strip_tags(match.group("body"))
+    pos = 0
+    while True:
+        match = _SPAN_OPEN_RE.search(source, pos)
+        if not match:
+            break
+        class_attr = _attr_val(_CLASS_ATTR_RE, match.group("attrs"))
+        if not class_attr:
+            pos = match.end()
+            continue
+        end = lower.find("</span>", match.end())
+        if end < 0:
+            break
+        parts = class_attr.split()
+        if parts:
+            fields[parts[0]] = _strip_tags(source[match.end():end])
+        pos = end + 7
     return fields
 
 

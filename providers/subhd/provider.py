@@ -85,7 +85,7 @@ _DOWN_BUTTON_RE = re.compile(
     re.I,
 )
 _FILE_RE = re.compile(rb'data-filename="(?P<filename>[^"]+)"', re.I)
-_TITLE_EN_RE = re.compile(rb"<b>Title</b>\s*(?::|\xef\xbc\x9a)\s*(?P<title>.*?)<br>", re.I | re.S)
+_TITLE_EN_LABEL_RE = re.compile(rb"<b>Title</b>\s*(?::|\xef\xbc\x9a)", re.I)
 _NON_ALNUM_RE = re.compile(r"[\W_]+", re.UNICODE)
 
 
@@ -218,16 +218,25 @@ def parse_search_results(html_bytes):
     return rows
 
 
+def _extract_en_title(html_bytes):
+    match = _TITLE_EN_LABEL_RE.search(html_bytes)
+    if not match:
+        return ""
+    end = html_bytes.lower().find(b"<br>", match.end())
+    if end < 0:
+        return ""
+    return _strip_tags(html_bytes[match.end():end])
+
+
 def parse_detail_page(html_bytes, detail_url):
     if not html_bytes:
         return {}
     button_match = _DOWN_BUTTON_RE.search(html_bytes)
     release_match = _RELEASE_RE.search(html_bytes)
-    title_match = _TITLE_EN_RE.search(html_bytes)
     files = [_decode(match.group("filename")) for match in _FILE_RE.finditer(html_bytes)]
     return {
         "subtitle_id": _decode(button_match.group("sid")) if button_match else None,
-        "media_title": _strip_tags(title_match.group("title")) if title_match else "",
+        "media_title": _extract_en_title(html_bytes),
         "release_info": _strip_tags(release_match.group("release")) if release_match else "",
         "languages": _languages_from_block(html_bytes),
         "format": _format_from_block(html_bytes),

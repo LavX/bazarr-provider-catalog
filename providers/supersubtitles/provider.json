@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "c4d9a986a0df6e3d84810d3d301325ff7b292a485819b1902eefb7aeb6be75eb",
+  "bundle_sha256": "a7c1bcf1dc604d1b19d56144f33034876afe1681ad39df178562ef3347d0df77",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -30,7 +30,7 @@
   "entry_class": "SuperSubtitlesProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "387d7175e2844b18a86bb704d0bee45a0962ebb4b1929f6f3d5b17b113824cd6"
+    "provider.py": "755b67d8569f3970b9c7a7614ef6955866cc6988dce7fb4179be24b09f6a6704"
   },
   "languages": [
     "eng",
@@ -53,5 +53,5 @@
     "movie",
     "episode"
   ],
-  "version": "0.1.6"
+  "version": "0.1.7"
 }

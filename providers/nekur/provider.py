@@ -26,12 +26,30 @@ SUBTITLE_EXTENSIONS = (".srt", ".sub", ".ssa", ".ass", ".vtt")
 
 _ROW_RE = re.compile(r"<tr\b[^>]*>(?P<body>.*?)</tr>", re.I | re.S)
 _CELL_RE = re.compile(r"<t[dh]\b[^>]*>(?P<body>.*?)</t[dh]>", re.I | re.S)
-_ANCHOR_RE = re.compile(r"<a\b[^>]*href=['\"](?P<href>[^'\"]+)['\"][^>]*>(?P<body>.*?)</a>", re.I | re.S)
+_ANCHOR_OPEN_RE = re.compile(r"<a\b(?P<attrs>[^<>]*)>", re.I)
+_HREF_ATTR_RE = re.compile(r"""\bhref\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)')""", re.I)
 _IMDB_RE = re.compile(r"imdb\.com/title/(?P<imdb>tt\d+)/?", re.I)
 _YEAR_RE = re.compile(r"\((?P<year>\d{4})\)")
 _TAG_RE = re.compile(r"<[^>]+>")
 _WS_RE = re.compile(r"\s+")
 _NON_ALNUM_RE = re.compile(r"[\W_]+", re.UNICODE)
+
+
+def _first_anchor(cell_html):
+    source = cell_html or ""
+    lower = source.lower()
+    for match in _ANCHOR_OPEN_RE.finditer(source):
+        href_match = _HREF_ATTR_RE.search(match.group("attrs"))
+        if not href_match:
+            continue
+        href = href_match.group("dq") if href_match.group("dq") is not None else href_match.group("sq")
+        if not href:
+            continue
+        end = lower.find("</a>", match.end())
+        if end < 0:
+            return None
+        return href, source[match.end():end]
+    return None
 
 
 def parse_search_results(body):
@@ -44,11 +62,12 @@ def parse_search_results(body):
         cells = [match.group("body") for match in _CELL_RE.finditer(row_html)]
         if len(cells) < 6:
             continue
-        title_anchor = _ANCHOR_RE.search(cells[0])
+        title_anchor = _first_anchor(cells[0])
         if not title_anchor:
             continue
-        href = html.unescape(title_anchor.group("href"))
-        title_text = _strip_tags(title_anchor.group("body"))
+        raw_href, raw_body = title_anchor
+        href = html.unescape(raw_href)
+        title_text = _strip_tags(raw_body)
         year = _year_from_text(title_text)
         title = _YEAR_RE.sub("", title_text).strip()
         imdb = _imdb_from_cell(cells[3])

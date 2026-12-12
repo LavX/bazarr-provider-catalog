@@ -73,10 +73,8 @@ _HEADING_RE = re.compile(
 _SPAN_RE = re.compile(r"<span\b[^>]*>(?P<text>.*?)</span>", re.I | re.S)
 _TAG_RE = re.compile(r"<[^>]+>")
 _WS_RE = re.compile(r"\s+")
-_OPTION_RE = re.compile(
-    r"<option\b[^>]*value=[\"'](?P<value>[^\"']+)[\"'][^>]*>(?P<title>.*?)</option>",
-    re.I | re.S,
-)
+_OPTION_OPEN_RE = re.compile(r"<option\b(?P<attrs>[^<>]*)>", re.I)
+_VALUE_ATTR_RE = re.compile(r"""\bvalue\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)')""", re.I)
 _UPLOADER_RE = re.compile(r"Uploaded\s+by\s*<a\b[^>]*>(?P<name>.*?)</a>", re.I | re.S)
 _DOWNLOADS_RE = re.compile(r"<b>\s*(?P<count>\d+)\s*</b>\s*DLs", re.I)
 _ID_INPUT_RE = re.compile(
@@ -94,9 +92,9 @@ _META_REFRESH_RE = re.compile(
 _ANUBIS_CHALLENGE_MARKER_RE = re.compile(
     r"""<script\b[^>]*\bid\s*=\s*["']anubis_challenge["']""", re.I
 )
-_ANUBIS_CHALLENGE_RE = re.compile(
-    r"""<script\s+id=["']anubis_challenge["'][^>]*>\s*(?P<json>.*?)\s*</script>""",
-    re.I | re.S,
+_ANUBIS_CHALLENGE_OPEN_RE = re.compile(
+    r"""<script\s+id=["']anubis_challenge["'][^<>]*>""",
+    re.I,
 )
 # getSub.php answers a flagged client with "Refresh timorias [1]" or "Polla alla isxiei
 # timoria..." (Greeklish for "punishment"): an anti-flood penalty on the client IP.
@@ -161,10 +159,33 @@ def parse_search_results(body):
     return rows
 
 
+def _iter_options(text):
+    source = text or ""
+    lower = source.lower()
+    pos = 0
+    while True:
+        match = _OPTION_OPEN_RE.search(source, pos)
+        if not match:
+            break
+        val_match = _VALUE_ATTR_RE.search(match.group("attrs"))
+        if not val_match:
+            pos = match.end()
+            continue
+        raw_value = val_match.group("dq") if val_match.group("dq") is not None else val_match.group("sq")
+        if not raw_value:
+            pos = match.end()
+            continue
+        end = lower.find("</option>", match.end())
+        if end < 0:
+            break
+        yield raw_value, source[match.end():end]
+        pos = end + 9
+
+
 def parse_suggestions(body):
     rows = []
-    for match in _OPTION_RE.finditer(_decode(body)):
-        row = _suggestion_from_option(match)
+    for raw_value, raw_title in _iter_options(_decode(body)):
+        row = _suggestion_from_option(raw_value, raw_title)
         if row:
             rows.append(row)
     return rows
@@ -409,11 +430,15 @@ def _extract_anubis_challenge(html_text):
             "delay": int(meta_match.group("delay")),
             "difficulty": 0,
         }
-    match = _ANUBIS_CHALLENGE_RE.search(html_text or "")
+    text = html_text or ""
+    match = _ANUBIS_CHALLENGE_OPEN_RE.search(text)
     if not match:
         return None
+    end = text.lower().find("</script>", match.end())
+    if end < 0:
+        return None
     try:
-        data = json.loads(match.group("json"))
+        data = json.loads(text[match.end():end].strip())
     except json.JSONDecodeError:
         return None
     if not isinstance(data, dict):
@@ -1025,9 +1050,9 @@ def _suggestion_matches(video, suggestion):
     return not year or str(year) in suggestion_tokens
 
 
-def _suggestion_from_option(match):
-    value = html.unescape(match.group("value"))
-    title = _strip_tags(match.group("title"))
+def _suggestion_from_option(raw_value, raw_title):
+    value = html.unescape(raw_value)
+    title = _strip_tags(raw_title)
     if not value or not title:
         return None
     return {"title": title, "url": _absolute_url(value)}

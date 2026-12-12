@@ -110,10 +110,11 @@ _ALPHA2_TO_ALPHA3 = {value["alpha2"]: key for key, value in LANGUAGES.items()}
 _BRAZIL_SLUG = "brazillian-portuguese"
 _BRAZIL_COUNTRY = "BR"
 
-_MOVIE_LINK_RE = re.compile(
-    rb"<h3>\s*<a\b[^>]*href=['\"](?P<href>/[^'\"]+-subtitles)['\"][^>]*>(?P<title>.*?)</a>\s*</h3>",
-    re.I | re.S,
-)
+_ANCHOR_OPEN_RE = re.compile(rb"<a\b(?P<attrs>[^<>]*)>", re.I)
+_HREF_ATTR_RE = re.compile(rb"""\bhref\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)')""", re.I)
+_SE_CHAIN_RE = re.compile(r"\bs\d+\s*e\s*(?P<eps>\d+(?:e\s*\d+)*)\b")
+_X_CHAIN_RE = re.compile(r"\b\d+\s*x\s*(?P<eps>\d+(?:x\s*\d+)*)\b")
+_DIGITS_RE = re.compile(r"\d+")
 _DOWNLOAD_ROW_RE = re.compile(
     rb"<tr\b[^>]*>(?P<body>(?:(?!</tr>).)*?/download/(?:(?!</tr>).)*)</tr>",
     re.I | re.S,
@@ -150,15 +151,42 @@ def build_queries(video):
     return []
 
 
+def _iter_movie_links(body):
+    data = body or b""
+    lower = data.lower()
+    pos = 0
+    while True:
+        h3_start = lower.find(b"<h3>", pos)
+        if h3_start < 0:
+            break
+        h3_end = lower.find(b"</h3>", h3_start + 4)
+        if h3_end < 0:
+            break
+        pos = h3_end + 5
+        inner = data[h3_start + 4:h3_end].strip()
+        anchor_match = _ANCHOR_OPEN_RE.match(inner)
+        if not anchor_match or not inner.lower().endswith(b"</a>"):
+            continue
+        href_match = _HREF_ATTR_RE.search(anchor_match.group("attrs"))
+        if not href_match:
+            continue
+        href = href_match.group("dq") if href_match.group("dq") is not None else href_match.group("sq")
+        if not href or not href.startswith(b"/") or not href.lower().endswith(b"-subtitles"):
+            continue
+        if len(href) <= len(b"/-subtitles"):
+            continue
+        yield href, inner[anchor_match.end():-4]
+
+
 def parse_search_results(body):
     results = []
     seen = set()
-    for match in _MOVIE_LINK_RE.finditer(body or b""):
-        href = _decode(match.group("href"))
+    for raw_href, raw_title in _iter_movie_links(body):
+        href = _decode(raw_href)
         slug = href.rsplit("/", 1)[-1].removesuffix("-subtitles")
         if slug in seen:
             continue
-        title = _strip_tags(match.group("title"))
+        title = _strip_tags(raw_title)
         seen.add(slug)
         results.append(
             {
@@ -513,9 +541,9 @@ def _episode_tag_in(candidate_norm, season, episode):
 
 def _has_season_marker(candidate_norm):
     return (
-        re.search(r"\bs0*\d+(?=\s*e|\b)", candidate_norm) is not None
-        or re.search(r"\b0*\d+\s*x\s*0*\d+\b", candidate_norm) is not None
-        or re.search(r"\bseason\s+0*\d+\b", candidate_norm) is not None
+        re.search(r"\bs\d+(?=\s*e|\b)", candidate_norm) is not None
+        or re.search(r"\b\d+\s*x\s*\d+\b", candidate_norm) is not None
+        or re.search(r"\bseason\s+\d+\b", candidate_norm) is not None
     )
 
 
@@ -523,15 +551,21 @@ def _has_episode_marker_for_season(candidate_norm, season):
     return bool(_episode_numbers_after_season(candidate_norm, int(season)))
 
 
+def _has_bounded_chain(pattern, candidate_norm):
+    for match in pattern.finditer(candidate_norm):
+        parts = _DIGITS_RE.findall(match.group("eps"))
+        if parts and all(len(part.lstrip("0") or "0") <= 3 for part in parts):
+            return True
+    return False
+
+
 def _has_episode_marker(candidate_norm):
     return (
-        re.search(r"\bs0*\d+\s*e\s*0*\d{1,3}(?:(?:\s*e\s*|\s+)0*\d{1,3})*\b", candidate_norm)
-        is not None
-        or re.search(r"\b0*\d+\s*x\s*0*\d{1,3}(?:(?:\s*x\s*|\s+)0*\d{1,3})*\b", candidate_norm)
-        is not None
-        or re.search(r"\be0*\d+\b", candidate_norm) is not None
+        _has_bounded_chain(_SE_CHAIN_RE, candidate_norm)
+        or _has_bounded_chain(_X_CHAIN_RE, candidate_norm)
+        or re.search(r"\be\d+\b", candidate_norm) is not None
         or re.search(
-            r"\bseason\s+0*\d+\s+(?:episode\s+|e\s*)0*\d{1,3}"
+            r"\bseason\s+\d+\s+(?:episode\s+|e\s*)0*\d{1,3}"
             r"(?:(?:\s+(?:episode\s+|e\s*)|\s+)0*\d{1,3})*\b",
             candidate_norm,
         )

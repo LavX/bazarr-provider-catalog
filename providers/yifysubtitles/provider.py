@@ -73,12 +73,41 @@ ALPHA2_TO_ALPHA3 = {alpha2: alpha3 for alpha3, alpha2 in SUPPORTED_LANGUAGES.ite
 _TR_RE = re.compile(r"<tr\b(?P<attrs>[^>]*)>(?P<body>.*?)</tr>", re.I | re.S)
 _TD_RE = re.compile(r"<td\b(?P<attrs>[^>]*)>(?P<body>.*?)</td>", re.I | re.S)
 _ATTR_RE = re.compile(r"([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^'\"\s>]+))")
-_SUB_LANG_RE = re.compile(r"<span\b[^>]*class\s*=\s*['\"][^'\"]*sub-lang[^'\"]*['\"][^>]*>(?P<text>.*?)</span>", re.I | re.S)
-_SUBTITLE_LINK_RE = re.compile(r"<a\b(?P<attrs>[^>]*href\s*=\s*['\"][^'\"]*/subtitles/[^'\"]+['\"][^>]*)>(?P<text>.*?)</a>", re.I | re.S)
-_DOWNLOAD_LINK_RE = re.compile(r"<a\b(?P<attrs>[^>]*class\s*=\s*['\"][^'\"]*download-subtitle[^'\"]*['\"][^>]*)>", re.I | re.S)
+_SPAN_OPEN_RE = re.compile(r"<span\b(?P<attrs>[^<>]*)>", re.I)
+_ANCHOR_OPEN_RE = re.compile(r"<a\b(?P<attrs>[^<>]*)>", re.I)
 _TAG_RE = re.compile(r"<[^>]+>")
 _BR_RE = re.compile(r"<br\s*/?>", re.I)
 _WS_RE = re.compile(r"\s+")
+
+
+def _first_sub_lang_text(row_html):
+    source = row_html or ""
+    lower = source.lower()
+    for match in _SPAN_OPEN_RE.finditer(source):
+        attrs = _attrs(match.group("attrs"))
+        if "sub-lang" not in (attrs.get("class") or "").lower():
+            continue
+        end = lower.find("</span>", match.end())
+        if end < 0:
+            return None
+        return source[match.end():end]
+    return None
+
+
+def _first_subtitle_link(row_html):
+    source = row_html or ""
+    lower = source.lower()
+    for match in _ANCHOR_OPEN_RE.finditer(source):
+        attrs = _attrs(match.group("attrs"))
+        href = attrs.get("href") or ""
+        idx = href.lower().find("/subtitles/")
+        if idx < 0 or idx + len("/subtitles/") >= len(href):
+            continue
+        end = lower.find("</a>", match.end())
+        if end < 0:
+            return None
+        return attrs, source[match.end():end]
+    return None
 
 
 def parse_movie_page(body):
@@ -88,20 +117,20 @@ def parse_movie_page(body):
         row_attrs = _attrs(match.group("attrs"))
         row_html = match.group("body")
         subtitle_id = row_attrs.get("data-id") or ""
-        link_match = _SUBTITLE_LINK_RE.search(row_html)
-        lang_match = _SUB_LANG_RE.search(row_html)
-        if not link_match or not lang_match:
+        link_entry = _first_subtitle_link(row_html)
+        lang_text = _first_sub_lang_text(row_html)
+        if not link_entry or lang_text is None:
             continue
-        language_name = _strip_tags(lang_match.group("text"))
+        language_name = _strip_tags(lang_text)
         language = LANGUAGE_NAMES.get(language_name)
         if not language:
             continue
-        link_attrs = _attrs(link_match.group("attrs"))
+        link_attrs, link_body = link_entry
         page_url = _absolute_url(link_attrs.get("href"))
         if not subtitle_id:
             id_match = re.search(r"-(\d+)$", page_url)
             subtitle_id = id_match.group(1) if id_match else hashlib.sha1(page_url.encode("utf-8")).hexdigest()[:12]
-        release = _release_text(link_match.group("text"))
+        release = _release_text(link_body)
         rows.append(
             {
                 "subtitle_id": subtitle_id,
@@ -120,10 +149,15 @@ def parse_movie_page(body):
 
 def parse_download_url(body):
     text = _decode(body)
-    match = _DOWNLOAD_LINK_RE.search(text)
-    if not match:
+    attrs = None
+    for match in _ANCHOR_OPEN_RE.finditer(text):
+        candidate = _attrs(match.group("attrs"))
+        if "download-subtitle" in (candidate.get("class") or "").lower():
+            attrs = candidate
+            break
+    if attrs is None:
         raise ValueError("yifysubtitles detail page did not expose a download link")
-    href = _attrs(match.group("attrs")).get("href")
+    href = attrs.get("href")
     if not href:
         raise ValueError("yifysubtitles download link has no href")
     return _absolute_url(href)

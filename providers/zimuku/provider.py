@@ -729,7 +729,7 @@ def _season_matches(title, season):
 
 
 def _season_from_title(title):
-    match = re.search(r"第\s*(?P<season>[^季]+)\s*季", title or "")
+    match = re.search(r"第(?P<season>[^季]+)季", title or "")
     if not match:
         return None
     return _cn_to_int(match.group("season").strip())

@@ -44,7 +44,7 @@ _COMMENT_RE = re.compile(r"<td\s+class\s*=\s*['\"]?comment['\"]?\s+width\s*=\s*[
 _TRANSLATOR_RE = re.compile(r"Traducator:\s*<b>\s*<a\b[^>]*>(?P<value>.*?)</a>", re.I | re.S)
 _UPLOADER_RE = re.compile(r"Uploader:\s*<b>\s*<a\b[^>]*>(?P<value>.*?)</a>", re.I | re.S)
 _DOWNLOAD_COUNT_RE = re.compile(r"Descarcari:\s*(?P<count>\d+)", re.I)
-_SEASON_TITLE_RE = re.compile(r"^(?P<title>.*?)\s+-\s+Sezonul\s+(?P<season>\d+)\s*(?:\(\d{4}\))?$", re.I)
+_SEASON_TITLE_SUFFIX_RE = re.compile(r"-\s+Sezonul\s+(?P<season>\d+)(?:\s*\(\d{4}\))?$", re.I)
 _YEAR_RE = re.compile(r"\((?P<year>\d{4})\)")
 _EPISODE_RE = re.compile(r"\b(?:episodul|episode|ep\.?)\s*0*(?P<episode>\d{1,3})\b", re.I)
 _SXXEXX_RE = re.compile(r"\bs(?P<season>\d{1,2})\s*[._ -]?e(?P<episode>\d{1,3})\b", re.I)
@@ -523,9 +523,12 @@ def _parse_title(full_title):
         year = int(year_matches[-1])
     season = None
     title_without_year = _YEAR_RE.sub("", full_title or "").strip()
-    season_match = _SEASON_TITLE_RE.match(full_title or "")
-    if season_match:
-        title = season_match.group("title").strip()
+    raw_title = (full_title or "").rstrip()
+    season_match = (
+        _SEASON_TITLE_SUFFIX_RE.search(raw_title) if "\n" not in raw_title else None
+    )
+    if season_match and season_match.start() > 0 and raw_title[season_match.start() - 1].isspace():
+        title = raw_title[:season_match.start()].strip()
         season = int(season_match.group("season"))
     else:
         title = title_without_year

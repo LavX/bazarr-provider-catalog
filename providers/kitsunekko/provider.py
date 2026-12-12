@@ -40,7 +40,9 @@ _ANCHOR_RE = re.compile(
     re.I | re.S,
 )
 _ROW_RE = re.compile(rb"<tr\b[^>]*>(?P<body>.*?)</tr>", re.I | re.S)
-_SIZE_RE = re.compile(rb'<td\b[^>]*class=["\']tdleft["\'][^>]*title=["\'](?P<size>\d+)["\']', re.I)
+_TD_OPEN_RE = re.compile(rb"<td\b(?P<attrs>[^<>]*)>", re.I)
+_CLASS_ATTR_RE = re.compile(rb"""\bclass\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)')""", re.I)
+_TITLE_ATTR_RE = re.compile(rb"""\btitle\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)')""", re.I)
 _TAG_RE = re.compile(rb"<[^>]+>")
 _WS_BYTES_RE = re.compile(rb"\s+")
 _NON_ALNUM_RE = re.compile(r"[\W_]+", re.UNICODE)
@@ -65,6 +67,24 @@ def parse_index_directories(html_bytes):
     return rows
 
 
+def _size_from_row(row):
+    for match in _TD_OPEN_RE.finditer(row or b""):
+        attrs = match.group("attrs")
+        cls_match = _CLASS_ATTR_RE.search(attrs)
+        if not cls_match:
+            continue
+        cls = cls_match.group("dq") if cls_match.group("dq") is not None else cls_match.group("sq")
+        if (cls or b"").lower() != b"tdleft":
+            continue
+        title_match = _TITLE_ATTR_RE.search(attrs)
+        if not title_match:
+            continue
+        size = title_match.group("dq") if title_match.group("dq") is not None else title_match.group("sq")
+        if size and size.isdigit():
+            return int(size)
+    return 0
+
+
 def parse_file_listing(html_bytes, directory_title):
     rows = []
     for row_match in _ROW_RE.finditer(html_bytes or b""):
@@ -76,8 +96,7 @@ def parse_file_listing(html_bytes, directory_title):
         fmt = _format_from_filename(filename)
         if fmt not in SUPPORTED_FILE_EXTENSIONS:
             continue
-        size_match = _SIZE_RE.search(row)
-        size_bytes = int(size_match.group("size")) if size_match else 0
+        size_bytes = _size_from_row(row)
         rows.append(
             {
                 "directory_title": directory_title,

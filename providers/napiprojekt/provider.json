@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "12f53fefec866994c8f65e459270cbc9999e1e56cbac01b3be002fa35222ab20",
+  "bundle_sha256": "844c400025801e48a83043dd56d8f89f11360ba6f2d8557d135ec2d934ce68ae",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -322,7 +322,7 @@
   "entry_class": "NapiProjektProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "39e1662b7a294535060a05b90e6cf0c48a48f7ac020fc5d87977380be7bd3139"
+    "provider.py": "318ce45ec7093cd227b5f81596b45ff7ae5a8184522e3708a080494c66cede45"
   },
   "flaresolverr": true,
   "languages": [
@@ -345,5 +345,5 @@
     "movie",
     "episode"
   ],
-  "version": "0.1.9"
+  "version": "0.1.10"
 }
