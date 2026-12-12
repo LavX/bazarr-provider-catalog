@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "8d6ea220c15a57453b1010ff94192a50f95748b16aac681e2bc1ee76a1133f6f",
+  "bundle_sha256": "62e246408a0f1d365f3ac475fb8f1158014390ab79695b41ce0d9c5b100a52e8",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -30,7 +30,7 @@
   "entry_class": "SubtitrariNoiProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "e4d889940b83476754100a8aa30147e3ae1d5b897ddc098b60f784ee208a687d"
+    "provider.py": "28cdb7ac66be16567ae0c1658b243c55c108d730a9cb69982b1246b66478182c"
   },
   "languages": [
     "ron"

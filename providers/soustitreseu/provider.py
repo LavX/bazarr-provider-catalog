@@ -39,7 +39,9 @@ _MEDIA_ROW_RE = re.compile(
     re.I | re.S,
 )
 _ANCHOR_OPEN_RE = re.compile(r"<a\b(?P<attrs>[^<>]*)>", re.I)
+_ANCHOR_CLOSE_RE = re.compile(r"</a>", re.I | re.ASCII)
 _SPAN_OPEN_RE = re.compile(r"<span\b(?P<attrs>[^<>]*)>", re.I)
+_SPAN_CLOSE_RE = re.compile(r"</span>", re.I | re.ASCII)
 _HREF_ATTR_RE = re.compile(r"""\bhref\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)')""", re.I)
 _CLASS_ATTR_RE = re.compile(r"""\bclass\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)')""", re.I)
 _H3_RE = re.compile(r"<h3\b[^>]*>(?P<body>.*?)</h3>", re.I | re.S)
@@ -81,15 +83,14 @@ def _attr_val(attr_re, attrs):
 
 def _first_anchor(html_text):
     source = html_text or ""
-    lower = source.lower()
     for match in _ANCHOR_OPEN_RE.finditer(source):
         href = _attr_val(_HREF_ATTR_RE, match.group("attrs"))
         if not href:
             continue
-        end = lower.find("</a>", match.end())
-        if end < 0:
+        close_match = _ANCHOR_CLOSE_RE.search(source, match.end())
+        if not close_match:
             return None
-        return href, source[match.end():end]
+        return href, source[match.end():close_match.start()]
     return None
 
 
@@ -581,7 +582,6 @@ def _archive_matches_episode(archive, video):
 
 def _span_fields(block):
     source = block or ""
-    lower = source.lower()
     fields = {}
     pos = 0
     while True:
@@ -592,13 +592,13 @@ def _span_fields(block):
         if not class_attr:
             pos = match.end()
             continue
-        end = lower.find("</span>", match.end())
-        if end < 0:
+        close_match = _SPAN_CLOSE_RE.search(source, match.end())
+        if not close_match:
             break
         parts = class_attr.split()
         if parts:
-            fields[parts[0]] = _strip_tags(source[match.end():end])
-        pos = end + 7
+            fields[parts[0]] = _strip_tags(source[match.end():close_match.start()])
+        pos = close_match.end()
     return fields
 
 

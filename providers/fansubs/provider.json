@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "f93ae1a2e8cb3c06a0f82258296734d043d994ab941799bbbee47080cb4797ea",
+  "bundle_sha256": "dff93a4bf2f3707fc54b311550331b9d20b17ebb978b4d11a6f19f3f89f41940",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -30,7 +30,7 @@
   "entry_class": "FansubsProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "398a0d88f595f9f7accebaa1a5990a0c0d80260f0e57aa4b67fde61574724f2b"
+    "provider.py": "23c9afafd5309cc3319e31797bb582319374662589dba9c3c081a18901c61d35"
   },
   "languages": [
     "rus"

@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "5c4538eb7907366162eed04cc7cf849ec5cdff942317ecf32038a02bda0c2295",
+  "bundle_sha256": "5ea566da2c1554eb0bdf2a30d90617328f0aead634363209f5a278dec4d84111",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -30,7 +30,7 @@
   "entry_class": "NekurProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "30aaf84c0c590cee37884fc1ca64835d73b0d80b0ad740c385fb23ac0f318b94"
+    "provider.py": "a8415a56a9c328ecd3568ee41cea8bae30a3ec8d5c8e49ec2de33d75c37e8008"
   },
   "languages": [
     "lav"

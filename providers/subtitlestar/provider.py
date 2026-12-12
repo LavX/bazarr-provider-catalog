@@ -124,6 +124,7 @@ def parse_search_results(html_bytes):
 
 _TITLE_RE = re.compile(r"<title>([^<]+)</title>", re.IGNORECASE | re.DOTALL)
 _IMDB_RE = re.compile(r'imdb\.com/title/(tt\d+)', re.IGNORECASE)
+_ICON_YEARS_RE = re.compile(r"icon-years", re.IGNORECASE | re.ASCII)
 _ANCHOR_YEAR_RE = re.compile(r"<a\b[^<>]*>(\d{4})</a>", re.IGNORECASE)
 _QUALITY_RE = re.compile(r'<b>کیفیت\s*:</b>([^<]+)</span>', re.IGNORECASE | re.DOTALL)
 _DOWNLOAD_EXTENSIONS = (".zip", ".srt", ".ass", ".ssa", ".sub", ".vtt")
@@ -198,9 +199,9 @@ def parse_detail_page(html_bytes):
     imdb_id = imdb_match.group(1) if imdb_match else None
     
     year = None
-    icon_idx = text.lower().find("icon-years")
-    if icon_idx >= 0:
-        gt_idx = text.find(">", icon_idx + len("icon-years"))
+    icon_match = _ICON_YEARS_RE.search(text)
+    if icon_match:
+        gt_idx = text.find(">", icon_match.end())
         if gt_idx >= 0:
             year_match = _ANCHOR_YEAR_RE.search(text, gt_idx + 1)
             if year_match:

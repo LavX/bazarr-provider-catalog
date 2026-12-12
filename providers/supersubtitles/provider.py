@@ -26,6 +26,7 @@ SUBTITLE_EXTENSIONS = (".srt", ".sub", ".ssa", ".ass", ".vtt")
 _ATTR_RE = re.compile(r"""(?P<name>[-:\w]+)\s*=\s*(?P<quote>["'])(?P<value>.*?)(?P=quote)""", re.S)
 _ANCHOR_OPEN_RE = re.compile(r"<a\b(?P<attrs>[^<>]*)>", re.I)
 _DIV_OPEN_RE = re.compile(r"<div\b(?P<attrs>[^<>]*)>", re.I)
+_DIV_CLOSE_RE = re.compile(r"</div>", re.I | re.ASCII)
 _HREF_ATTR_RE = re.compile(r"""\bhref\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)')""", re.I)
 _CLASS_ATTR_RE = re.compile(r"""\bclass\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)')""", re.I)
 _IMDB_RE = re.compile(r"(?:imdb\.com/title/|imdb_adatlap[^>]+value=[\"'])(?P<id>tt\d+)", re.I)
@@ -62,7 +63,6 @@ def _iter_download_links(text):
 
 def _first_div_body_by_class(text, class_name):
     source = text or ""
-    lower = source.lower()
     target = class_name.lower()
     for match in _DIV_OPEN_RE.finditer(source):
         class_match = _CLASS_ATTR_RE.search(match.group("attrs"))
@@ -71,10 +71,10 @@ def _first_div_body_by_class(text, class_name):
         cls = class_match.group("dq") if class_match.group("dq") is not None else class_match.group("sq")
         if (cls or "").lower() != target:
             continue
-        end = lower.find("</div>", match.end())
-        if end < 0:
+        close_match = _DIV_CLOSE_RE.search(source, match.end())
+        if not close_match:
             return ""
-        return source[match.end():end]
+        return source[match.end():close_match.start()]
     return ""
 
 

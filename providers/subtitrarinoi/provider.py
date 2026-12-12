@@ -29,6 +29,7 @@ _ALIASES = {
 }
 _ANCHOR_RE = re.compile(r"<a\b(?P<attrs>[^>]*)>(?P<body>.*?)</a>", re.I | re.S)
 _DIV_OPEN_RE = re.compile(r"<div\b(?P<attrs>[^<>]*)>", re.I)
+_DIV_CLOSE_RE = re.compile(r"</div>", re.I | re.ASCII)
 _ID_ATTR_RE = re.compile(r"""\bid\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)')""", re.I)
 _STYLE_ATTR_RE = re.compile(r"""\bstyle\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)')""", re.I)
 _FONT_BOLD_RE = re.compile(r"font-weight\s*:\s*bold", re.I)
@@ -387,15 +388,14 @@ def _member_has_episode_marker(name):
 
 def _first_content_main_link(chunk):
     text = chunk or ""
-    lower = text.lower()
     body = None
     for match in _DIV_OPEN_RE.finditer(text):
         if _attr_val(_ID_ATTR_RE, match.group("attrs")).lower() != "content-main":
             continue
-        end = lower.find("</div>", match.end())
-        if end < 0:
+        close_match = _DIV_CLOSE_RE.search(text, match.end())
+        if not close_match:
             return None
-        body = text[match.end():end]
+        body = text[match.end():close_match.start()]
         break
     if body is None:
         return None
@@ -439,16 +439,15 @@ def _field_value(chunk, label):
 
 def _comments(chunk):
     text = chunk or ""
-    lower = text.lower()
     for match in _DIV_OPEN_RE.finditer(text):
         style = _attr_val(_STYLE_ATTR_RE, match.group("attrs"))
         bold_match = _FONT_BOLD_RE.search(style)
         if not bold_match or not _FONT_ITALIC_RE.search(style, bold_match.end()):
             continue
-        end = lower.find("</div>", match.end())
-        if end < 0:
+        close_match = _DIV_CLOSE_RE.search(text, match.end())
+        if not close_match:
             return ""
-        return _strip_tags(text[match.end():end])
+        return _strip_tags(text[match.end():close_match.start()])
     return ""
 
 

@@ -56,6 +56,7 @@ _ANUBIS_CHALLENGE_OPEN_RE = re.compile(
     r"""<script\s+id=["']anubis_challenge["'][^<>]*>""",
     re.I,
 )
+_SCRIPT_CLOSE_RE = re.compile(r"</script>", re.I | re.ASCII)
 SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".sub", ".vtt", ".smi")
 RAR_SIGNATURE = b"Rar!\x1a\x07"
 SEVEN_ZIP_SIGNATURE = b"7z\xbc\xaf\x27\x1c"
@@ -427,10 +428,10 @@ def _extract_anubis_json(html_text):
     match = _ANUBIS_CHALLENGE_OPEN_RE.search(text)
     if not match:
         return None
-    end = text.lower().find("</script>", match.end())
-    if end < 0:
+    close_match = _SCRIPT_CLOSE_RE.search(text, match.end())
+    if not close_match:
         return None
-    return text[match.end():end].strip()
+    return text[match.end():close_match.start()].strip()
 
 
 def _has_anubis_challenge_body(body, headers=None):

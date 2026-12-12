@@ -51,6 +51,7 @@ _ANUBIS_CHALLENGE_OPEN_RE = re.compile(
     r"""<script\s+id=["']anubis_challenge["'][^<>]*>""",
     re.I,
 )
+_SCRIPT_CLOSE_RE = re.compile(r"</script>", re.I | re.ASCII)
 
 CLASS_MAP = {
     "cps c1": "DVDRip",
@@ -417,11 +418,11 @@ def _extract_anubis_challenge(html_text):
     match = _ANUBIS_CHALLENGE_OPEN_RE.search(text)
     if not match:
         return None
-    end = text.lower().find("</script>", match.end())
-    if end < 0:
+    close_match = _SCRIPT_CLOSE_RE.search(text, match.end())
+    if not close_match:
         return None
     try:
-        data = json.loads(text[match.end():end].strip())
+        data = json.loads(text[match.end():close_match.start()].strip())
     except json.JSONDecodeError:
         return None
     challenge = data.get("challenge") or {}

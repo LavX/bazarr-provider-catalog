@@ -74,7 +74,10 @@ _TR_RE = re.compile(r"<tr\b(?P<attrs>[^>]*)>(?P<body>.*?)</tr>", re.I | re.S)
 _TD_RE = re.compile(r"<td\b(?P<attrs>[^>]*)>(?P<body>.*?)</td>", re.I | re.S)
 _ATTR_RE = re.compile(r"([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^'\"\s>]+))")
 _SPAN_OPEN_RE = re.compile(r"<span\b(?P<attrs>[^<>]*)>", re.I)
+_SPAN_CLOSE_RE = re.compile(r"</span>", re.I | re.ASCII)
 _ANCHOR_OPEN_RE = re.compile(r"<a\b(?P<attrs>[^<>]*)>", re.I)
+_ANCHOR_CLOSE_RE = re.compile(r"</a>", re.I | re.ASCII)
+_SUBTITLES_PATH_RE = re.compile(r"/subtitles/", re.I | re.ASCII)
 _TAG_RE = re.compile(r"<[^>]+>")
 _BR_RE = re.compile(r"<br\s*/?>", re.I)
 _WS_RE = re.compile(r"\s+")
@@ -82,31 +85,29 @@ _WS_RE = re.compile(r"\s+")
 
 def _first_sub_lang_text(row_html):
     source = row_html or ""
-    lower = source.lower()
     for match in _SPAN_OPEN_RE.finditer(source):
         attrs = _attrs(match.group("attrs"))
         if "sub-lang" not in (attrs.get("class") or "").lower():
             continue
-        end = lower.find("</span>", match.end())
-        if end < 0:
+        close_match = _SPAN_CLOSE_RE.search(source, match.end())
+        if not close_match:
             return None
-        return source[match.end():end]
+        return source[match.end():close_match.start()]
     return None
 
 
 def _first_subtitle_link(row_html):
     source = row_html or ""
-    lower = source.lower()
     for match in _ANCHOR_OPEN_RE.finditer(source):
         attrs = _attrs(match.group("attrs"))
         href = attrs.get("href") or ""
-        idx = href.lower().find("/subtitles/")
-        if idx < 0 or idx + len("/subtitles/") >= len(href):
+        path_match = _SUBTITLES_PATH_RE.search(href)
+        if not path_match or path_match.end() >= len(href):
             continue
-        end = lower.find("</a>", match.end())
-        if end < 0:
+        close_match = _ANCHOR_CLOSE_RE.search(source, match.end())
+        if not close_match:
             return None
-        return attrs, source[match.end():end]
+        return attrs, source[match.end():close_match.start()]
     return None
 
 

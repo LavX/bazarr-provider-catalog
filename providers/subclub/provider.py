@@ -37,7 +37,10 @@ SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".vtt", ".sub")
 _ROW_START_RE = re.compile(r"<tr\b[^>]*class=['\"][^'\"]*\balt\d?\b[^'\"]*['\"][^>]*>", re.I)
 _TABLE_END_RE = re.compile(r"</table>", re.I)
 _ANCHOR_OPEN_RE = re.compile(r"<a\b(?P<attrs>[^<>]*)>", re.I)
+_ANCHOR_CLOSE_RE = re.compile(r"</a>", re.I | re.ASCII)
 _SPAN_OPEN_RE = re.compile(r"<span\b(?P<attrs>[^<>]*)>", re.I)
+_SPAN_CLOSE_RE = re.compile(r"</span>", re.I | re.ASCII)
+_FILENAME_PARAM_RE = re.compile(r"filename=", re.I | re.ASCII)
 _HREF_ATTR_RE = re.compile(r"""\bhref\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)')""", re.I)
 _TITLE_ATTR_RE = re.compile(r"""\btitle\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)')""", re.I)
 _DOWN_ID_RE = re.compile(r"down\.php\?id=(?P<id>\d+)", re.I)
@@ -58,7 +61,6 @@ def _attr_val(attr_re, attrs):
 
 def _iter_anchors(text):
     source = text or ""
-    lower = source.lower()
     pos = 0
     while True:
         match = _ANCHOR_OPEN_RE.search(source, pos)
@@ -68,24 +70,23 @@ def _iter_anchors(text):
         if not href:
             pos = match.end()
             continue
-        end = lower.find("</a>", match.end())
-        if end < 0:
+        close_match = _ANCHOR_CLOSE_RE.search(source, match.end())
+        if not close_match:
             break
-        yield href, source[match.end():end]
-        pos = end + 4
+        yield href, source[match.end():close_match.start()]
+        pos = close_match.end()
 
 
 def _first_rating(row):
     source = row or ""
-    lower = source.lower()
     for match in _SPAN_OPEN_RE.finditer(source):
         title = _attr_val(_TITLE_ATTR_RE, match.group("attrs"))
         if not title.lower().startswith("hindajaid:"):
             continue
-        end = lower.find("</span>", match.end())
-        if end < 0:
+        close_match = _SPAN_CLOSE_RE.search(source, match.end())
+        if not close_match:
             return ""
-        return source[match.end():end]
+        return source[match.end():close_match.start()]
     return ""
 
 
@@ -159,8 +160,8 @@ def parse_archive_listing(body):
         down_match = _DOWN_ID_RE.search(raw_href)
         if not down_match:
             continue
-        fn_idx = raw_href.lower().find("filename=", down_match.end())
-        if fn_idx < 0 or fn_idx + len("filename=") >= len(raw_href):
+        fn_match = _FILENAME_PARAM_RE.search(raw_href, down_match.end())
+        if not fn_match or fn_match.end() >= len(raw_href):
             continue
         href = html.unescape(raw_href)
         filename = _strip_tags(raw_body)

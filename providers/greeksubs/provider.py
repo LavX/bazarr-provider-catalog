@@ -40,6 +40,7 @@ _WS_RE = re.compile(r"\s+")
 _NON_WORD_RE = re.compile(r"[\W_]+", re.UNICODE)
 _DOWNLOAD_ID_RE = re.compile(r"downloadMe\(['\"]([^'\"]+)['\"]\)")
 _ANCHOR_OPEN_RE = re.compile(r"<a\b(?P<attrs>[^<>]*)>", re.I)
+_ANCHOR_CLOSE_RE = re.compile(r"</a>", re.I | re.ASCII)
 _HREF_ATTR_RE = re.compile(r"""\bhref\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)')""", re.I)
 _SEASON_EPISODE_RE = re.compile(r"\bseason\s+(\d+)\s+episode\s+(\d+)\b", re.I)
 _GREEK_SUBS_SUFFIX_RE = re.compile(r"\|\s*greek\s+subs$", re.I)
@@ -182,7 +183,6 @@ def parse_subtitle_page(body, page_url):
 def parse_episode_links(body):
     episodes = {}
     text = _decode(body)
-    lower = text.lower()
     pos = 0
     while True:
         match = _ANCHOR_OPEN_RE.search(text, pos)
@@ -196,11 +196,11 @@ def parse_episode_links(body):
         if not raw_href:
             pos = match.end()
             continue
-        end = lower.find("</a>", match.end())
-        if end < 0:
+        close_match = _ANCHOR_CLOSE_RE.search(text, match.end())
+        if not close_match:
             break
-        pos = end + 4
-        label = _strip_tags(text[match.end():end])
+        pos = close_match.end()
+        label = _strip_tags(text[match.end():close_match.start()])
         season_episode = _SEASON_EPISODE_RE.search(label)
         if not season_episode:
             continue

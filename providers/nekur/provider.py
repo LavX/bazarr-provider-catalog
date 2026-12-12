@@ -27,6 +27,7 @@ SUBTITLE_EXTENSIONS = (".srt", ".sub", ".ssa", ".ass", ".vtt")
 _ROW_RE = re.compile(r"<tr\b[^>]*>(?P<body>.*?)</tr>", re.I | re.S)
 _CELL_RE = re.compile(r"<t[dh]\b[^>]*>(?P<body>.*?)</t[dh]>", re.I | re.S)
 _ANCHOR_OPEN_RE = re.compile(r"<a\b(?P<attrs>[^<>]*)>", re.I)
+_ANCHOR_CLOSE_RE = re.compile(r"</a>", re.I | re.ASCII)
 _HREF_ATTR_RE = re.compile(r"""\bhref\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)')""", re.I)
 _IMDB_RE = re.compile(r"imdb\.com/title/(?P<imdb>tt\d+)/?", re.I)
 _YEAR_RE = re.compile(r"\((?P<year>\d{4})\)")
@@ -37,7 +38,6 @@ _NON_ALNUM_RE = re.compile(r"[\W_]+", re.UNICODE)
 
 def _first_anchor(cell_html):
     source = cell_html or ""
-    lower = source.lower()
     for match in _ANCHOR_OPEN_RE.finditer(source):
         href_match = _HREF_ATTR_RE.search(match.group("attrs"))
         if not href_match:
@@ -45,10 +45,10 @@ def _first_anchor(cell_html):
         href = href_match.group("dq") if href_match.group("dq") is not None else href_match.group("sq")
         if not href:
             continue
-        end = lower.find("</a>", match.end())
-        if end < 0:
+        close_match = _ANCHOR_CLOSE_RE.search(source, match.end())
+        if not close_match:
             return None
-        return href, source[match.end():end]
+        return href, source[match.end():close_match.start()]
     return None
 
 

@@ -88,6 +88,10 @@ _CLASS_ATTR_RE = re.compile(
     r"""\bclass\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)'|(?P<bare>[^\s"'<>]+))""",
     re.IGNORECASE,
 )
+_ANCHOR_CLOSE_RE = re.compile(r"</a>", re.IGNORECASE | re.ASCII)
+_TD_CLOSE_RE = re.compile(r"</td>", re.IGNORECASE | re.ASCII)
+_B_OPEN_RE = re.compile(r"<b>", re.IGNORECASE | re.ASCII)
+_B_CLOSE_RE = re.compile(r"</b>", re.IGNORECASE | re.ASCII)
 _BASE_ID_HREF_RE = re.compile(r"^base\.php\?id=(\d+)$", re.IGNORECASE)
 _BASE_AU_HREF_RE = re.compile(r"^base\.php\?au=\d+$", re.IGNORECASE)
 _SMALL_RE = re.compile(r"<small\b[^>]*>.*?</small>", re.IGNORECASE | re.DOTALL)
@@ -106,7 +110,6 @@ def _attr_value(attr_re, attrs):
 
 def parse_search_results(body):
     text = decode_page(body)
-    lower = text.lower()
     results = []
     seen = set()
     pos = 0
@@ -119,14 +122,14 @@ def parse_search_results(body):
         if not id_match:
             pos = match.end()
             continue
-        end = lower.find("</a>", match.end())
-        if end < 0:
+        close_match = _ANCHOR_CLOSE_RE.search(text, match.end())
+        if not close_match:
             break
-        pos = end + 4
+        pos = close_match.end()
         media_id = id_match.group(1)
         if media_id in seen:
             continue
-        title = _strip_tags(_SMALL_RE.sub("", text[match.end():end]))
+        title = _strip_tags(_SMALL_RE.sub("", text[match.end():close_match.start()]))
         if not title:
             continue
         seen.add(media_id)
@@ -170,7 +173,6 @@ def _find_srt_input_value(form_html):
 
 def _find_row3_td_bodies(form_html):
     text = form_html or ""
-    lower = text.lower()
     bodies = []
     pos = 0
     while True:
@@ -180,11 +182,11 @@ def _find_row3_td_bodies(form_html):
         if _attr_value(_CLASS_ATTR_RE, match.group("attrs")).lower() != "row3":
             pos = match.end()
             continue
-        end = lower.find("</td>", match.end())
-        if end < 0:
+        close_match = _TD_CLOSE_RE.search(text, match.end())
+        if not close_match:
             break
-        bodies.append(text[match.end():end])
-        pos = end + 5
+        bodies.append(text[match.end():close_match.start()])
+        pos = close_match.end()
     return bodies
 
 
@@ -224,17 +226,17 @@ def parse_detail_page(body, media_id):
 
 def _parse_author(author_html):
     text = author_html or ""
-    lower = text.lower()
     for match in _ANCHOR_OPEN_RE.finditer(text):
         if not _BASE_AU_HREF_RE.match(_attr_value(_HREF_ATTR_RE, match.group("attrs"))):
             continue
         idx = match.end()
         while idx < len(text) and text[idx].isspace():
             idx += 1
-        if lower.startswith("<b>", idx):
-            end = lower.find("</b>", idx + 3)
-            if end >= 0:
-                return _strip_tags(text[idx + 3:end])
+        b_open = _B_OPEN_RE.match(text, idx)
+        if b_open:
+            b_close = _B_CLOSE_RE.search(text, b_open.end())
+            if b_close:
+                return _strip_tags(text[b_open.end():b_close.start()])
     match = _BOLD_RE.search(text)
     if match:
         return _strip_tags(match.group(1))

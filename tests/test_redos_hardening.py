@@ -358,6 +358,64 @@ class RedosHardeningTests(unittest.TestCase):
             self._assert_fast("zimuku._season_from_title", zimuku._season_from_title, "\u7b2c" + (" " * 40000))
         )
 
+    def test_unicode_expanding_casefold_preserves_tag_slicing_offsets(self):
+        # Turkish dotted capital I ('\u0130') expands to 2 code points under str.lower(),
+        # so slicing source using offsets from source.lower() would truncate or corrupt closing tags.
+        subclub = _load_provider("subclub")
+        subclub_html = (
+            '<table><tr class="alt1"><td>'
+            '<span>\u0130stanbul \u0130stanbul</span>'
+            '<a href="down.php?id=99">\u0130stanbul (2024)</a>'
+            '</td></tr></table>'
+        )
+        rows = subclub.parse_search_results(subclub_html)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["title"], "\u0130stanbul")
+        self.assertEqual(rows[0]["year"], 2024)
+
+        subclub_archive_html = (
+            '<a href="down.php?id=99&amp;note=\u0130stanbul&amp;filename=sub.srt">'
+            '\u0130stanbul.2024.srt</a>'
+        )
+        archive_rows = subclub.parse_archive_listing(subclub_archive_html)
+        self.assertEqual(len(archive_rows), 1)
+        self.assertEqual(archive_rows[0]["filename"], "\u0130stanbul.2024.srt")
+
+        anubis_html = (
+            '<title>\u0130stanbul \u0130stanbul</title>'
+            '<script id="anubis_challenge" type="application/json">'
+            '{"challenge":{"id":"cid-\u0130","randomData":"abc123","difficulty":4,"method":"fast"}}'
+            '</script>'
+        )
+        for pid in (
+            "opensubtitles_org",
+            "subs4series",
+            "yavkanet",
+            "sub_scene",
+            "subs4free",
+            "napiprojekt",
+            "turkcealtyaziorg",
+            "wizdom",
+        ):
+            mod = _load_provider(pid)
+            parsed = mod._extract_anubis_challenge(anubis_html)
+            self.assertIsNotNone(parsed, pid)
+            self.assertEqual(parsed["id"], "cid-\u0130", pid)
+
+        supersubtitles = _load_provider("supersubtitles")
+        div_html = '<p>\u0130stanbul</p><div class="eredeti">\u0130stanbul (2024)</div>'
+        self.assertEqual(
+            supersubtitles._first_div_body_by_class(div_html, "eredeti"),
+            "\u0130stanbul (2024)",
+        )
+
+        subtitlestar = _load_provider("subtitlestar")
+        star_html = (
+            b"<title>\xc4\xb0stanbul</title>"
+            b'<span class="icon-years"></span><a href="/y">2024</a>'
+        )
+        self.assertEqual(subtitlestar.parse_detail_page(star_html)["year"], "2024")
+
 
 if __name__ == "__main__":
     unittest.main()

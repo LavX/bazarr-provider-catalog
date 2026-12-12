@@ -73,6 +73,7 @@ _BR_RE = re.compile(r"<br\s*/?>", re.I)
 _WS_RE = re.compile(r"\s+")
 _TR_RE = re.compile(r"<tr\b[^>]*>(?P<body>.*?)</tr>", re.I | re.S)
 _ANCHOR_OPEN_RE = re.compile(r"<a\b(?P<attrs>[^<>]*)>", re.I)
+_ANCHOR_CLOSE_RE = re.compile(r"</a>", re.I | re.ASCII)
 _A_RE = re.compile(r"<a\b(?P<attrs>[^>]*)>(?P<body>.*?)</a>", re.I | re.S)
 _IMDB_ITEM_RE = re.compile(
     r"<a\b(?P<attrs>[^>]*\bclass\s*=\s*['\"][^'\"]*\bimdb-subtitle-item\b[^'\"]*['\"][^>]*)>(?P<body>.*?)</a>",
@@ -100,6 +101,7 @@ _ANUBIS_CHALLENGE_OPEN_RE = re.compile(
     r"""<script\s+id=["']anubis_challenge["'][^<>]*>""",
     re.I,
 )
+_SCRIPT_CLOSE_RE = re.compile(r"</script>", re.I | re.ASCII)
 
 
 class CloudflareBlockedError(RuntimeError):
@@ -155,16 +157,15 @@ def _create_cloudscraper_session(user_agent=USER_AGENT):
 
 def _first_anchor_with_class(html_text, tokens):
     source = html_text or ""
-    lower = source.lower()
     for match in _ANCHOR_OPEN_RE.finditer(source):
         attrs = _attrs(match.group("attrs"))
         cls = (attrs.get("class") or "").lower()
         if not any(token in cls for token in tokens):
             continue
-        end = lower.find("</a>", match.end())
-        if end < 0:
+        close_match = _ANCHOR_CLOSE_RE.search(source, match.end())
+        if not close_match:
             return None
-        return attrs, source[match.end():end]
+        return attrs, source[match.end():close_match.start()]
     return None
 
 
@@ -715,11 +716,11 @@ def _extract_anubis_challenge(html_text):
     match = _ANUBIS_CHALLENGE_OPEN_RE.search(text)
     if not match:
         return None
-    end = text.lower().find("</script>", match.end())
-    if end < 0:
+    close_match = _SCRIPT_CLOSE_RE.search(text, match.end())
+    if not close_match:
         return None
     try:
-        data = json.loads(text[match.end():end].strip())
+        data = json.loads(text[match.end():close_match.start()].strip())
     except json.JSONDecodeError:
         return None
     challenge = data.get("challenge") or {}

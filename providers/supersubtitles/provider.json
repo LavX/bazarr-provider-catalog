@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "19eb9f01ded0054a442bbd450f369219edfa9feb29c7dc2641de3f6f78c81dd7",
+  "bundle_sha256": "ef987394da619cf2b463ad01e51de39640235adaf80ada0f8f3033c6964b82b1",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -30,7 +30,7 @@
   "entry_class": "SuperSubtitlesProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "12076a0be7853b1de1d3b3082df56b81ee6ad18f587af78be0be268dab392a4f"
+    "provider.py": "a319074b827a8809c32778ec514813077cb77fd607afd2dd3d712f1d9d1870e5"
   },
   "languages": [
     "eng",

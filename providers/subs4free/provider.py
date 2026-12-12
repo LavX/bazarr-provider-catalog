@@ -74,6 +74,7 @@ _SPAN_RE = re.compile(r"<span\b[^>]*>(?P<text>.*?)</span>", re.I | re.S)
 _TAG_RE = re.compile(r"<[^>]+>")
 _WS_RE = re.compile(r"\s+")
 _OPTION_OPEN_RE = re.compile(r"<option\b(?P<attrs>[^<>]*)>", re.I)
+_OPTION_CLOSE_RE = re.compile(r"</option>", re.I | re.ASCII)
 _VALUE_ATTR_RE = re.compile(r"""\bvalue\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)')""", re.I)
 _UPLOADER_RE = re.compile(r"Uploaded\s+by\s*<a\b[^>]*>(?P<name>.*?)</a>", re.I | re.S)
 _DOWNLOADS_RE = re.compile(r"<b>\s*(?P<count>\d+)\s*</b>\s*DLs", re.I)
@@ -96,6 +97,7 @@ _ANUBIS_CHALLENGE_OPEN_RE = re.compile(
     r"""<script\s+id=["']anubis_challenge["'][^<>]*>""",
     re.I,
 )
+_SCRIPT_CLOSE_RE = re.compile(r"</script>", re.I | re.ASCII)
 # getSub.php answers a flagged client with "Refresh timorias [1]" or "Polla alla isxiei
 # timoria..." (Greeklish for "punishment"): an anti-flood penalty on the client IP.
 _PENALTY_RE = re.compile(rb"^(?:Refresh\s+timorias\b|Polla\s+alla\s+isxiei\s+timoria\b)", re.I)
@@ -161,7 +163,6 @@ def parse_search_results(body):
 
 def _iter_options(text):
     source = text or ""
-    lower = source.lower()
     pos = 0
     while True:
         match = _OPTION_OPEN_RE.search(source, pos)
@@ -175,11 +176,11 @@ def _iter_options(text):
         if not raw_value:
             pos = match.end()
             continue
-        end = lower.find("</option>", match.end())
-        if end < 0:
+        close_match = _OPTION_CLOSE_RE.search(source, match.end())
+        if not close_match:
             break
-        yield raw_value, source[match.end():end]
-        pos = end + 9
+        yield raw_value, source[match.end():close_match.start()]
+        pos = close_match.end()
 
 
 def parse_suggestions(body):
@@ -434,11 +435,11 @@ def _extract_anubis_challenge(html_text):
     match = _ANUBIS_CHALLENGE_OPEN_RE.search(text)
     if not match:
         return None
-    end = text.lower().find("</script>", match.end())
-    if end < 0:
+    close_match = _SCRIPT_CLOSE_RE.search(text, match.end())
+    if not close_match:
         return None
     try:
-        data = json.loads(text[match.end():end].strip())
+        data = json.loads(text[match.end():close_match.start()].strip())
     except json.JSONDecodeError:
         return None
     if not isinstance(data, dict):
