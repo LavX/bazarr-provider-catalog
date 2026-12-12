@@ -26,22 +26,26 @@ ALPHA2_TO_ALPHA3 = {value: key for key, value in SUPPORTED_LANGUAGES.items()}
 SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".vtt")
 ARCHIVE_EXTENSIONS = (".zip", ".rar")
 
-_OPTION_RE = re.compile(rb"<option\b[^>]*value=['\"]?(?P<id>\d+)['\"]?[^>]*>(?P<title>.*?)</option>", re.I | re.S)
-_THREAD_RE = re.compile(
-    rb"<a\b[^>]*href=['\"](?P<href>index\.php\?page=Thread&amp;threadID=(?P<id>\d+)[^'\"]*)['\"][^>]*>(?P<title>.*?)</a>",
-    re.I | re.S,
+_OPTION_OPEN_RE = re.compile(rb"<option\b(?P<attrs>[^<>]*)>", re.I)
+_ANCHOR_OPEN_RE = re.compile(rb"<a\b(?P<attrs>[^<>]*)>", re.I)
+_TR_OPEN_RE = re.compile(rb"<tr\b(?P<attrs>[^<>]*)>", re.I)
+_TD_OPEN_RE = re.compile(rb"<td\b(?P<attrs>[^<>]*)>", re.I)
+_VALUE_ATTR_RE = re.compile(
+    rb"""\bvalue\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)'|(?P<bare>[^\s"'<>]+))""",
+    re.I,
+)
+_HREF_ATTR_RE = re.compile(rb"""\bhref\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)')""", re.I)
+_CLASS_ATTR_RE = re.compile(rb"""\bclass\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)')""", re.I)
+_THREAD_HREF_RE = re.compile(rb"^index\.php\?page=Thread&amp;threadID=(?P<id>\d+)", re.I)
+_ATTACHMENT_HREF_RE = re.compile(
+    rb"^index\.php\?page=Attachment(?:&amp;|&)attachmentID=(?P<id>\d+)(?:&amp;|&)h=(?P<hash>[a-f0-9]+)$",
+    re.I,
 )
 _SECURITY_TOKEN_RE = re.compile(rb"SECURITY_TOKEN\s*=\s*['\"](?P<token>[a-f0-9A-Za-z_-]+)['\"]", re.I)
 _SID_RE = re.compile(rb"SID_ARG_2ND\s*=\s*['\"](?:&s=(?P<sid>[^'\"]*))?['\"]", re.I)
 _THANK_POST_RE = re.compile(rb"thankPostButton(?P<post_id>\d+)|postID=(?P<href_post_id>\d+)", re.I)
 _POST_TEXT_RE = re.compile(rb"<postText><!\[CDATA\[(?P<body>.*?)\]\]></postText>", re.I | re.S)
 _GROUP_RE = re.compile(rb'<div\s+id=["\']a\d+["\'][^>]*>(?P<body>.*?)(?=<div\s+id=["\']a\d+["\']|<!-- \[Hier|<br>\s*<!--|\Z)', re.I | re.S)
-_ROW_RE = re.compile(rb"<tr\b[^>]*class=['\"]aktiv['\"][^>]*>(?P<body>.*?)</tr>", re.I | re.S)
-_RELEASE_RE = re.compile(rb"<td\b[^>]*class=['\"]release['\"][^>]*>(?P<body>.*?)</td>", re.I | re.S)
-_ATTACHMENT_RE = re.compile(
-    rb"<a\b[^>]*href=['\"](?P<href>index\.php\?page=Attachment(?:&amp;|&)attachmentID=(?P<id>\d+)(?:&amp;|&)h=(?P<hash>[a-f0-9]+))['\"][^>]*>(?P<label>.*?)</a>",
-    re.I | re.S,
-)
 _TAG_RE = re.compile(rb"<[^>]+>")
 _WS_RE = re.compile(r"\s+")
 _WS_BYTES_RE = re.compile(rb"\s+")
@@ -51,11 +55,48 @@ _EPISODE_RE = re.compile(r"\bE0*(\d{1,3})\b", re.I)
 _SUBTITLE_THREAD_RE = re.compile(r"\b(?:DE|VO|EN)-Subs\s*:", re.I)
 
 
+def _attr_bytes(attr_re, attrs):
+    match = attr_re.search(attrs or b"")
+    if not match:
+        return b""
+    for group in ("dq", "sq", "bare"):
+        if group in match.re.groupindex:
+            value = match.group(group)
+            if value is not None:
+                return value
+    return b""
+
+
+def _iter_tag_bodies(body, open_re, close_tag, predicate):
+    data = body or b""
+    lower = data.lower()
+    close_len = len(close_tag)
+    pos = 0
+    while True:
+        match = open_re.search(data, pos)
+        if not match:
+            break
+        result = predicate(match.group("attrs"))
+        if not result:
+            pos = match.end()
+            continue
+        end = lower.find(close_tag, match.end())
+        if end < 0:
+            break
+        yield result, data[match.end():end]
+        pos = end + close_len
+
+
 def parse_series_options(body):
     rows = []
-    for match in _OPTION_RE.finditer(body or b""):
-        title = _strip_tags(match.group("title"))
-        board_id = _decode(match.group("id"))
+
+    def _option_id(attrs):
+        val = _attr_bytes(_VALUE_ATTR_RE, attrs)
+        return val if val and val.isdigit() else None
+
+    for raw_id, raw_title in _iter_tag_bodies(body, _OPTION_OPEN_RE, b"</option>", _option_id):
+        title = _strip_tags(raw_title)
+        board_id = _decode(raw_id)
         if not title or not board_id:
             continue
         rows.append(
@@ -71,11 +112,16 @@ def parse_series_options(body):
 def parse_board_threads(body, series_title):
     rows = []
     seen = set()
-    for match in _THREAD_RE.finditer(body or b""):
-        thread_id = _decode(match.group("id"))
+
+    def _thread_match(attrs):
+        href = _attr_bytes(_HREF_ATTR_RE, attrs)
+        return _THREAD_HREF_RE.match(href) if href else None
+
+    for thread_match, raw_title in _iter_tag_bodies(body, _ANCHOR_OPEN_RE, b"</a>", _thread_match):
+        thread_id = _decode(thread_match.group("id"))
         if thread_id in seen:
             continue
-        title = _strip_tags(match.group("title"))
+        title = _strip_tags(raw_title)
         if not title or not _SUBTITLE_THREAD_RE.search(title):
             continue
         seen.add(thread_id)
@@ -319,19 +365,30 @@ def _archive_payload(body, payload):
 
 def _attachments_from_group(group, language):
     rows = []
-    for row_match in _ROW_RE.finditer(group):
-        row = row_match.group("body")
-        release_match = _RELEASE_RE.search(row)
-        if not release_match:
+
+    def _is_aktiv(attrs):
+        return _attr_bytes(_CLASS_ATTR_RE, attrs).lower() == b"aktiv"
+
+    def _is_release(attrs):
+        return _attr_bytes(_CLASS_ATTR_RE, attrs).lower() == b"release"
+
+    def _attachment_info(attrs):
+        href = _attr_bytes(_HREF_ATTR_RE, attrs)
+        match = _ATTACHMENT_HREF_RE.match(href) if href else None
+        return (href, match.group("id")) if match else None
+
+    for _, row in _iter_tag_bodies(group, _TR_OPEN_RE, b"</tr>", _is_aktiv):
+        release_entry = next(_iter_tag_bodies(row, _TD_OPEN_RE, b"</td>", _is_release), None)
+        if not release_entry:
             continue
-        release = _strip_tags(release_match.group("body"))
+        release = _strip_tags(release_entry[1])
         episode = _episode_from_text(release)
         if episode is None:
             continue
-        for attachment_match in _ATTACHMENT_RE.finditer(row):
-            label = _strip_tags(attachment_match.group("label"))
-            url = _absolute_url(html.unescape(_decode(attachment_match.group("href"))))
-            attachment_id = _decode(attachment_match.group("id"))
+        for (href, raw_id), raw_label in _iter_tag_bodies(row, _ANCHOR_OPEN_RE, b"</a>", _attachment_info):
+            label = _strip_tags(raw_label)
+            url = _absolute_url(html.unescape(_decode(href)))
+            attachment_id = _decode(raw_id)
             rows.append(
                 {
                     "attachment_id": attachment_id,

@@ -65,10 +65,9 @@ def build_queries(video):
     return []
 
 
-_DETAIL_LINK_RE = re.compile(
-    rb'<a[^>]+href="(/?subs/(\d+)/([^"]+\.html))"[^>]*>(.*?)</a>',
-    re.IGNORECASE | re.DOTALL,
-)
+_ANCHOR_OPEN_RE = re.compile(rb"<a\b(?P<attrs>[^<>]*)>", re.IGNORECASE)
+_HREF_DQ_ATTR_RE = re.compile(rb'\bhref="([^"]*)"', re.IGNORECASE)
+_DETAIL_HREF_RE = re.compile(rb"^/?subs/(?P<id>\d+)/.+\.html$", re.IGNORECASE)
 _TAG_RE = re.compile(rb"<[^>]+>")
 _WHITESPACE_RE = re.compile(rb"\s+")
 
@@ -374,7 +373,7 @@ _DOWNLOAD_RE = re.compile(
     re.IGNORECASE,
 )
 _ORIG_FILENAME_RE = re.compile(
-    rb"([A-Za-z0-9_\.\-]+?)\.([A-Za-z]+)-orig\.srt", re.IGNORECASE
+    rb"[A-Za-z0-9_.-]\.([A-Za-z]+)-orig\.srt", re.IGNORECASE
 )
 # Loose fallback for ``...-orig.srt`` URLs that do not embed a named-language
 # token. We extract the trailing 2-3 letter language code from the path so
@@ -515,7 +514,7 @@ def _detect_source_language(html_bytes):
     """
     match = _ORIG_FILENAME_RE.search(html_bytes)
     if match:
-        candidate = match.group(2).decode("ascii", errors="replace").lower()
+        candidate = match.group(1).decode("ascii", errors="replace").lower()
         named = _LANGUAGE_NAME_TO_ALPHA2.get(candidate)
         if named:
             return named
@@ -580,10 +579,28 @@ def parse_search_results(html_bytes):
         return []
     seen = set()
     results = []
-    for match in _DETAIL_LINK_RE.finditer(html_bytes):
-        relative_url = match.group(1).decode("ascii", errors="replace")
-        detail_id = match.group(2).decode("ascii", errors="replace")
-        title = _strip_tags(match.group(4))
+    lower = html_bytes.lower()
+    pos = 0
+    while True:
+        match = _ANCHOR_OPEN_RE.search(html_bytes, pos)
+        if not match:
+            break
+        href_match = _HREF_DQ_ATTR_RE.search(match.group("attrs"))
+        if not href_match:
+            pos = match.end()
+            continue
+        raw_href = href_match.group(1)
+        detail_match = _DETAIL_HREF_RE.match(raw_href)
+        if not detail_match:
+            pos = match.end()
+            continue
+        end = lower.find(b"</a>", match.end())
+        if end < 0:
+            break
+        pos = end + 4
+        relative_url = raw_href.decode("ascii", errors="replace")
+        detail_id = detail_match.group("id").decode("ascii", errors="replace")
+        title = _strip_tags(html_bytes[match.end():end])
         if not title or detail_id in seen:
             continue
         seen.add(detail_id)

@@ -74,10 +74,9 @@ _SLUG_TO_ALPHA3 = {value["slug"]: key for key, value in LANGUAGES.items()}
 _ALPHA2_TO_ALPHA3 = {value["alpha2"]: key for key, value in LANGUAGES.items()}
 
 _RESULT_BLOCK_RE = re.compile(rb"<li\b[^>]*>(?P<body>.*?)</li>", re.I | re.S)
-_MOVIE_LINK_RE = re.compile(
-    rb"Movie:&nbsp;.*?<a\b[^>]*href=['\"](?P<href>/en/bollywood-movie-subtitles/(?P<id>\d+)/[^'\"]+/)['\"][^>]*>(?P<title>.*?)</a>",
-    re.I | re.S,
-)
+_ANCHOR_OPEN_RE = re.compile(rb"<a\b(?P<attrs>[^<>]*)>", re.I)
+_HREF_ATTR_RE = re.compile(rb"""\bhref\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)')""", re.I)
+_MOVIE_HREF_RE = re.compile(rb"^/en/bollywood-movie-subtitles/(?P<id>\d+)/.+/$", re.I)
 _LANG_CODE_RE = re.compile(rb"/images/zastave/(?P<code>[a-z]+)\.png", re.I)
 _PUBLISHED_RE = re.compile(rb"Published:\s*(?P<published>\d{2}\.\d{2}\.\d{4}\.)", re.I)
 _DOWNLOAD_RE = re.compile(rb"<a\b[^>]*class=['\"][^'\"]*\bdownloads\b[^'\"]*['\"][^>]*href=['\"](?P<href>[^'\"]+)['\"]", re.I | re.S)
@@ -104,21 +103,43 @@ def build_queries(video):
     return [f"{title} {year}", title] if year else [title]
 
 
+def _find_movie_link(block):
+    data = block or b""
+    lower = data.lower()
+    marker = lower.find(b"movie:&nbsp;")
+    if marker < 0:
+        return None
+    for match in _ANCHOR_OPEN_RE.finditer(data, marker + len(b"movie:&nbsp;")):
+        href_match = _HREF_ATTR_RE.search(match.group("attrs"))
+        if not href_match:
+            continue
+        href = href_match.group("dq") if href_match.group("dq") is not None else href_match.group("sq")
+        id_match = _MOVIE_HREF_RE.match(href or b"")
+        if not id_match:
+            continue
+        end = lower.find(b"</a>", match.end())
+        if end < 0:
+            return None
+        return href, id_match.group("id"), data[match.end():end]
+    return None
+
+
 def parse_search_results(body):
     rows = []
     seen = set()
     for block_match in _RESULT_BLOCK_RE.finditer(body or b""):
         block = block_match.group("body")
-        link_match = _MOVIE_LINK_RE.search(block)
-        if not link_match:
+        link = _find_movie_link(block)
+        if not link:
             continue
-        movie_id = _decode(link_match.group("id"))
+        raw_href, raw_id, raw_title = link
+        movie_id = _decode(raw_id)
         if movie_id in seen:
             continue
         language = _language_from_block(block)
         if not language:
             continue
-        title = _strip_tags(link_match.group("title"))
+        title = _strip_tags(raw_title)
         seen.add(movie_id)
         rows.append(
             {
@@ -126,7 +147,7 @@ def parse_search_results(body):
                 "title": title,
                 "year": _year_from_title(title),
                 "language": language,
-                "url": _absolute_url(_decode(link_match.group("href"))),
+                "url": _absolute_url(_decode(raw_href)),
                 "published": _strip_tags(_PUBLISHED_RE.search(block).group("published")) if _PUBLISHED_RE.search(block) else "",
             }
         )

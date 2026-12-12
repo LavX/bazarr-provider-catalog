@@ -191,7 +191,7 @@ MAX_USER_AGENT_CHARS = 512
 CAPTCHA_RE = re.compile(r"captcha|turnstile|robot", re.I)
 PERMISSION_RE = re.compile(r"^[A-Za-z.]+( or [A-Za-z.]+)*$")
 ERROR_CODE_RE = re.compile(r"^[A-Za-z0-9_./-]{1,64}$")
-YEAR_SUFFIX_RE = re.compile(r"\s*\((\d{4})\)\s*$")
+YEAR_SUFFIX_RE = re.compile(r"\((\d{4})\)$")
 IMDB_RE = re.compile(r"^tt\d{5,10}$")
 
 CLOUDFLARE_STATUS_CODES = {403, 503}
@@ -480,7 +480,7 @@ def normalize_title(value):
 
 def strip_year_suffix(title):
     """Split a trailing '(YYYY)' off a title: ('Show', 2011) or ('Show', None)."""
-    text = str(title or "")
+    text = str(title or "").rstrip()
     match = YEAR_SUFFIX_RE.search(text)
     if not match:
         return text.strip(), None

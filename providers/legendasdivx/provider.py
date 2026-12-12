@@ -124,14 +124,10 @@ _DESC_RE = re.compile(
     r"<td\b[^>]*class=['\"][^'\"]*\btd_desc\b[^'\"]*['\"][^>]*>(?P<value>.*?)</td>",
     re.I | re.S,
 )
-_DOWNLOAD_RE = re.compile(
-    r"<a\b[^>]*class=['\"][^'\"]*\bsub_download\b[^'\"]*['\"][^>]*href=['\"](?P<href>[^'\"]+)['\"]",
-    re.I | re.S,
-)
-_DOWNLOAD_REVERSED_RE = re.compile(
-    r"<a\b[^>]*href=['\"](?P<href>[^'\"]+)['\"][^>]*class=['\"][^'\"]*\bsub_download\b[^'\"]*['\"]",
-    re.I | re.S,
-)
+_ANCHOR_OPEN_RE = re.compile(r"<a\b(?P<attrs>[^<>]*)>", re.I)
+_CLASS_ATTR_RE = re.compile(r"""\bclass\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)')""", re.I)
+_HREF_ATTR_RE = re.compile(r"""\bhref\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)')""", re.I)
+_SUB_DOWNLOAD_TOKEN_RE = re.compile(r"\bsub_download\b", re.I)
 _HEADER_RE = re.compile(
     r"<div\b[^>]*class=['\"][^'\"]*\bsub_header\b[^'\"]*['\"][^>]*>(?P<body>.*?)</div>",
     re.I | re.S,
@@ -140,7 +136,7 @@ _BOLD_RE = re.compile(r"<b\b[^>]*>(?P<body>.*?)</b>", re.I | re.S)
 _ANCHOR_TEXT_RE = re.compile(r"<a\b[^>]*>(?P<body>.*?)</a>", re.I | re.S)
 _YEAR_RE = re.compile(r"\((?P<year>\d{4})\)")
 _SEARCH_COUNT_RE = re.compile(r"<!--\s*pesquisas:\s*(?P<count>\d+)\s*-->", re.I)
-_PAGER_RE = re.compile(r"\((?P<count>[\d.\s]+?)\s+encontradas\)", re.I)
+_PAGER_PAREN_RE = re.compile(r"\(([^()]+)\)")
 _SXXEYY_RE = re.compile(r"\bs0*(?P<season>\d{1,2})\s*e0*(?P<episode>\d{1,3})\b", re.I)
 # "S01E01" has no word boundary after the season number, so the season token
 # ends at "not another digit" instead.
@@ -200,7 +196,7 @@ _EXPLICIT_EPISODE_RE = re.compile(
 )
 _EXPLICIT_XFORM_RE = re.compile(r"\b(?P<season>\d{1,2})x0*(?P<episode>\d{1,3})\b", re.I)
 _EXPLICIT_EPISODE_ONLY_RE = re.compile(
-    r"\b(?:e|ep|episode|episodio|epis\w?dio)\.?\s*0*(?P<episode>\d{1,3})\b", re.I
+    r"\b(?:e|ep|episode|epis\w?dio)\.?\s*0*(?P<episode>\d{1,3})\b", re.I
 )
 _EXTRA_EPISODE_RE = re.compile(r"(?P<sep>[-_.]?)\s*e?0*(?P<episode>\d{1,3})" + _EPISODE_END, re.I)
 _SEASON_WORD_RE = re.compile(r"\b(?:s|season|temporada)\.?\s*0*(?P<season>\d{1,2})\b", re.I)
@@ -939,18 +935,25 @@ def extract_release_info(title, year, desc):
         re.I,
     )
 
+    release_token_re = re.compile(r"[\w.-]+")
+    release_quality_re = re.compile(
+        r"2160p|1080p|720p|480p|4k|bluray|blu-ray|bdrip|brrip|web-dl|webdl|dvdrip|dvd|x264|x265|hevc|xvid|divx",
+        re.I,
+    )
+
     for line in lines:
         cleaned = clean_release_line(line)
         if not cleaned:
             continue
         if release_re.search(cleaned):
-            match = re.search(
-                r"([\w\.\-_]+(?:2160p|1080p|720p|480p|4k|bluray|blu-ray|bdrip|brrip|web-dl|webdl|dvdrip|dvd|x264|x265|hevc|xvid|divx)[\w\.\-_]*)",
-                cleaned,
-                re.I,
-            )
-            if match and len(match.group(1)) > 10:
-                candidates.append(match.group(1).strip("."))
+            matched_token = None
+            for token_match in release_token_re.finditer(cleaned):
+                token = token_match.group(0)
+                if len(token) > 1 and release_quality_re.search(token, 1):
+                    matched_token = token
+                    break
+            if matched_token and len(matched_token) > 10:
+                candidates.append(matched_token.strip("."))
             elif not conversational_re.search(cleaned) and len(cleaned) > 5:
                 candidates.append(cleaned)
         elif title and title.lower() in cleaned.lower() and len(cleaned) > len(title) and not conversational_re.search(cleaned):
@@ -1443,16 +1446,24 @@ def _flaresolverr_timeout_ms(config):
 
 
 def _page_count(body):
-    match = _PAGER_RE.search(_decode_html(body))
-    if not match:
-        return 1
-    count = _safe_int(re.sub(r"[^\d]", "", match.group("count")), 0)
-    if count <= 0:
-        return 1
-    # Ceiling, not floor plus one: an exact multiple of the page size would
-    # otherwise cost one request for a page that does not exist, against a site
-    # with a strict daily search limit.
-    return min(MAX_PAGES, -(-count // RESULTS_PER_PAGE))
+    for match in _PAGER_PAREN_RE.finditer(_decode_html(body)):
+        inner = match.group(1)
+        if not inner.lower().endswith("encontradas"):
+            continue
+        prefix = inner[: -len("encontradas")]
+        if not prefix or not prefix[-1].isspace():
+            continue
+        digits_part = prefix.rstrip()
+        if not digits_part or not all(ch.isdigit() or ch == "." or ch.isspace() for ch in digits_part):
+            continue
+        count = _safe_int(re.sub(r"[^\d]", "", digits_part), 0)
+        if count <= 0:
+            return 1
+        # Ceiling, not floor plus one: an exact multiple of the page size would
+        # otherwise cost one request for a page that does not exist, against a site
+        # with a strict daily search limit.
+        return min(MAX_PAGES, -(-count // RESULTS_PER_PAGE))
+    return 1
 
 
 def _search_count(text):
@@ -1473,10 +1484,24 @@ def _language_from_chunk(chunk):
 
 
 def _download_link(chunk):
-    match = _DOWNLOAD_RE.search(chunk or "") or _DOWNLOAD_REVERSED_RE.search(chunk or "")
-    if not match:
+    href = ""
+    for match in _ANCHOR_OPEN_RE.finditer(chunk or ""):
+        attrs = match.group("attrs")
+        class_match = _CLASS_ATTR_RE.search(attrs)
+        if not class_match:
+            continue
+        class_val = class_match.group("dq") if class_match.group("dq") is not None else class_match.group("sq")
+        if not _SUB_DOWNLOAD_TOKEN_RE.search(class_val or ""):
+            continue
+        href_match = _HREF_ATTR_RE.search(attrs)
+        if not href_match:
+            continue
+        candidate = href_match.group("dq") if href_match.group("dq") is not None else href_match.group("sq")
+        if candidate:
+            href = html.unescape(candidate)
+            break
+    if not href:
         return ""
-    href = html.unescape(match.group("href"))
     # The site emits the download anchor as a bare query string on some pages.
     if href.startswith("?"):
         href = f"/modules.php{href}"

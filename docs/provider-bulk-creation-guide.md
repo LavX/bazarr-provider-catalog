@@ -137,7 +137,7 @@ Treat a `200` response with an empty stream as broken. The user sees no usable s
 
 Dependencies are installed into the provider venv, not into Bazarr itself.
 
-Provider Hub targets Bazarr+ Python `>=3.12,<3.15`, currently `3.12`, `3.13`, and `3.14`. Python `3.11` is not the catalog compatibility floor. Run `python3 -B -m sdk runtime-matrix` before reviewing dependency hashes.
+Provider Hub targets Bazarr+ Python `>=3.13,<3.16`, currently `3.13`, `3.14`, and `3.15`. Python `3.12` is no longer supported. Run `python3 -B -m sdk runtime-matrix` before reviewing dependency hashes.
 
 Rules:
 
@@ -145,7 +145,7 @@ Rules:
 - Pin exact versions.
 - Include SHA256 wheel hashes.
 - Include every direct and transitive dependency needed under `--require-hashes`.
-- Use wheels, not sdists. Pure `py3-none-any` wheels can share one hash, while ABI-specific wheels need coverage for `cp312`, `cp313`, and `cp314`, or a compatible stable-ABI wheel such as `cp311-abi3`, on every Bazarr+ platform the provider should install on.
+- Use wheels, not sdists. Pure `py3-none-any` wheels can share one hash, while ABI-specific wheels need coverage for `cp313`, `cp314`, and `cp315`, or a compatible stable-ABI wheel such as `cp311-abi3`, on every Bazarr+ platform the provider should install on.
 - Run `python3 -B -m sdk validate` after every manifest change.
 - Bump the provider version for every runtime behavior change.
 

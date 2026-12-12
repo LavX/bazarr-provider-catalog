@@ -496,10 +496,15 @@ def _row_from_table(table):
 def parse_release_groups(description):
     if not description:
         return []
-    match = re.search(r"\bSynchro(?:\s+do)?\s*:?\s*([^\n]+)", description, re.I)
+    match = re.search(r"\bSynchro(?:\s+do)?", description, re.I)
     if not match:
         return []
-    text = match.group(1).strip()
+    rest = description[match.end():].lstrip()
+    if rest.startswith(":"):
+        rest = rest[1:].lstrip()
+    text = rest.split("\n", 1)[0].strip()
+    if not text:
+        return []
     groups = []
     groups.extend(re.findall(r"\[([^\]]+)\]", text))
     cleaned = re.sub(r"\[([^\]]+)\]", r"\1", text)
@@ -683,7 +688,7 @@ def _subtitle_format_from_body(body):
     if b"[script info]" in sample or b"[events]" in sample or b"dialogue:" in sample:
         return "ass"
     if re.search(
-        rb"(?m)^\s*\d+\s*\n\s*\d{2}:\d{2}:\d{2}[,.]\d{3}\s+-->\s+\d{2}:\d{2}:\d{2}",
+        rb"(?m)^[ \t]*\d+[ \t]*\r?\n[ \t]*\d{2}:\d{2}:\d{2}[,.]\d{3}[ \t]+-->[ \t]+\d{2}:\d{2}:\d{2}",
         normalized,
     ):
         return "srt"

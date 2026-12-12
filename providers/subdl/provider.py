@@ -240,7 +240,7 @@ SUPPORTED_ALPHA3 = sorted({value[0] for value in _SUBDL_TO_LANGUAGE.values()})
 
 _SEASON_EPISODE_RE = re.compile(r"\bS(?P<season>\d{1,2})E(?P<episode>\d{1,4})\b", re.I)
 _EPISODE_RE = re.compile(r"\b(?:EP?|Episode)[ ._-]?(?P<episode>\d{1,4})\b", re.I)
-_RANGE_RE = re.compile(r"\b(?:EP?|Episode)[ ._-]?(?P<start>\d{1,4})[ ._-]*-[ ._-]*(?P<end>\d{1,4})\b", re.I)
+_RANGE_RE = re.compile(r"\b(?:EP?|Episode)[ ._-]?(?P<start>\d{1,4})[ ._]*-+[ ._]*(?P<end>\d{1,4})\b", re.I)
 _WS_RE = re.compile(r"\s+")
 
 

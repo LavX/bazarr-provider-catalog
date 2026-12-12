@@ -187,7 +187,7 @@ A failed endpoint contributes no results and logs one bounded line with its tag,
 
 Dependencies are installed into the provider venv, not into Bazarr. Each requirement must be exact and hash-locked.
 
-Provider Hub targets the Bazarr+ runtime range `>=3.12,<3.15`, currently Python `3.12`, `3.13`, and `3.14`. Python `3.11` is not the catalog floor. Use `python3 -B -m sdk runtime-matrix` for the current ABI tags before reviewing dependency hashes.
+Provider Hub targets the Bazarr+ runtime range `>=3.13,<3.16`, currently Python `3.13`, `3.14`, and `3.15`. Python `3.12` is no longer supported. Use `python3 -B -m sdk runtime-matrix` for the current ABI tags before reviewing dependency hashes.
 
 ```json
 "dependencies": {
@@ -210,19 +210,19 @@ python3 -m pip download humanfriendly==10.0 --only-binary=:all: --no-deps -d dis
 python3 -m pip hash dist/humanfriendly-10.0-py2.py3-none-any.whl
 ```
 
-List every direct and transitive dependency that pip needs under `--require-hashes`. A pure `py3-none-any` wheel usually needs one hash. A compiled or ABI-specific wheel needs hashes for all supported runtime tags, currently `cp312`, `cp313`, and `cp314`, or a compatible stable-ABI wheel such as `cp311-abi3`. ABI-specific and stable-ABI wheels still need hashes for every platform tag Bazarr+ installs on.
+List every direct and transitive dependency that pip needs under `--require-hashes`. A pure `py3-none-any` wheel usually needs one hash. A compiled or ABI-specific wheel needs hashes for all supported runtime tags, currently `cp313`, `cp314`, and `cp315`, or a compatible stable-ABI wheel such as `cp311-abi3`. ABI-specific and stable-ABI wheels still need hashes for every platform tag Bazarr+ installs on.
 
 For ABI-specific packages, repeat wheel collection for each supported Python version and platform. Example shape:
 
 ```bash
 python3 -m pip download cffi==1.17.1 --only-binary=:all: --no-deps \
-  --python-version 3.12 --implementation cp --abi cp312 \
+  --python-version 3.13 --implementation cp --abi cp313 \
   --platform manylinux2014_x86_64 -d dist
 python3 -m pip hash dist/*.whl
 ```
 
 To do this across the whole catalog in one shot, run the maintained helper, which
-pulls the matrix wheel hashes (cp312/cp313/cp314 + abi3, manylinux x86_64 and
+pulls the matrix wheel hashes (cp313/cp314/cp315 + abi3, manylinux x86_64 and
 aarch64, plus pure `py3-none-any`) straight from the PyPI JSON API and unions them
 into every `provider.json` (existing hashes are never dropped):
 
@@ -249,5 +249,5 @@ extraction on aarch64 workers require a different dependency.
 - `unexpected file`: provider bundles allow only `.py` and `provider.json`.
 - `dependency must be pinned`: use exact versions, not ranges or VCS URLs.
 - `dependency has invalid hash`: use `sha256:<hex>` wheel hashes.
-- `ships ABI-specific wheels but pins only N hash`: run `python3 scripts/expand_wheel_hashes.py` to add the full cp312/cp313/cp314 manylinux x86_64+aarch64 (or abi3) wheel hashes.
+- `ships ABI-specific wheels but pins only N hash`: run `python3 scripts/expand_wheel_hashes.py` to add the full cp313/cp314/cp315 manylinux x86_64+aarch64 (or abi3) wheel hashes.
 - `missing provider class`: check `entry_module` and `entry_class`.

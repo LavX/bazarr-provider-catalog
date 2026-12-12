@@ -37,7 +37,8 @@ _TITLE_RE = re.compile(
     rb'<span\b[^>]*class=["\'][^"\']*\bfont-normal\b[^"\']*["\'][^>]*>(?P<value>.*?)</span>',
     re.I | re.S,
 )
-_DOWNLOAD_RE = re.compile(rb'href=["\'](?P<href>[^"\']*/legendas/download/(?P<id>[^"\'/?#]+)[^"\']*)["\']', re.I)
+_HREF_ATTR_RE = re.compile(rb"""\bhref\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)')""", re.I)
+_DOWNLOAD_PATH_RE = re.compile(rb"/legendas/download/(?P<id>[^/?#]+)", re.I)
 _HITS_RE = re.compile(
     rb'<span\b[^>]*class=["\'][^"\']*\bhits\b[^"\']*\bhits-pd\b[^"\']*["\'][^>]*>\s*'
     rb'<div[^>]*>(?P<value>.*?)</div>',
@@ -348,12 +349,24 @@ def parse_search_results(body):
     return urls
 
 
+def _find_download_href(body):
+    for match in _HREF_ATTR_RE.finditer(body or b""):
+        href = match.group("dq") if match.group("dq") is not None else match.group("sq")
+        if not href:
+            continue
+        path_match = _DOWNLOAD_PATH_RE.search(href)
+        if path_match:
+            return href, path_match.group("id")
+    return None
+
+
 def parse_detail_page(body, detail_url):
     release = _match_text(_TITLE_RE, body)
-    sub_match = _DOWNLOAD_RE.search(body or b"")
-    if not release or not sub_match:
+    download = _find_download_href(body)
+    if not release or not download:
         return None
-    sub_id = _decode(sub_match.group("id"))
+    raw_href, raw_id = download
+    sub_id = _decode(raw_id)
     hits = _safe_int(_match_text(_HITS_RE, body)) or 0
     rating = _safe_int(_match_text(_RATING_RE, body)) or 0
     hit_factor = min(hits / 100.0, 5.0) if rating else 0
@@ -365,7 +378,7 @@ def parse_detail_page(body, detail_url):
         "uploader": _match_text(_UPLOADER_RE, body) or "pipocas-bot",
         "score_stars": score_stars,
         "detail_url": detail_url,
-        "download_url": _absolute_url(html.unescape(_decode(sub_match.group("href")))),
+        "download_url": _absolute_url(html.unescape(_decode(raw_href))),
     }
 
 
@@ -453,7 +466,7 @@ def _format_from_content(body):
     if re.match(rb"^\{\d+\}\{\d+\}", sample):
         return "sub"
     if re.search(
-        rb"(?m)^(?:\d+\s*[\r\n]+)?\d{1,2}:\d{2}:\d{2}[,.]\d{3}\s*-->\s*\d{1,2}:\d{2}:\d{2}[,.]\d{3}",
+        rb"(?m)^(?:\d+[ \t]*[\r\n]+)?\d{1,2}:\d{2}:\d{2}[,.]\d{3}[ \t]*-->[ \t]*\d{1,2}:\d{2}:\d{2}[,.]\d{3}",
         sample,
     ):
         return "srt"

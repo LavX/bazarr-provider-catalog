@@ -69,22 +69,67 @@ def _strip_tags(fragment):
     return _WHITESPACE_RE.sub(" ", html.unescape(text)).strip()
 
 
-_SEARCH_LINK_RE = re.compile(
-    r"<a\s+href=[\"']?base\.php\?id=(\d+)[\"']?[^>]*>(.*?)</a>",
-    re.IGNORECASE | re.DOTALL,
+_ANCHOR_OPEN_RE = re.compile(r"<a\b(?P<attrs>[^<>]*)>", re.IGNORECASE)
+_INPUT_OPEN_RE = re.compile(r"<input\b(?P<attrs>[^<>]*)>", re.IGNORECASE)
+_TD_OPEN_RE = re.compile(r"<td\b(?P<attrs>[^<>]*)>", re.IGNORECASE)
+_HREF_ATTR_RE = re.compile(
+    r"""\bhref\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)'|(?P<bare>[^\s"'<>]+))""",
+    re.IGNORECASE,
 )
+_NAME_ATTR_RE = re.compile(
+    r"""\bname\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)'|(?P<bare>[^\s"'<>]+))""",
+    re.IGNORECASE,
+)
+_VALUE_ATTR_RE = re.compile(
+    r"""\bvalue\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)'|(?P<bare>[^\s"'<>]+))""",
+    re.IGNORECASE,
+)
+_CLASS_ATTR_RE = re.compile(
+    r"""\bclass\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)'|(?P<bare>[^\s"'<>]+))""",
+    re.IGNORECASE,
+)
+_ANCHOR_CLOSE_RE = re.compile(r"</a>", re.IGNORECASE | re.ASCII)
+_TD_CLOSE_RE = re.compile(r"</td>", re.IGNORECASE | re.ASCII)
+_B_OPEN_RE = re.compile(r"<b>", re.IGNORECASE | re.ASCII)
+_B_CLOSE_RE = re.compile(r"</b>", re.IGNORECASE | re.ASCII)
+_BASE_ID_HREF_RE = re.compile(r"^base\.php\?id=(\d+)$", re.IGNORECASE)
+_BASE_AU_HREF_RE = re.compile(r"^base\.php\?au=\d+$", re.IGNORECASE)
 _SMALL_RE = re.compile(r"<small\b[^>]*>.*?</small>", re.IGNORECASE | re.DOTALL)
+
+
+def _attr_value(attr_re, attrs):
+    match = attr_re.search(attrs or "")
+    if not match:
+        return ""
+    for group in ("dq", "sq", "bare"):
+        value = match.group(group)
+        if value is not None:
+            return value
+    return ""
 
 
 def parse_search_results(body):
     text = decode_page(body)
     results = []
     seen = set()
-    for match in _SEARCH_LINK_RE.finditer(text):
-        media_id = match.group(1)
+    pos = 0
+    while True:
+        match = _ANCHOR_OPEN_RE.search(text, pos)
+        if not match:
+            break
+        href = _attr_value(_HREF_ATTR_RE, match.group("attrs"))
+        id_match = _BASE_ID_HREF_RE.match(href)
+        if not id_match:
+            pos = match.end()
+            continue
+        close_match = _ANCHOR_CLOSE_RE.search(text, match.end())
+        if not close_match:
+            break
+        pos = close_match.end()
+        media_id = id_match.group(1)
         if media_id in seen:
             continue
-        title = _strip_tags(_SMALL_RE.sub("", match.group(2)))
+        title = _strip_tags(_SMALL_RE.sub("", text[match.end():close_match.start()]))
         if not title:
             continue
         seen.add(media_id)
@@ -112,19 +157,37 @@ _FORM_RE = re.compile(
     r"(?P<author>\s*<table\b[^>]*class=[\"']?row1[\"']?[^>]*>.*?</table>)?",
     re.IGNORECASE | re.DOTALL,
 )
-_SRT_INPUT_RE = re.compile(
-    r"<input\b[^>]*name=[\"']?srt[\"']?[^>]*value=[\"']?(\d+)[\"']?[^>]*>",
-    re.IGNORECASE | re.DOTALL,
-)
-_ROW3_TD_RE = re.compile(
-    r"<td\b[^>]*class=[\"']?row3[\"']?[^>]*>(.*?)</td>",
-    re.IGNORECASE | re.DOTALL,
-)
-_AUTHOR_RE = re.compile(
-    r"<a\b[^>]*href=[\"']?base\.php\?au=\d+[\"']?[^>]*>\s*<b>(.*?)</b>",
-    re.IGNORECASE | re.DOTALL,
-)
 _BOLD_RE = re.compile(r"<b>(.*?)</b>", re.IGNORECASE | re.DOTALL)
+
+
+def _find_srt_input_value(form_html):
+    for match in _INPUT_OPEN_RE.finditer(form_html or ""):
+        attrs = match.group("attrs")
+        if _attr_value(_NAME_ATTR_RE, attrs).lower() != "srt":
+            continue
+        value = _attr_value(_VALUE_ATTR_RE, attrs)
+        if value and value.isascii() and value.isdigit():
+            return value
+    return None
+
+
+def _find_row3_td_bodies(form_html):
+    text = form_html or ""
+    bodies = []
+    pos = 0
+    while True:
+        match = _TD_OPEN_RE.search(text, pos)
+        if not match:
+            break
+        if _attr_value(_CLASS_ATTR_RE, match.group("attrs")).lower() != "row3":
+            pos = match.end()
+            continue
+        close_match = _TD_CLOSE_RE.search(text, match.end())
+        if not close_match:
+            break
+        bodies.append(text[match.end():close_match.start()])
+        pos = close_match.end()
+    return bodies
 
 
 def parse_detail_page(body, media_id):
@@ -135,10 +198,10 @@ def parse_detail_page(body, media_id):
 
     for match in _FORM_RE.finditer(text):
         form_html = match.group(1)
-        srt_match = _SRT_INPUT_RE.search(form_html)
-        if not srt_match:
+        srt_value = _find_srt_input_value(form_html)
+        if not srt_value:
             continue
-        columns = [_strip_tags(item) for item in _ROW3_TD_RE.findall(form_html)]
+        columns = [_strip_tags(item) for item in _find_row3_td_bodies(form_html)]
         if len(columns) < 5:
             continue
         subtitle_title = columns[2]
@@ -147,14 +210,14 @@ def parse_detail_page(body, media_id):
         author = _parse_author(match.group("author") or "")
         subtitles.append(
             {
-                "subtitle_id": srt_match.group(1),
+                "subtitle_id": srt_value,
                 "media_id": str(media_id),
                 "media_title": page_title,
                 "title": subtitle_title,
                 "format": subtitle_format,
                 "date": date,
                 "author": author,
-                "has_note": f"base.php?note={srt_match.group(1)}" in form_html,
+                "has_note": f"base.php?note={srt_value}" in form_html,
             }
         )
 
@@ -162,10 +225,19 @@ def parse_detail_page(body, media_id):
 
 
 def _parse_author(author_html):
-    match = _AUTHOR_RE.search(author_html)
-    if match:
-        return _strip_tags(match.group(1))
-    match = _BOLD_RE.search(author_html)
+    text = author_html or ""
+    for match in _ANCHOR_OPEN_RE.finditer(text):
+        if not _BASE_AU_HREF_RE.match(_attr_value(_HREF_ATTR_RE, match.group("attrs"))):
+            continue
+        idx = match.end()
+        while idx < len(text) and text[idx].isspace():
+            idx += 1
+        b_open = _B_OPEN_RE.match(text, idx)
+        if b_open:
+            b_close = _B_CLOSE_RE.search(text, b_open.end())
+            if b_close:
+                return _strip_tags(text[b_open.end():b_close.start()])
+    match = _BOLD_RE.search(text)
     if match:
         return _strip_tags(match.group(1))
     return ""
@@ -321,8 +393,49 @@ def _select_zip_member(body, season, episode):
 
 # Bare 1-3 digit episode numbers (fansubs anime members are named "Title - 08.ass",
 # not SxxExx), guarded so 720/264 cannot match inside 720p/x264.
-_MEMBER_NUMBER_RE = re.compile(r"(?<![a-z0-9])0*(\d{1,3})(?![a-z0-9])")
-_MEMBER_RANGE_RE = re.compile(r"(?<![a-z0-9])0*(\d{1,3})\s*-\s*0*(\d{1,3})(?![a-z0-9])")
+_MEMBER_NUMBER_RE = re.compile(r"(?<![a-z0-9])(\d+)(?![a-z0-9])")
+
+
+def _is_ascii_alnum(ch):
+    return ("a" <= ch <= "z") or ("0" <= ch <= "9")
+
+
+def _iter_member_ranges(base):
+    pos = 0
+    length = len(base)
+    while True:
+        dash = base.find("-", pos)
+        if dash < 0:
+            break
+        pos = dash + 1
+        left_end = dash
+        while left_end > 0 and base[left_end - 1].isspace():
+            left_end -= 1
+        left_start = left_end
+        while left_start > 0 and base[left_start - 1].isascii() and base[left_start - 1].isdigit():
+            left_start -= 1
+        if left_start == left_end:
+            continue
+        if left_start > 0 and _is_ascii_alnum(base[left_start - 1]):
+            continue
+        right_start = dash + 1
+        while right_start < length and base[right_start].isspace():
+            right_start += 1
+        right_end = right_start
+        while right_end < length and base[right_end].isascii() and base[right_end].isdigit():
+            right_end += 1
+        if right_end == right_start:
+            continue
+        if right_end < length and _is_ascii_alnum(base[right_end]):
+            continue
+        yield base[left_start:left_end], base[right_start:right_end]
+
+
+def _parse_bounded_member_int(digits):
+    stripped = digits.lstrip("0") or "0"
+    if len(stripped) > 3:
+        return None
+    return int(stripped)
 
 
 def _member_has_episode(name, season, episode):
@@ -343,11 +456,14 @@ def _member_has_episode(name, season, episode):
     # matched on its bare episode number alone (S02E08 is not the S01E08 we want).
     if season is not None and _member_has_other_season_episode(base, season, episode):
         return False
-    for start, end in _MEMBER_RANGE_RE.findall(base):
-        if int(start) <= episode <= int(end):
+    for start, end in _iter_member_ranges(base):
+        start_num = _parse_bounded_member_int(start)
+        end_num = _parse_bounded_member_int(end)
+        if start_num is not None and end_num is not None and start_num <= episode <= end_num:
             return True
     for number in _MEMBER_NUMBER_RE.findall(base):
-        if int(number) == episode:
+        parsed = _parse_bounded_member_int(number)
+        if parsed is not None and parsed == episode:
             return True
     return False
 

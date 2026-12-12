@@ -30,12 +30,10 @@ SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".vtt", ".sub")
 _ANCHOR_RE = re.compile(rb"<a\b(?P<attrs>[^>]*)>(?P<label>.*?)</a>", re.I | re.S)
 _ANCHOR_OPEN_RE = re.compile(rb"<a\b(?P<attrs>[^>]*)>", re.I | re.S)
 _ARTICLE_RE = re.compile(rb"<article\b(?P<attrs>[^>]*)>(?P<body>.*?)</article>", re.I | re.S)
-_FILM_HEADER_RE = re.compile(
-    rb"<h1\b[^>]*>\s*<strong>(?P<title>.*?)</strong>.*?(?P<year>\d{4})",
-    re.I | re.S,
-)
+_H1_OPEN_RE = re.compile(rb"<h1\b[^<>]*>", re.I)
+_YEAR_4_RE = re.compile(rb"\d{4}")
 _FORMAT_RE = re.compile(rb"Format\s*:\s*(?P<format>[^<\r\n]+)", re.I)
-_DOWNLOADS_RE = re.compile(rb"Telechargement\s*:\s*(?P<body>.*?)</li>", re.I | re.S)
+_DOWNLOADS_LABEL_RE = re.compile(rb"Telechargement\s*:", re.I)
 _GROUP_RE = re.compile(rb"<strong\b[^>]*class=['\"][^'\"]*\bgroup_name\b[^'\"]*['\"][^>]*>(?P<name>.*?)</strong>", re.I | re.S)
 _INPUT_RELEASE_RE = re.compile(
     rb"<input\b(?P<attrs>[^>]*class=['\"][^'\"]*\brelease\b[^'\"]*['\"][^>]*)>",
@@ -382,10 +380,22 @@ def select_subtitle_file(names):
 
 
 def _film_identity(body):
-    match = _FILM_HEADER_RE.search(body or b"")
-    if not match:
-        return "", None
-    return _strip_tags(match.group("title")), _safe_int(_decode(match.group("year")))
+    data = body or b""
+    lower = data.lower()
+    for match in _H1_OPEN_RE.finditer(data):
+        idx = match.end()
+        while idx < len(data) and data[idx:idx + 1].isspace():
+            idx += 1
+        if not lower.startswith(b"<strong>", idx):
+            continue
+        strong_end = lower.find(b"</strong>", idx + 8)
+        if strong_end < 0:
+            return "", None
+        year_match = _YEAR_4_RE.search(data, strong_end + 9)
+        if not year_match:
+            return "", None
+        return _strip_tags(data[idx + 8:strong_end]), _safe_int(_decode(year_match.group(0)))
+    return "", None
 
 
 def _release_link(row_body):
@@ -437,8 +447,14 @@ def _format_from_article(article):
 
 
 def _downloads_from_article(article):
-    match = _DOWNLOADS_RE.search(article or b"")
-    return _int_from_text(_strip_tags(match.group("body"))) if match else 0
+    data = article or b""
+    match = _DOWNLOADS_LABEL_RE.search(data)
+    if not match:
+        return 0
+    end = data.lower().find(b"</li>", match.end())
+    if end < 0:
+        return 0
+    return _int_from_text(_strip_tags(data[match.end():end]))
 
 
 def _file_count(classes, row_body):

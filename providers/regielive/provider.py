@@ -45,10 +45,8 @@ _HTML_SUBTITLE_TITLE_RE = re.compile(
     r"<span\b(?P<attrs>[^>]*\bid=[\"']sub_(?P<id>\d+)[\"'][^>]*)>(?P<title>.*?)</span>",
     re.I | re.S,
 )
-_HTML_DOWNLOAD_RE = re.compile(
-    r"<a\b[^>]*\bhref=[\"'](?P<href>[^\"']*descarca-[^\"']+\.zip)[\"']",
-    re.I | re.S,
-)
+_ANCHOR_OPEN_RE = re.compile(r"<a\b(?P<attrs>[^<>]*)>", re.I)
+_HREF_ATTR_RE = re.compile(r"""\bhref\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)')""", re.I)
 _HTML_RATING_RE = re.compile(r"\btitle=[\"']Nota\s+(?P<rating>\d+(?:[.,]\d+)?)", re.I)
 _TAG_RE = re.compile(r"<[^>]+>")
 _WORD_RE = re.compile(r"[a-z0-9]+")
@@ -157,16 +155,31 @@ def parse_html_search_results(body, video):
     return rows
 
 
+def _find_html_download_href(item):
+    for match in _ANCHOR_OPEN_RE.finditer(item or ""):
+        href_match = _HREF_ATTR_RE.search(match.group("attrs"))
+        if not href_match:
+            continue
+        href = href_match.group("dq") if href_match.group("dq") is not None else href_match.group("sq")
+        if not href:
+            continue
+        lower_href = href.lower()
+        idx = lower_href.find("descarca-")
+        if idx >= 0 and lower_href.endswith(".zip") and len(lower_href) > idx + len("descarca-.zip"):
+            return href
+    return ""
+
+
 def parse_html_detail_results(body, detail_url):
     rows = []
     for match in _HTML_DETAIL_ITEM_RE.finditer(_decode(body)):
         item = match.group("body")
         title_match = _HTML_SUBTITLE_TITLE_RE.search(item)
-        download_match = _HTML_DOWNLOAD_RE.search(item)
-        if not title_match or not download_match:
+        raw_download_href = _find_html_download_href(item)
+        if not title_match or not raw_download_href:
             continue
         title = _strip_tags(title_match.group("title"))
-        download_url = urllib.parse.urljoin(detail_url, html.unescape(download_match.group("href")))
+        download_url = urllib.parse.urljoin(detail_url, html.unescape(raw_download_href))
         if not title or not download_url:
             continue
         rating_match = _HTML_RATING_RE.search(item)

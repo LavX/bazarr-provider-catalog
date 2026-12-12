@@ -663,7 +663,7 @@ def _format_from_content(body):
         return "vtt"
     if sample.startswith((b"[Script Info]", b"[Events]")):
         return "ass"
-    if re.search(rb"(?m)^\s*\d+\s*\n\s*\d{2}:\d{2}:\d{2}[,.]\d+\s*-->\s*\d{2}:\d{2}:\d{2}[,.]\d+", sample):
+    if re.search(rb"(?m)^[ \t]*\d+[ \t]*\r?\n[ \t]*\d{2}:\d{2}:\d{2}[,.]\d+[ \t]*-->[ \t]*\d{2}:\d{2}:\d{2}[,.]\d+", sample):
         return "srt"
     if re.search(rb"(?m)^\s*\{\d+\}\{\d+\}", sample):
         return "sub"

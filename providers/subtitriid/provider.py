@@ -42,11 +42,11 @@ _SEARCH_TITLE_RE = re.compile(
     r"<a\b(?P<attrs>[^>]*)>(?P<body>.*?)</a>",
     re.I | re.S,
 )
-_TAG_RE = re.compile(r"<[^>]+>")
+_TAG_RE = re.compile(r"<[^<>]+>")
 _TITLE_RE = re.compile(r"<title>(?P<body>.*?)</title>", re.I | re.S)
-_TITLE_SEPARATOR_RE = re.compile(r"\s+/\s+")
 _WS_RE = re.compile(r"\s+")
-_YEAR_FIELD_RE = re.compile(r"<[^>]+\bid\s*=\s*['\"]film-page-year['\"][^>]*>(?P<body>.*?)</[^>]+>", re.I | re.S)
+_OPEN_TAG_RE = re.compile(r"<[A-Za-z][A-Za-z0-9:-]*\s(?P<attrs>[^<>]*)>")
+_ID_ATTR_RE = re.compile(r"""\bid\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)')""", re.I)
 
 
 def build_queries(video):
@@ -387,7 +387,7 @@ def _parse_titles(text):
         title_match = _TITLE_RE.search(text)
         title_text = _strip_tags(title_match.group("body")) if title_match else ""
         title_text = title_text.split(" - ", 1)[0]
-    parts = [part.strip() for part in _TITLE_SEPARATOR_RE.split(title_text) if part.strip()]
+    parts = [part.strip() for part in title_text.split(" / ") if part.strip()]
     if len(parts) >= 2:
         return parts[-1], parts[0]
     if parts:
@@ -396,8 +396,19 @@ def _parse_titles(text):
 
 
 def _year(text):
-    match = _YEAR_FIELD_RE.search(text)
-    source = match.group("body") if match else text
+    source = text
+    raw = text or ""
+    for match in _OPEN_TAG_RE.finditer(raw):
+        id_match = _ID_ATTR_RE.search(match.group("attrs"))
+        if not id_match:
+            continue
+        id_val = id_match.group("dq") if id_match.group("dq") is not None else id_match.group("sq")
+        if (id_val or "").lower() != "film-page-year":
+            continue
+        close_idx = raw.find("</", match.end())
+        if close_idx >= 0 and raw.find(">", close_idx + 2) >= 0:
+            source = raw[match.end():close_idx]
+        break
     year_match = re.search(r"\b(19\d{2}|20\d{2})\b", _strip_tags(source))
     return int(year_match.group(1)) if year_match else None
 

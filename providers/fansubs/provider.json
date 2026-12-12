@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "87a145651601fcfda69cc85679c2a341ea48829a4a40f2fb9ffcf71a22c2f480",
+  "bundle_sha256": "dff93a4bf2f3707fc54b311550331b9d20b17ebb978b4d11a6f19f3f89f41940",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -30,7 +30,7 @@
   "entry_class": "FansubsProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "772159f90d59b42f9ec4b0afba0b0605ea5635744852266839313a78d29d7fdd"
+    "provider.py": "23c9afafd5309cc3319e31797bb582319374662589dba9c3c081a18901c61d35"
   },
   "languages": [
     "rus"
@@ -52,5 +52,5 @@
     "movie",
     "episode"
   ],
-  "version": "0.1.7"
+  "version": "0.1.8"
 }

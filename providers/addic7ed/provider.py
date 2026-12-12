@@ -547,10 +547,11 @@ def parse_movie_id(body, title, year):
         if not href.startswith(("movie/", "/movie/")):
             continue
         movie_id = href.strip("/").split("/")[-1]
-        match = re.search(r"(.+)\s\((\d{4})\)$", link.text())
-        if not match:
+        parsed = _split_trailing_year(link.text())
+        if not parsed:
             continue
-        if _clean_key(match.group(1)) == wanted and str(year or "") == match.group(2):
+        link_title, link_year = parsed
+        if _clean_key(link_title) == wanted and str(year or "") == link_year:
             return movie_id
     return None
 
@@ -776,12 +777,24 @@ def _parse_html(body):
     return parser.root
 
 
+_TRAILING_YEAR_RE = re.compile(r"\s\((\d{4})\)$")
+
+
+def _split_trailing_year(text):
+    value = str(text or "")
+    match = _TRAILING_YEAR_RE.search(value)
+    if not match or match.start() == 0:
+        return None
+    return value[:match.start()], match.group(1)
+
+
 def _show_text_keys(text):
     keys = {_clean_key(text)}
-    match = re.search(r"(.+)\s\((\d{4})\)$", text)
-    if match:
-        keys.add(_clean_key(match.group(1)))
-        keys.add(_clean_key(f"{match.group(1)} {match.group(2)}"))
+    parsed = _split_trailing_year(text)
+    if parsed:
+        base_title, year_text = parsed
+        keys.add(_clean_key(base_title))
+        keys.add(_clean_key(f"{base_title} {year_text}"))
     return {key for key in keys if key}
 
 
@@ -823,10 +836,34 @@ def _episode_numbers(value):
 
 
 def _has_incomplete_status(texts):
-    for text in texts:
-        match = re.search(r"(\d+(?:\.\d+)?)\s*%", str(text or ""))
-        if match and float(match.group(1)) < 100:
-            return True
+    for raw in texts:
+        text = str(raw or "")
+        pos = 0
+        while True:
+            pct = text.find("%", pos)
+            if pct < 0:
+                break
+            pos = pct + 1
+            idx = pct - 1
+            while idx >= 0 and text[idx].isspace():
+                idx -= 1
+            end = idx + 1
+            while idx >= 0 and text[idx].isascii() and text[idx].isdigit():
+                idx -= 1
+            if (
+                idx >= 0
+                and text[idx] == "."
+                and idx > 0
+                and text[idx - 1].isascii()
+                and text[idx - 1].isdigit()
+                and idx + 1 < end
+            ):
+                idx -= 1
+                while idx >= 0 and text[idx].isascii() and text[idx].isdigit():
+                    idx -= 1
+            num_str = text[idx + 1:end]
+            if num_str and num_str[0].isdigit() and float(num_str) < 100:
+                return True
     return False
 
 

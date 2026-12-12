@@ -94,7 +94,7 @@ BIBLIOGRAPHIC_TO_CANONICAL = {
 }
 
 _NON_ALNUM_RE = re.compile(r"[\W_]+", re.UNICODE)
-_SXXEYY_RE = re.compile(r"\bs0*(?P<season>\d+)e0*(?P<episode>\d+)\b", re.IGNORECASE)
+_SXXEYY_RE = re.compile(r"\bs(?P<season>\d+)e(?P<episode>\d+)\b", re.IGNORECASE)
 _EXX_RE = re.compile(r"\be0*(?P<episode>\d+)\b", re.IGNORECASE)
 
 

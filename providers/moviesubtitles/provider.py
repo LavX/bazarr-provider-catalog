@@ -41,13 +41,12 @@ LANGUAGES = {
 _LANGUAGE_NAME_TO_ALPHA3 = {value["name"]: key for key, value in LANGUAGES.items()}
 _ALPHA2_TO_ALPHA3 = {value["alpha2"]: key for key, value in LANGUAGES.items()}
 
-_MOVIE_LINK_RE = re.compile(
-    rb'<a\b[^>]*href=["\']/movie-(?P<id>\d+)\.html["\'][^>]*>(?P<title>.*?)</a>',
-    re.I | re.S,
-)
-_SUBTITLE_LINK_RE = re.compile(
-    rb'href=["\']/subtitle-(?P<id>\d+)\.html["\']\s+title=["\']Download (?P<language>[^"\']+) subtitles["\'].*?<b>(?P<title>.*?)</b>',
-    re.I | re.S,
+_ANCHOR_OPEN_RE = re.compile(rb"<a\b(?P<attrs>[^<>]*)>", re.I)
+_HREF_ATTR_RE = re.compile(rb"""\bhref\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)')""", re.I)
+_MOVIE_HREF_RE = re.compile(rb"^/movie-(?P<id>\d+)\.html$", re.I)
+_SUBTITLE_LINK_PREFIX_RE = re.compile(
+    rb'href=["\']/subtitle-(?P<id>\d+)\.html["\']\s+title=["\']Download (?P<language>[^"\']+) subtitles["\']',
+    re.I,
 )
 _TAG_RE = re.compile(rb"<[^>]+>")
 _WS_BYTES_RE = re.compile(rb"\s+")
@@ -68,13 +67,32 @@ def build_queries(video):
 
 
 def parse_search_results(body):
+    data = body or b""
+    lower = data.lower()
     results = []
     seen = set()
-    for match in _MOVIE_LINK_RE.finditer(body or b""):
-        movie_id = _decode(match.group("id"))
+    pos = 0
+    while True:
+        match = _ANCHOR_OPEN_RE.search(data, pos)
+        if not match:
+            break
+        href_match = _HREF_ATTR_RE.search(match.group("attrs"))
+        if not href_match:
+            pos = match.end()
+            continue
+        href = href_match.group("dq") if href_match.group("dq") is not None else href_match.group("sq")
+        id_match = _MOVIE_HREF_RE.match(href or b"")
+        if not id_match:
+            pos = match.end()
+            continue
+        end = lower.find(b"</a>", match.end())
+        if end < 0:
+            break
+        pos = end + 4
+        movie_id = _decode(id_match.group("id"))
         if movie_id in seen:
             continue
-        title = _strip_tags(match.group("title"))
+        title = _strip_tags(data[match.end():end])
         seen.add(movie_id)
         results.append(
             {
@@ -88,18 +106,32 @@ def parse_search_results(body):
 
 
 def parse_movie_subtitles(body):
+    data = body or b""
+    lower = data.lower()
     rows = []
-    matches = list(_SUBTITLE_LINK_RE.finditer(body or b""))
-    for index, match in enumerate(matches):
-        start = match.start()
-        end = matches[index + 1].start() if index + 1 < len(matches) else len(body or b"")
-        chunk = (body or b"")[start:end]
-        language_name = _normalize_language_label(_decode(match.group("language")))
+    matches = []
+    pos = 0
+    while True:
+        match = _SUBTITLE_LINK_PREFIX_RE.search(data, pos)
+        if not match:
+            break
+        b_start = lower.find(b"<b>", match.end())
+        if b_start < 0:
+            break
+        b_end = lower.find(b"</b>", b_start + 3)
+        if b_end < 0:
+            break
+        matches.append((match.start(), match.group("id"), match.group("language"), data[b_start + 3:b_end]))
+        pos = b_end + 4
+    for index, (start, raw_id, raw_language, raw_title) in enumerate(matches):
+        end = matches[index + 1][0] if index + 1 < len(matches) else len(data)
+        chunk = data[start:end]
+        language_name = _normalize_language_label(_decode(raw_language))
         alpha3 = _LANGUAGE_NAME_TO_ALPHA3.get(language_name)
         if not alpha3:
             continue
-        subtitle_id = _decode(match.group("id"))
-        title = _strip_tags(match.group("title"))
+        subtitle_id = _decode(raw_id)
+        title = _strip_tags(raw_title)
         rip = _meta_value(chunk, "Rip")
         release = _meta_value(chunk, "release")
         rows.append(

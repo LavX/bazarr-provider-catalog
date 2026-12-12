@@ -1,7 +1,7 @@
 {
   "anti_captcha": true,
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "6c0e7d681f202ca818a423bff9c14ab9fc06c263c2bd381ccc982ad636f3e196",
+  "bundle_sha256": "35ec06653336d078ada2cd4ffc87d23de429a1056787dce006ccdfc72cdec034",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -59,7 +59,7 @@
   "entry_class": "ZimukuProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "5fc6a69b8c0d30a1d6ff67a068ad738498ce58688ec34d0680b41765a06c1476",
+    "provider.py": "4f8756e8d44539a6f338c515003b92484a46cf6657091e9a4d2daec575edbb8a",
     "yunsuo_templates.py": "abad0d629bb24b28c40f7dc5a0257660266e6be449fbd8cda81a044d26c4959d"
   },
   "languages": [
@@ -88,5 +88,5 @@
     "movie",
     "episode"
   ],
-  "version": "0.1.11"
+  "version": "0.1.12"
 }

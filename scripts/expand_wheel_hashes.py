@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Expand provider.json and plugin.json dependency hashes to cover the Bazarr+ worker runtime matrix.
 
-Matrix: CPython 3.12/3.13/3.14 (cp312/cp313/cp314 + abi3) on manylinux glibc
+Matrix: CPython 3.13/3.14/3.15 (cp313/cp314/cp315 + abi3) on manylinux glibc
 x86_64 and aarch64, plus pure py3-none-any wheels. Pulls authoritative wheel
 sha256 digests from the PyPI JSON API and unions them into each provider.json
 (existing hashes are never dropped). After running, regenerate the catalog and
@@ -21,7 +21,7 @@ import sys
 import urllib.parse
 import urllib.request
 
-MATRIX_ABIS = {"cp312", "cp313", "cp314", "abi3"}
+MATRIX_ABIS = {"cp313", "cp314", "cp315", "abi3"}
 _cache = {}
 
 

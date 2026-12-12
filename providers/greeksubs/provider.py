@@ -39,11 +39,11 @@ SUBTITLE_FORMATS = {"srt", "ass", "ssa", "sub", "vtt"}
 _WS_RE = re.compile(r"\s+")
 _NON_WORD_RE = re.compile(r"[\W_]+", re.UNICODE)
 _DOWNLOAD_ID_RE = re.compile(r"downloadMe\(['\"]([^'\"]+)['\"]\)")
-_EPISODE_LINK_RE = re.compile(
-    r"""<a\b[^>]*href=["'](?P<href>[^"']+)["'][^>]*>(?P<text>.*?)</a>""",
-    re.I | re.S,
-)
-_SEASON_EPISODE_RE = re.compile(r"\bseason\s+0*(\d+)\s+episode\s+0*(\d+)\b", re.I)
+_ANCHOR_OPEN_RE = re.compile(r"<a\b(?P<attrs>[^<>]*)>", re.I)
+_ANCHOR_CLOSE_RE = re.compile(r"</a>", re.I | re.ASCII)
+_HREF_ATTR_RE = re.compile(r"""\bhref\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)')""", re.I)
+_SEASON_EPISODE_RE = re.compile(r"\bseason\s+(\d+)\s+episode\s+(\d+)\b", re.I)
+_GREEK_SUBS_SUFFIX_RE = re.compile(r"\|\s*greek\s+subs$", re.I)
 _IMDB_RE = re.compile(r"/view/(tt\d+)", re.I)
 _TAG_RE = re.compile(r"<[^>]+>")
 
@@ -183,12 +183,28 @@ def parse_subtitle_page(body, page_url):
 def parse_episode_links(body):
     episodes = {}
     text = _decode(body)
-    for match in _EPISODE_LINK_RE.finditer(text):
-        label = _strip_tags(match.group("text"))
+    pos = 0
+    while True:
+        match = _ANCHOR_OPEN_RE.search(text, pos)
+        if not match:
+            break
+        href_match = _HREF_ATTR_RE.search(match.group("attrs"))
+        if not href_match:
+            pos = match.end()
+            continue
+        raw_href = href_match.group("dq") if href_match.group("dq") is not None else href_match.group("sq")
+        if not raw_href:
+            pos = match.end()
+            continue
+        close_match = _ANCHOR_CLOSE_RE.search(text, match.end())
+        if not close_match:
+            break
+        pos = close_match.end()
+        label = _strip_tags(text[match.end():close_match.start()])
         season_episode = _SEASON_EPISODE_RE.search(label)
         if not season_episode:
             continue
-        href = html.unescape(match.group("href"))
+        href = html.unescape(raw_href)
         imdb_match = _IMDB_RE.search(href)
         url = _ascii_url(urllib.parse.urljoin(BASE_URL + "/", href))
         episodes[(int(season_episode.group(1)), int(season_episode.group(2)))] = {
@@ -674,8 +690,10 @@ def _decode(body):
 
 
 def _clean_page_title(value):
-    value = re.sub(r"^subtitle\s+for\s+", "", value or "", flags=re.I)
-    value = re.sub(r"\s*\|\s*greek\s+subs\s*$", "", value, flags=re.I)
+    value = re.sub(r"^subtitle\s+for\s+", "", value or "", flags=re.I).rstrip()
+    suffix_match = _GREEK_SUBS_SUFFIX_RE.search(value)
+    if suffix_match:
+        value = value[:suffix_match.start()]
     return _clean_text(value)
 
 
