@@ -90,26 +90,19 @@ LANGUAGE_LABEL_TO_LANGUAGE = {
     "ukrainian": ("ukr", None),
 }
 
-_SHOW_INDEX_LINK_RE = re.compile(
-    rb"<a\b[^>]*href=['\"]/?tvshow-(?P<id>\d+)-\d+\.html['\"][^>]*>(?P<title>.*?)</a>",
-    re.I | re.S,
-)
+_ANCHOR_OPEN_RE = re.compile(rb"<a\b(?P<attrs>[^<>]*)>", re.I)
+_HREF_ATTR_RE = re.compile(rb"""\bhref\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)')""", re.I)
+_SHOW_HREF_RE = re.compile(rb"^/?tvshow-(?P<id>\d+)-\d+\.html$", re.I)
+_SUBTITLE_HREF_RE = re.compile(rb"^/?subtitle-(?P<id>\d+)\.html$", re.I)
+_P_OPEN_RE = re.compile(rb"<p\b(?P<attrs>[^<>]*)>", re.I)
+_TITLE_ATTR_RE = re.compile(rb"""\btitle\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)')""", re.I)
+_BOLD_TEXT_RE = re.compile(rb"<b>(?P<inner>[^<]+)</b>", re.I)
 _ROW_RE = re.compile(rb"<tr\b[^>]*>(?P<body>.*?)</tr>", re.I | re.S)
 _CELL_RE = re.compile(rb"<td\b[^>]*>(?P<body>.*?)</td>", re.I | re.S)
 _SHOW_YEAR_RE = re.compile(rb"\b(?P<year>\d{4})(?:\s*-\s*\d{4})?\b")
 _EPISODE_PAGE_RE = re.compile(rb"episode-(?P<id>\d+)\.html", re.I)
-_EPISODE_NUMBER_RE = re.compile(rb"(\d+)\s*x\s*(\d+)", re.I)
-_SUBTITLE_BLOCK_RE = re.compile(
-    rb"<a\b[^>]*href=['\"]/?subtitle-(?P<id>\d+)\.html['\"][^>]*>(?P<body>.*?)</a>",
-    re.I | re.S,
-)
-_SUBTITLE_LANGUAGE_HEADER_RE = re.compile(
-    rb"<div\b[^>]*>\s*<span\b[^>]*>.*?<b>\s*(?P<label>[^<]+?)\s+subtitles\s*</b>.*?</span>\s*</div>",
-    re.I | re.S,
-)
 _FLAG_RE = re.compile(rb"flags/(?P<flag>[a-z]{2})\.(?:gif|png)", re.I)
 _H5_RE = re.compile(rb"<h5\b[^>]*>(?P<body>.*?)</h5>", re.I | re.S)
-_RIP_RE = re.compile(rb"<p\b[^>]*title=['\"]rip['\"][^>]*>(?P<body>.*?)</p>", re.I | re.S)
 _SCRIPT_VAR_RE = re.compile(rb"var\s+s(?P<num>\d+)\s*=\s*['\"](?P<value>[^'\"]+)['\"]", re.I)
 _TAG_RE = re.compile(rb"<[^>]+>")
 _WS_BYTES_RE = re.compile(rb"\s+")
@@ -120,19 +113,61 @@ _SRT_TIMECODE_RE = re.compile(
 )
 
 
+def _iter_anchors_by_href(body, href_re):
+    data = body or b""
+    lower = data.lower()
+    pos = 0
+    while True:
+        match = _ANCHOR_OPEN_RE.search(data, pos)
+        if not match:
+            break
+        href_match = _HREF_ATTR_RE.search(match.group("attrs"))
+        if not href_match:
+            pos = match.end()
+            continue
+        href = href_match.group("dq") if href_match.group("dq") is not None else href_match.group("sq")
+        parsed_href = href_re.match(href or b"")
+        if not parsed_href:
+            pos = match.end()
+            continue
+        end = lower.find(b"</a>", match.end())
+        if end < 0:
+            break
+        yield match.start(), parsed_href, data[match.end():end]
+        pos = end + 4
+
+
+def _first_rip_body(chunk):
+    data = chunk or b""
+    lower = data.lower()
+    for match in _P_OPEN_RE.finditer(data):
+        title_match = _TITLE_ATTR_RE.search(match.group("attrs"))
+        if not title_match:
+            continue
+        title = title_match.group("dq") if title_match.group("dq") is not None else title_match.group("sq")
+        if (title or b"").lower() != b"rip":
+            continue
+        end = lower.find(b"</p>", match.end())
+        if end < 0:
+            return b""
+        return data[match.end():end]
+    return b""
+
+
 def parse_show_index(body):
     rows = []
     for row_match in _ROW_RE.finditer(body or b""):
         row = row_match.group("body")
-        show_match = _SHOW_INDEX_LINK_RE.search(row)
-        if not show_match:
+        show_entry = next(_iter_anchors_by_href(row, _SHOW_HREF_RE), None)
+        if not show_entry:
             continue
+        _, href_match, link_title = show_entry
         cells = [match.group("body") for match in _CELL_RE.finditer(row)]
         year_match = _SHOW_YEAR_RE.search(_strip_tags_bytes(cells[-1])) if cells else None
-        title = _strip_tags(show_match.group("title"))
+        title = _strip_tags(link_title)
         rows.append(
             {
-                "show_id": _decode(show_match.group("id")),
+                "show_id": _decode(href_match.group("id")),
                 "series": title,
                 "first_year": int(year_match.group("year")) if year_match else None,
                 "title": title,
@@ -153,17 +188,13 @@ def pick_show_id(suggestions, series, year=None):
     wanted_alias = _normalize(_show_name_without_region(series))
     if not wanted_alias:
         return None
-    has_explicit_region = bool(
-        re.search(r"\s+\((?:US|UK)\)$", _coerce_text(series) or "", re.I)
-    )
+    has_explicit_region = _has_region_suffix(series)
     if has_explicit_region and any(
         _normalize(item.get("series")) == wanted for item in suggestions or []
     ):
         return None
     for item in suggestions or []:
-        if has_explicit_region and re.search(
-            r"\s+\((?:US|UK)\)$", _coerce_text(item.get("series")) or "", re.I
-        ):
+        if has_explicit_region and _has_region_suffix(item.get("series")):
             continue
         if _normalize(_show_name_without_region(item.get("series"))) != wanted_alias:
             continue
@@ -173,35 +204,62 @@ def pick_show_id(suggestions, series, year=None):
     return None
 
 
+def _find_episode_number(data):
+    raw = data or b""
+    lower = raw.lower()
+    length = len(raw)
+    pos = 0
+    while True:
+        x_idx = lower.find(b"x", pos)
+        if x_idx < 0:
+            return None
+        pos = x_idx + 1
+        left_end = x_idx
+        while left_end > 0 and raw[left_end - 1:left_end].isspace():
+            left_end -= 1
+        left_start = left_end
+        while left_start > 0 and 48 <= raw[left_start - 1] <= 57:
+            left_start -= 1
+        if left_start == left_end:
+            continue
+        right_start = x_idx + 1
+        while right_start < length and raw[right_start:right_start + 1].isspace():
+            right_start += 1
+        right_end = right_start
+        while right_end < length and 48 <= raw[right_end] <= 57:
+            right_end += 1
+        if right_end == right_start:
+            continue
+        return int(raw[left_start:left_end]), int(raw[right_start:right_end])
+
+
 def parse_episode_ids(body):
     episode_ids = {}
     for row in _ROW_RE.finditer(body or b""):
         chunk = row.group("body")
-        episode_match = _EPISODE_NUMBER_RE.search(_strip_tags_bytes(chunk))
+        episode_pair = _find_episode_number(_strip_tags_bytes(chunk))
         page_match = _EPISODE_PAGE_RE.search(chunk)
-        if not episode_match or not page_match:
+        if not episode_pair or not page_match:
             continue
-        episode = int(episode_match.group(2))
-        episode_ids[episode] = _decode(page_match.group("id"))
+        episode_ids[episode_pair[1]] = _decode(page_match.group("id"))
     return episode_ids
 
 
 def parse_episode_subtitles(body, series, season, episode, year=None):
     rows = []
-    for match in _SUBTITLE_BLOCK_RE.finditer(body or b""):
-        chunk = match.group("body")
+    for block_start, href_match, chunk in _iter_anchors_by_href(body, _SUBTITLE_HREF_RE):
         if b"subtitlen" not in chunk:
             continue
         flag_match = _FLAG_RE.search(chunk)
         language = _language_from_flag(_decode(flag_match.group("flag")) if flag_match else "")
         if not language:
-            language = _language_from_previous_header(body, match.start())
+            language = _language_from_previous_header(body, block_start)
         if language:
             h5_match = _H5_RE.search(chunk)
-            rip_match = _RIP_RE.search(chunk)
+            rip_body = _first_rip_body(chunk)
             release = _strip_tags(h5_match.group("body")) if h5_match else ""
-            rip = _strip_tags(rip_match.group("body")) if rip_match else ""
-            subtitle_id = _decode(match.group("id"))
+            rip = _strip_tags(rip_body) if rip_body else ""
+            subtitle_id = _decode(href_match.group("id"))
             alpha3, country = language
             rows.append(
                 {
@@ -431,8 +489,16 @@ def derive_matches(video, row):
     return matches
 
 
+def _has_region_suffix(value):
+    text = _coerce_text(value) or ""
+    return len(text) >= 5 and text[-5].isspace() and text[-4:].upper() in ("(US)", "(UK)")
+
+
 def _show_name_without_region(value):
-    return re.sub(r"\s+\((?:US|UK)\)$", "", _coerce_text(value) or "", flags=re.I).strip()
+    text = _coerce_text(value) or ""
+    if _has_region_suffix(text):
+        return text[:-4].strip()
+    return text.strip()
 
 
 def _language_from_flag(flag):
@@ -446,9 +512,18 @@ def _language_from_flag(flag):
 
 
 def _language_from_previous_header(body, position):
+    prefix = (body or b"")[:position]
     language = None
-    for match in _SUBTITLE_LANGUAGE_HEADER_RE.finditer((body or b"")[:position]):
-        language = _language_from_label(_strip_tags(match.group("label")))
+    for match in _BOLD_TEXT_RE.finditer(prefix):
+        inner = match.group("inner").strip()
+        if not inner.lower().endswith(b"subtitles"):
+            continue
+        label = inner[: -len(b"subtitles")]
+        if not label or not label[-1:].isspace():
+            continue
+        parsed = _language_from_label(_strip_tags(label.strip()))
+        if parsed:
+            language = parsed
     return language
 
 

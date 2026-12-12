@@ -24,15 +24,19 @@ LANGUAGE_LABELS = {"magyar": "hun", "angol": "eng"}
 SUBTITLE_EXTENSIONS = (".srt", ".sub", ".ssa", ".ass", ".vtt")
 
 _ATTR_RE = re.compile(r"""(?P<name>[-:\w]+)\s*=\s*(?P<quote>["'])(?P<value>.*?)(?P=quote)""", re.S)
-_DOWNLOAD_LINK_RE = re.compile(r"""<a\b(?P<attrs>[^>]*\bhref\s*=\s*(?P<quote>["'])(?P<href>[^"']*action=letolt[^"']*)(?P=quote)[^>]*)>""", re.I | re.S)
+_ANCHOR_OPEN_RE = re.compile(r"<a\b(?P<attrs>[^<>]*)>", re.I)
+_DIV_OPEN_RE = re.compile(r"<div\b(?P<attrs>[^<>]*)>", re.I)
+_DIV_CLOSE_RE = re.compile(r"</div>", re.I | re.ASCII)
+_HREF_ATTR_RE = re.compile(r"""\bhref\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)')""", re.I)
+_CLASS_ATTR_RE = re.compile(r"""\bclass\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)')""", re.I)
 _IMDB_RE = re.compile(r"(?:imdb\.com/title/|imdb_adatlap[^>]+value=[\"'])(?P<id>tt\d+)", re.I)
 _INT_RE = re.compile(r"\d+")
-_LOCAL_TITLE_RE = re.compile(r"""<div\b[^>]*class\s*=\s*["']magyar["'][^>]*>(?P<body>.*?)</div>""", re.I | re.S)
-_ORIGINAL_TITLE_RE = re.compile(r"""<div\b[^>]*class\s*=\s*["']eredeti["'][^>]*>(?P<body>.*?)</div>""", re.I | re.S)
 _SMALL_RE = re.compile(r"<small\b[^>]*>(?P<body>.*?)</small>", re.I | re.S)
 _TAG_RE = re.compile(r"<[^>]+>")
 _TD_WITH_ID_TEMPLATE = r"""<td\b[^>]*onclick\s*=\s*["']adatlapnyitas\(['"]a_{id}['"]\)["'][^>]*>(?P<body>.*?)</td>"""
-_TITLE_YEAR_RELEASE_RE = re.compile(r"^(?P<title>.*?)\s*\((?P<year>(?:19|20)\d{2})\)\s*(?:\((?P<releases>.*)\))?\s*$", re.S)
+_YEAR_TOKEN_RE = re.compile(r"\((?P<year>(?:19|20)\d{2})\)")
+_EPISODE_NAME_SEP_RE = re.compile(r"\s(?:-\s\d+x\d+|\(Season\s+\d+\))?\s\(", re.I)
+_PAREN_CHUNK_RE = re.compile(r"\([^)]*\)")
 _WS_RE = re.compile(r"\s+")
 _NON_ALNUM_RE = re.compile(r"[\W_]+", re.UNICODE)
 _SEASON_EPISODE_RE = re.compile(r"\bs(?P<season>\d{1,2})e(?P<episode>\d{1,3})\b", re.I)
@@ -47,22 +51,49 @@ def build_queries(video):
     return []
 
 
+def _iter_download_links(text):
+    for match in _ANCHOR_OPEN_RE.finditer(text or ""):
+        href_match = _HREF_ATTR_RE.search(match.group("attrs"))
+        if not href_match:
+            continue
+        href = href_match.group("dq") if href_match.group("dq") is not None else href_match.group("sq")
+        if href and "action=letolt" in href.lower():
+            yield href, match.start(), match.end()
+
+
+def _first_div_body_by_class(text, class_name):
+    source = text or ""
+    target = class_name.lower()
+    for match in _DIV_OPEN_RE.finditer(source):
+        class_match = _CLASS_ATTR_RE.search(match.group("attrs"))
+        if not class_match:
+            continue
+        cls = class_match.group("dq") if class_match.group("dq") is not None else class_match.group("sq")
+        if (cls or "").lower() != target:
+            continue
+        close_match = _DIV_CLOSE_RE.search(source, match.end())
+        if not close_match:
+            return ""
+        return source[match.end():close_match.start()]
+    return ""
+
+
 def parse_movie_rows(body):
     text = _decode_html(body)
     rows = []
     seen = set()
-    for link_match in _DOWNLOAD_LINK_RE.finditer(text):
-        href = html.unescape(link_match.group("href").strip())
+    for raw_href, link_start, link_end in _iter_download_links(text):
+        href = html.unescape(raw_href.strip())
         subtitle_id = _query_param(href, "felirat")
         if not subtitle_id or subtitle_id in seen:
             continue
-        window = _row_window(text, link_match.start(), link_match.end())
+        window = _row_window(text, link_start, link_end)
         language = _language_from_label(_first_match_text(_SMALL_RE, window))
-        original = _strip_tags(_first_group(_ORIGINAL_TITLE_RE, window))
+        original = _strip_tags(_first_div_body_by_class(window, "eredeti"))
         title, year, releases = _parse_title_year_releases(original)
         if not subtitle_id or not language or not title:
             continue
-        local_title = _clean_local_title(_strip_tags(_first_group(_LOCAL_TITLE_RE, window)))
+        local_title = _clean_local_title(_strip_tags(_first_div_body_by_class(window, "magyar")))
         td_texts = _row_td_texts(window, subtitle_id)
         uploader = td_texts[2] if len(td_texts) >= 3 else ""
         forced = _is_forced_text(" ".join([local_title, original, href, _query_param(href, "fnev")]))
@@ -404,13 +435,32 @@ def _member_has_bare_episode(name, episode):
     return bool(re.search(rf"\be0*{episode}(?!\d)", text))
 
 
+def _has_nxm_token(text):
+    pos = 0
+    length = len(text)
+    while True:
+        idx = text.find("x", pos)
+        if idx < 0:
+            return False
+        pos = idx + 1
+        if (
+            idx > 0
+            and idx + 1 < length
+            and text[idx - 1].isascii()
+            and text[idx - 1].isdigit()
+            and text[idx + 1].isascii()
+            and text[idx + 1].isdigit()
+        ):
+            return True
+
+
 def _member_has_season_episode_token(name):
     # True when a member carries an explicit season+episode token (SxxEyy / NxNN): the pack
     # names episodes with their season, so a season-blind bare-eNN match would be unsafe.
     text = _normalize(os.path.basename(name))
     return bool(
-        re.search(r"\bs0*\d+[\s._-]*e0*\d+(?!\d)", text)
-        or re.search(r"(?<!\d)\d+x0*\d+(?!\d)", text)
+        re.search(r"\bs\d+[\s._-]*e\d+(?!\d)", text)
+        or _has_nxm_token(text)
     )
 
 
@@ -682,21 +732,31 @@ def _language_from_label(label):
 
 def _parse_title_year_releases(value):
     value = _coerce_text(value).strip()
-    match = _TITLE_YEAR_RELEASE_RE.match(value)
-    if not match:
+    if not value.endswith(")"):
         return value, None, []
-    title = _WS_RE.sub(" ", match.group("title")).strip()
-    releases = _split_releases(match.group("releases") or "")
-    return title, int(match.group("year")), releases
+    length = len(value)
+    for match in _YEAR_TOKEN_RE.finditer(value):
+        idx = match.end()
+        if idx == length:
+            title = _WS_RE.sub(" ", value[:match.start()]).strip()
+            return title, int(match.group("year")), []
+        while idx < length and value[idx].isspace():
+            idx += 1
+        if idx < length and value[idx] == "(":
+            title = _WS_RE.sub(" ", value[:match.start()]).strip()
+            releases = _split_releases(value[idx + 1:-1])
+            return title, int(match.group("year")), releases
+    return value, None, []
 
 
 def _parse_episode_name(value):
     text = _coerce_text(value).strip()
     if not text:
         return "", ""
-    match = re.match(r"^(.*?)\s(?:-\s\d+x\d+|\(Season\s+\d+\))?\s\((.*)\)$", text, re.I)
-    if match:
-        return match.group(1).strip(), match.group(2).strip()
+    if text.endswith(")"):
+        match = _EPISODE_NAME_SEP_RE.search(text)
+        if match:
+            return text[:match.start()].strip(), text[match.end():-1].strip()
     title = text.split(" (Season", 1)[0].strip()
     release_matches = re.findall(r"\(([^()]*)\)", text)
     release = release_matches[-1].strip() if release_matches else ""
@@ -814,7 +874,16 @@ def _strip_tags(value):
 
 def _clean_local_title(value):
     value = _coerce_text(value).strip()
-    return re.sub(r"\s*\([^)]*SubRip[^)]*\)", "", value, flags=re.I).strip()
+    parts = []
+    pos = 0
+    for match in _PAREN_CHUNK_RE.finditer(value):
+        if "subrip" in match.group(0).lower():
+            parts.append(value[pos:match.start()].rstrip())
+            pos = match.end()
+    if not parts:
+        return value
+    parts.append(value[pos:])
+    return "".join(parts).strip()
 
 
 def _is_forced_text(value):

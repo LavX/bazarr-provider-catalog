@@ -42,7 +42,7 @@ LANGUAGES = {
 }
 LANGUAGE_BY_TITLOVI = {value["titlovi"]: value for value in LANGUAGES.values()}
 
-_AKA_RE = re.compile(r"^(?P<title>.+?)(?:\s+[Aa][Kk][Aa]\s+(?P<alt>.+))?$")
+_AKA_WORD_RE = re.compile(r"\baka\b", re.I)
 _NON_ALNUM_RE = re.compile(r"[\W_]+", re.UNICODE)
 
 
@@ -532,10 +532,18 @@ def _sleep(config):
 
 def _split_title(value):
     title = _coerce_text(value)
-    match = _AKA_RE.search(title)
-    if not match:
+    if "\n" in title:
         return title, ""
-    return _coerce_text(match.group("title")), _coerce_text(match.group("alt"))
+    for match in _AKA_WORD_RE.finditer(title):
+        if match.start() == 0 or not title[match.start() - 1].isspace():
+            continue
+        if match.end() >= len(title) or not title[match.end()].isspace():
+            continue
+        left = title[:match.start()].rstrip()
+        right = title[match.end():].lstrip()
+        if left and right:
+            return left, right
+    return title, ""
 
 
 def _query_title(video):

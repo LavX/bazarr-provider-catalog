@@ -1,7 +1,7 @@
 {
   "anti_captcha": true,
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "9b36ab7d4f156be6c49ce8eaeaf5b30fc564e979d51b33f10145fa5de585d5df",
+  "bundle_sha256": "3673f9e3135cd68c5142035a583b61529f19861f4b1275228234ae99f7158210",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -363,7 +363,7 @@
   "entry_class": "LegendasDivxProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "27adab0c63ae462392d8db242753072f2d7bb3e592f48f9a56d4b7185e13bee0"
+    "provider.py": "3e660a27704ac77b63e47fdd0e2e9fd64bc0cd7430954e4d782332b1922f386f"
   },
   "flaresolverr": true,
   "languages": [
@@ -392,5 +392,5 @@
     "movie",
     "episode"
   ],
-  "version": "0.2.4"
+  "version": "0.2.5"
 }

@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "23509201e46f3fcd0e51e32ec986810a402d365ff7bb5cc4624d1db72f8957a3",
+  "bundle_sha256": "35673f5fba4784b5ed3621c77fa3f020f49c4c0da28f271cbaacb61305e7d317",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -312,7 +312,7 @@
   "entry_class": "YavkaNetProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "fce8d0c7a6602a34da0fd11aa06fd57fef4eee81869ec41f73e1c734fe2ddd11"
+    "provider.py": "ef227b1a883990ca136825312e10f8485779610a92b59e1e54354463b3dcfc66"
   },
   "flaresolverr": true,
   "languages": [
@@ -339,5 +339,5 @@
     "movie",
     "episode"
   ],
-  "version": "0.1.13"
+  "version": "0.1.14"
 }

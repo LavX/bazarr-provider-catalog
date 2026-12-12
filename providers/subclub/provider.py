@@ -36,22 +36,85 @@ SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".vtt", ".sub")
 
 _ROW_START_RE = re.compile(r"<tr\b[^>]*class=['\"][^'\"]*\balt\d?\b[^'\"]*['\"][^>]*>", re.I)
 _TABLE_END_RE = re.compile(r"</table>", re.I)
-_ANCHOR_RE = re.compile(r"<a\b[^>]*href=['\"](?P<href>[^'\"]+)['\"][^>]*>(?P<body>.*?)</a>", re.I | re.S)
+_ANCHOR_OPEN_RE = re.compile(r"<a\b(?P<attrs>[^<>]*)>", re.I)
+_ANCHOR_CLOSE_RE = re.compile(r"</a>", re.I | re.ASCII)
+_SPAN_OPEN_RE = re.compile(r"<span\b(?P<attrs>[^<>]*)>", re.I)
+_SPAN_CLOSE_RE = re.compile(r"</span>", re.I | re.ASCII)
+_FILENAME_PARAM_RE = re.compile(r"filename=", re.I | re.ASCII)
+_HREF_ATTR_RE = re.compile(r"""\bhref\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)')""", re.I)
+_TITLE_ATTR_RE = re.compile(r"""\btitle\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)')""", re.I)
 _DOWN_ID_RE = re.compile(r"down\.php\?id=(?P<id>\d+)", re.I)
-_TITLE_RE = re.compile(
-    r"^(?P<title>.+?)\s*\((?P<year>\d{4})\)(?:\s*\[(?P<season>\d+)x(?P<episode>\d+)\])?\s*$",
-    re.I,
-)
+_SEASON_EPISODE_BRACKET_RE = re.compile(r"^(?P<season>\d+)x(?P<episode>\d+)$", re.I)
 _IMDB_RE = re.compile(r"tt\d+", re.I)
 _FPS_RE = re.compile(r"class=['\"]fps['\"][^>]*>(?P<fps>.*?)</span>", re.I | re.S)
-_RATING_RE = re.compile(r"<span\b[^>]*title=['\"]Hindajaid:[^'\"]*['\"][^>]*>(?P<rating>.*?)</span>", re.I | re.S)
-_ARCHIVE_LINK_RE = re.compile(
-    r"<a\b[^>]*href=['\"](?P<href>[^'\"]*down\.php\?id=\d+[^'\"]*filename=[^'\"]+)['\"][^>]*>(?P<body>.*?)</a>",
-    re.I | re.S,
-)
 _TAG_RE = re.compile(r"<[^>]+>")
 _WS_RE = re.compile(r"\s+")
 _NON_ALNUM_RE = re.compile(r"[\W_]+", re.UNICODE)
+
+
+def _attr_val(attr_re, attrs):
+    match = attr_re.search(attrs or "")
+    if not match:
+        return ""
+    return match.group("dq") if match.group("dq") is not None else (match.group("sq") or "")
+
+
+def _iter_anchors(text):
+    source = text or ""
+    pos = 0
+    while True:
+        match = _ANCHOR_OPEN_RE.search(source, pos)
+        if not match:
+            break
+        href = _attr_val(_HREF_ATTR_RE, match.group("attrs"))
+        if not href:
+            pos = match.end()
+            continue
+        close_match = _ANCHOR_CLOSE_RE.search(source, match.end())
+        if not close_match:
+            break
+        yield href, source[match.end():close_match.start()]
+        pos = close_match.end()
+
+
+def _first_rating(row):
+    source = row or ""
+    for match in _SPAN_OPEN_RE.finditer(source):
+        title = _attr_val(_TITLE_ATTR_RE, match.group("attrs"))
+        if not title.lower().startswith("hindajaid:"):
+            continue
+        close_match = _SPAN_CLOSE_RE.search(source, match.end())
+        if not close_match:
+            return ""
+        return source[match.end():close_match.start()]
+    return ""
+
+
+def _parse_title_line(value):
+    text = (value or "").strip()
+    if "\n" in text:
+        return None
+    season = None
+    episode = None
+    if text.endswith("]"):
+        open_idx = text.rfind("[")
+        if open_idx >= 0:
+            bracket_match = _SEASON_EPISODE_BRACKET_RE.match(text[open_idx + 1:-1])
+            if bracket_match:
+                season = int(bracket_match.group("season"))
+                episode = int(bracket_match.group("episode"))
+                text = text[:open_idx].rstrip()
+    if (
+        len(text) > 6
+        and text[-1] == ")"
+        and text[-6] == "("
+        and text[-5:-1].isascii()
+        and text[-5:-1].isdigit()
+    ):
+        title = text[:-6].strip()
+        if title:
+            return title, int(text[-5:-1]), season, episode
+    return None
 
 
 def parse_search_results(body):
@@ -65,9 +128,10 @@ def parse_search_results(body):
         if not link:
             continue
         archive_id = link["archive_id"]
-        title_match = _TITLE_RE.match(link["title"])
-        if not title_match:
+        parsed_title = _parse_title_line(link["title"])
+        if not parsed_title:
             continue
+        title, year, season, episode = parsed_title
         imdb_match = _IMDB_RE.search(row)
         rows.append(
             {
@@ -75,13 +139,13 @@ def parse_search_results(body):
                 "page_link": f"{DOWNLOAD_URL}?id={archive_id}",
                 "archive_url": f"{DOWNLOAD_URL}?id={archive_id}",
                 "archive_list_url": f"{ARCHIVE_LIST_URL}?id={archive_id}",
-                "title": title_match.group("title").strip(),
-                "year": int(title_match.group("year")),
-                "season": int(title_match.group("season")) if title_match.group("season") else None,
-                "episode": int(title_match.group("episode")) if title_match.group("episode") else None,
+                "title": title,
+                "year": year,
+                "season": season,
+                "episode": episode,
                 "imdb_id": imdb_match.group(0) if imdb_match else None,
                 "fps": _parse_float(_first_match(_FPS_RE, row, "fps")),
-                "rating": _parse_float(_first_match(_RATING_RE, row, "rating")),
+                "rating": _parse_float(_first_rating(row)),
                 "uploader": _uploader_from_row(row),
             }
         )
@@ -92,9 +156,15 @@ def parse_search_results(body):
 def parse_archive_listing(body):
     text = _decode_html(body)
     rows = []
-    for match in _ARCHIVE_LINK_RE.finditer(text):
-        href = html.unescape(match.group("href"))
-        filename = _strip_tags(match.group("body"))
+    for raw_href, raw_body in _iter_anchors(text):
+        down_match = _DOWN_ID_RE.search(raw_href)
+        if not down_match:
+            continue
+        fn_match = _FILENAME_PARAM_RE.search(raw_href, down_match.end())
+        if not fn_match or fn_match.end() >= len(raw_href):
+            continue
+        href = html.unescape(raw_href)
+        filename = _strip_tags(raw_body)
         if not filename.lower().endswith(SUBTITLE_EXTENSIONS):
             continue
         rows.append(
@@ -423,14 +493,14 @@ def _is_archive_body(body):
 
 
 def _subtitle_link(row):
-    for anchor in _ANCHOR_RE.finditer(row or ""):
-        href = html.unescape(anchor.group("href"))
+    for raw_href, raw_body in _iter_anchors(row):
+        href = html.unescape(raw_href)
         id_match = _DOWN_ID_RE.search(href)
         if not id_match:
             continue
         if "filename=" in href:
             continue
-        title = _strip_tags(anchor.group("body"))
+        title = _strip_tags(raw_body)
         return {"archive_id": id_match.group("id"), "title": title}
     return None
 

@@ -105,7 +105,7 @@ _SEASON_EPISODE_WORDS_RE = re.compile(
 # "Showname 11-Season2", "Showname-7(Season 2)". The "-" or "(" is required, so a title ending
 # in a number, "Showname 24 Season 1", stays a pack.
 _EPISODE_SEASON_RE = re.compile(
-    r"(?<![a-z0-9.])0*(?P<episode>\d{1,3})\s*(?:-\s*\(?|\()\s*season\s*0*(?P<season>\d{1,2})(?!\d)"
+    r"(?<![a-z0-9.])(?P<episode>\d+)\s*(?:-\s*(?:\(\s*)?|\(\s*)season\s*(?P<season>\d+)(?!\d)"
 )
 # A miniseries names no season: "E05", "Episode 5", "Part5", "Episodes 1-10", "1-5 episodes".
 # "Season 2 10 Episodes" counts a season's episodes and names no range.
@@ -155,10 +155,11 @@ _META_REFRESH_RE = re.compile(
     r"""<meta\s+http-equiv=["']refresh["']\s+content=["'](?P<delay>\d+);\s*url=(?P<url>[^"']+)["']""",
     re.I,
 )
-_ANUBIS_CHALLENGE_RE = re.compile(
-    r"""<script\s+id=["']anubis_challenge["'][^>]*>\s*(?P<json>.*?)\s*</script>""",
-    re.I | re.S,
+_ANUBIS_CHALLENGE_OPEN_RE = re.compile(
+    r"""<script\s+id=["']anubis_challenge["'][^<>]*>""",
+    re.I,
 )
+_SCRIPT_CLOSE_RE = re.compile(r"</script>", re.I | re.ASCII)
 
 
 class APIThrottled(Exception):
@@ -1319,11 +1320,15 @@ def _extract_anubis_challenge(html_text):
             "delay": int(meta_match.group("delay")),
             "difficulty": 0,
         }
-    match = _ANUBIS_CHALLENGE_RE.search(html_text or "")
+    text = html_text or ""
+    match = _ANUBIS_CHALLENGE_OPEN_RE.search(text)
     if not match:
         return None
+    close_match = _SCRIPT_CLOSE_RE.search(text, match.end())
+    if not close_match:
+        return None
     try:
-        data = json.loads(match.group("json"))
+        data = json.loads(text[match.end():close_match.start()].strip())
     except json.JSONDecodeError:
         return None
     rules = data.get("rules") or {}
@@ -1659,19 +1664,41 @@ def _select_pages(pages, video_year):
     return exact or qualified
 
 
-_TITLE_QUALIFIER_RE = re.compile(
-    r"^(?P<title>.*?)\s*\(\s*(?:(?P<year>\d{4})|(?P<country>[A-Za-z]{2}))\s*\)\s*$"
-)
+def _split_trailing_parens(text):
+    if "\n" in text:
+        return None
+    stripped = text.rstrip()
+    if not stripped.endswith(")"):
+        return None
+    open_idx = stripped.rfind("(")
+    if open_idx < 0:
+        return None
+    inner = stripped[open_idx + 1:-1]
+    if "(" in inner or ")" in inner:
+        return None
+    return stripped[:open_idx].rstrip(), inner.strip()
+
+
+def _parse_title_qualifier(text):
+    parts = _split_trailing_parens(text)
+    if not parts:
+        return None
+    title, inner = parts
+    if len(inner) == 4 and inner.isascii() and inner.isdigit():
+        return title, None, int(inner)
+    if len(inner) == 2 and inner.isascii() and inner.isalpha():
+        return title, inner.lower(), None
+    return None
 
 
 def _split_title_qualifier(value):
     """("Shameless", "us", None) for "Shameless (US)", ("Doctor Who", None, 2005) for "Doctor Who (2005)"."""
     text = _coerce_text(value)
-    match = _TITLE_QUALIFIER_RE.match(text)
-    if not match:
+    parsed = _parse_title_qualifier(text)
+    if not parsed:
         return text, None, None
-    country = (match.group("country") or "").lower() or None
-    return match.group("title").strip(), country, _safe_int(match.group("year"))
+    title, country, year = parsed
+    return title.strip(), country, year
 
 
 def _title_matches_without_qualifier(candidate, title, year=None):
@@ -1696,9 +1723,6 @@ def _http_status(error):
     return _safe_int(status)
 
 
-_TITLE_ALIAS_RE = re.compile(r"^(?P<title>.+?)\s*\(\s*(?P<alias>[^()]+?)\s*\)\s*$")
-
-
 def _title_aliases(value):
     """The names a site title goes by: "Vis a Vis (Locked Up)" is both "Vis a Vis" and "Locked Up".
 
@@ -1708,9 +1732,11 @@ def _title_aliases(value):
     """
     text = _coerce_text(value)
     aliases = [text]
-    match = _TITLE_ALIAS_RE.match(text)
-    if match and not _TITLE_QUALIFIER_RE.match(text):
-        aliases.extend([match.group("title"), match.group("alias")])
+    parts = _split_trailing_parens(text)
+    if parts and _parse_title_qualifier(text) is None:
+        title, alias = parts
+        if title and alias:
+            aliases.extend([title, alias])
     return aliases
 
 
@@ -1944,9 +1970,11 @@ def _season_episodes(name):
         if match:
             season, episode = int(match.group("season")), int(match.group("episode"))
             return season, _episode_run(text, episode)
-    match = _EPISODE_SEASON_RE.search(text.lower())
-    if match:
-        return int(match.group("season")), (int(match.group("episode")),)
+    for match in _EPISODE_SEASON_RE.finditer(text.lower()):
+        ep_digits = match.group("episode").lstrip("0") or "0"
+        season_digits = match.group("season").lstrip("0") or "0"
+        if len(ep_digits) <= 3 and len(season_digits) <= 2:
+            return int(season_digits), (int(ep_digits),)
     for pattern in _EPISODE_RANGE_WORDS_RES:
         match = pattern.search(normalized)
         if match and int(match.group("first")) < int(match.group("last")) <= int(match.group("first")) + MAX_EPISODE_RANGE:

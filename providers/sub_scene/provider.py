@@ -49,13 +49,14 @@ _META_REFRESH_RE = re.compile(
     re.I,
 )
 _REFRESH_VALUE_RE = re.compile(
-    r"""(?P<delay>\d+)\s*;\s*url=(?P<url>.+?)\s*$""",
+    r"""(?<!\d)(?P<delay>\d+)\s*;\s*url=(?P<url>[^\r\n]+)$""",
     re.I,
 )
-_ANUBIS_CHALLENGE_RE = re.compile(
-    r"""<script\s+id=["']anubis_challenge["'][^>]*>\s*(?P<json>.*?)\s*</script>""",
-    re.I | re.S,
+_ANUBIS_CHALLENGE_OPEN_RE = re.compile(
+    r"""<script\s+id=["']anubis_challenge["'][^<>]*>""",
+    re.I,
 )
+_SCRIPT_CLOSE_RE = re.compile(r"</script>", re.I | re.ASCII)
 SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".sub", ".vtt", ".smi")
 RAR_SIGNATURE = b"Rar!\x1a\x07"
 SEVEN_ZIP_SIGNATURE = b"7z\xbc\xaf\x27\x1c"
@@ -422,9 +423,20 @@ def is_anubis_challenge(url, status_code=0):
     )
 
 
+def _extract_anubis_json(html_text):
+    text = html_text or ""
+    match = _ANUBIS_CHALLENGE_OPEN_RE.search(text)
+    if not match:
+        return None
+    close_match = _SCRIPT_CLOSE_RE.search(text, match.end())
+    if not close_match:
+        return None
+    return text[match.end():close_match.start()].strip()
+
+
 def _has_anubis_challenge_body(body, headers=None):
     text = (body or b"").decode("utf-8", errors="ignore")
-    if _ANUBIS_CHALLENGE_RE.search(text):
+    if _extract_anubis_json(text) is not None:
         return True
     meta_match = _META_REFRESH_RE.search(text)
     if meta_match and "/.within.website/" in html.unescape(meta_match.group("url")):
@@ -462,11 +474,11 @@ def _extract_anubis_challenge(html_text, headers=None):
         challenge = _refresh_challenge(meta_match.group("delay"), meta_match.group("url"))
         if challenge:
             return challenge
-    match = _ANUBIS_CHALLENGE_RE.search(html_text or "")
-    if not match:
+    raw_json = _extract_anubis_json(html_text)
+    if raw_json is None:
         return None
     try:
-        data = json.loads(match.group("json"))
+        data = json.loads(raw_json)
     except json.JSONDecodeError:
         return None
     rules = data.get("rules") or {}

@@ -111,8 +111,11 @@ def _clean_text(value):
     return re.sub(r"\s+", " ", html.unescape(_coerce_text(value))).strip()
 
 
+_TRAILING_YEAR_RE = re.compile(r" \(\d{4}\)$")
+
+
 def normalize_search_title(title):
-    return re.sub(r"\s+\(\d{4}\)$", "", _clean_text(title)).lower()
+    return _TRAILING_YEAR_RE.sub("", _clean_text(title)).lower()
 
 
 def build_queries(video):

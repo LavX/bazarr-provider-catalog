@@ -36,13 +36,13 @@ LANGUAGES = {
 _FORM_RE = re.compile(rb'<form\b[^>]*class=["\'][^"\']*\bcloudForm\b[^"\']*["\'][^>]*>(?P<body>.*?)</form>', re.I | re.S)
 _ROW_RE = re.compile(rb'<div\b[^>]*class=["\'](?P<class>[^"\']*\brow\b[^"\']*)["\'][^>]*>(?P<body>.*?)</div>', re.I | re.S)
 _H5_RE = re.compile(rb"<h5\b[^>]*>(?P<value>.*?)</h5>", re.I | re.S)
-_ANCHOR_RE = re.compile(rb'<a\b[^>]*href=["\'](?P<href>[^"\']+)["\'][^>]*>(?P<label>.*?)</a>', re.I | re.S)
+_ANCHOR_OPEN_RE = re.compile(rb"<a\b(?P<attrs>[^<>]*)>", re.I)
+_DIV_OPEN_RE = re.compile(rb"<div\b(?P<attrs>[^<>]*)>", re.I)
+_HREF_ATTR_RE = re.compile(rb"""\bhref\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)')""", re.I)
+_CLASS_ATTR_RE = re.compile(rb"""\bclass\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)')""", re.I)
+_ULOZIL_TOKEN_RE = re.compile(rb"\bulozil\b", re.I)
 _SPAN_RE = re.compile(rb"<span\b[^>]*>(?P<value>.*?)</span>", re.I | re.S)
 _ID_RE = re.compile(r"id=(\d+)")
-_FPS_RE = re.compile(
-    rb'<div\b[^>]*class=["\'][^"\']*\bulozil\b[^"\']*["\'][^>]*>.*?Movieroll\.png.*?(?P<fps>\d+(?:[,.]\d+)?)\s*FPS',
-    re.I | re.S,
-)
 _TAG_RE = re.compile(rb"<[^>]+>")
 _WS_BYTES_RE = re.compile(rb"\s+")
 _WS_RE = re.compile(r"\s+")
@@ -236,21 +236,22 @@ def parse_browse_page(body, languages, wanted_episode, config):
             continue
         if current_episode != wanted_episode or not {"pbl0", "pbl1"}.intersection(classes):
             continue
-        anchor = _ANCHOR_RE.search(row)
+        anchor = _first_anchor(row)
         if not anchor:
             continue
+        raw_href, raw_label = anchor
         language = _language_from_row(row)
         if not language or _language_key(language) not in wanted:
             continue
         approved = "pbl1" in classes
         if config.get("approved_only") and not approved:
             continue
-        href = html.unescape(_decode(anchor.group("href")))
+        href = html.unescape(_decode(raw_href))
         details_link = urllib.parse.urljoin(BASE_URL + "/", href.lstrip("/"))
         id_match = _ID_RE.search(details_link)
         if not id_match:
             continue
-        release = _strip_tags(anchor.group("label"))
+        release = _strip_tags(raw_label)
         if release == "???":
             release = ""
         subtitle_id = id_match.group(1)
@@ -269,11 +270,67 @@ def parse_browse_page(body, languages, wanted_episode, config):
     return rows
 
 
-def parse_fps(body):
-    match = _FPS_RE.search(body or b"")
+def _attr_bytes(attr_re, attrs):
+    match = attr_re.search(attrs or b"")
     if not match:
-        return None
-    return _float(_decode(match.group("fps")).replace(",", "."))
+        return b""
+    return match.group("dq") if match.group("dq") is not None else (match.group("sq") or b"")
+
+
+def _first_anchor(data):
+    source = data or b""
+    lower = source.lower()
+    for match in _ANCHOR_OPEN_RE.finditer(source):
+        href = _attr_bytes(_HREF_ATTR_RE, match.group("attrs"))
+        if not href:
+            continue
+        end = lower.find(b"</a>", match.end())
+        if end < 0:
+            return None
+        return href, source[match.end():end]
+    return None
+
+
+def _find_fps_value(data, lower, start):
+    pos = start
+    while True:
+        fps_idx = lower.find(b"fps", pos)
+        if fps_idx < 0:
+            return None
+        pos = fps_idx + 3
+        idx = fps_idx - 1
+        while idx >= start and data[idx:idx + 1].isspace():
+            idx -= 1
+        end = idx + 1
+        while idx >= start and 48 <= data[idx] <= 57:
+            idx -= 1
+        if (
+            idx >= start
+            and data[idx:idx + 1] in (b".", b",")
+            and idx > start
+            and 48 <= data[idx - 1] <= 57
+            and idx + 1 < end
+        ):
+            idx -= 1
+            while idx >= start and 48 <= data[idx] <= 57:
+                idx -= 1
+        raw = data[idx + 1:end]
+        if raw and 48 <= raw[0] <= 57:
+            return _float(_decode(raw).replace(",", "."))
+
+
+def parse_fps(body):
+    data = body or b""
+    lower = data.lower()
+    for match in _DIV_OPEN_RE.finditer(data):
+        cls = _attr_bytes(_CLASS_ATTR_RE, match.group("attrs"))
+        if not _ULOZIL_TOKEN_RE.search(cls):
+            continue
+        mr_idx = lower.find(b"movieroll.png", match.end())
+        if mr_idx < 0:
+            return None
+        return _find_fps_value(data, lower, mr_idx + len(b"movieroll.png"))
+    return None
 
 
 def build_download_payload(body, payload=None):

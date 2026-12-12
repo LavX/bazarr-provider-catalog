@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "06218dbb0cc77680831914f11255b0b1858a583d15b4c15465705b7964d02033",
+  "bundle_sha256": "da8e5e3154d44558762faac9350cd7e7ac40cb56f635829804cd5d116af35a94",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -30,7 +30,7 @@
   "entry_class": "TvSubtitlesProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "8d0c6634a3ec0a162a8ea7471ee587f79a711773faf723a5e79194132a5de0dc"
+    "provider.py": "141389a6df352c9087b36f38e1f6f7a1039cc4371d58a1a94faa479026a65a28"
   },
   "languages": [
     "ara",
@@ -73,5 +73,5 @@
   "supported_media": [
     "episode"
   ],
-  "version": "0.1.4"
+  "version": "0.1.5"
 }

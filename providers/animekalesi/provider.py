@@ -486,10 +486,12 @@ class _TextChunkParser(HTMLParser):
             self.chunks.append(value)
 
 
+_INDIR_SUFFIX_RE = re.compile(r" (?:İndir ve İzle|Indir ve Izle)$", re.I)
+
+
 def _series_title(link):
     title = _clean_text(link.get("text") or link.get("title") or "")
-    title = re.sub(r"\s+İndir ve İzle\s*$", "", title, flags=re.I)
-    title = re.sub(r"\s+Indir ve Izle\s*$", "", title, flags=re.I)
+    title = _INDIR_SUFFIX_RE.sub("", title)
     return title.strip()
 
 

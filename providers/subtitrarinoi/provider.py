@@ -28,10 +28,12 @@ _ALIASES = {
     "marvel s jessica jones": "Jessica Jones",
 }
 _ANCHOR_RE = re.compile(r"<a\b(?P<attrs>[^>]*)>(?P<body>.*?)</a>", re.I | re.S)
-_BOLD_COMMENT_RE = re.compile(
-    r"<div\b[^>]*style=['\"][^'\"]*font-weight\s*:\s*bold[^'\"]*font-style\s*:\s*italic[^'\"]*['\"][^>]*>(?P<body>.*?)</div>",
-    re.I | re.S,
-)
+_DIV_OPEN_RE = re.compile(r"<div\b(?P<attrs>[^<>]*)>", re.I)
+_DIV_CLOSE_RE = re.compile(r"</div>", re.I | re.ASCII)
+_ID_ATTR_RE = re.compile(r"""\bid\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)')""", re.I)
+_STYLE_ATTR_RE = re.compile(r"""\bstyle\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)')""", re.I)
+_FONT_BOLD_RE = re.compile(r"font-weight\s*:\s*bold", re.I)
+_FONT_ITALIC_RE = re.compile(r"font-style\s*:\s*italic", re.I)
 _DOWNLOAD_RE = re.compile(
     r"<p\b[^>]*class=['\"][^'\"]*\bbuton\b[^'\"]*['\"][^>]*>.*?<a\b(?P<attrs>[^>]*)>",
     re.I | re.S,
@@ -39,7 +41,6 @@ _DOWNLOAD_RE = re.compile(
 _FIELD_RE = re.compile(r"<p\b[^>]*>(?P<body>.*?)</p>", re.I | re.S)
 _IMDB_RE = re.compile(r"imdb\.com/title/(?P<id>tt\d+)/?", re.I)
 _NON_ALNUM_RE = re.compile(r"[\W_]+", re.UNICODE)
-_ROUND_RE = re.compile(r"<div\b[^>]*id=['\"]round['\"][^>]*>", re.I)
 _SEASON_RE = re.compile(r"\b(?:s|season|sezonul)\s*0*(?P<season>\d{1,2})\b", re.I)
 _SEASON_RANGE_RE = re.compile(r"\bsezoanele\s+(?P<start>\d{1,2})\s*[-,]\s*(?P<end>\d{1,2})\b", re.I)
 _EPISODE_RANGE_RE = re.compile(
@@ -48,7 +49,7 @@ _EPISODE_RANGE_RE = re.compile(
 )
 _SXXEXX_RE = re.compile(r"\bs(?P<season>\d{1,2})e(?P<episode>\d{1,3})\b", re.I)
 _TAG_RE = re.compile(r"<[^>]+>")
-_TITLE_YEAR_RE = re.compile(r"^(?P<title>.*?)\s*\((?P<year>\d{4})\)\s*$")
+_SEASON_SUFFIX_RE = re.compile(r"-\s+Sezonul\s+\d+$", re.I)
 _WS_RE = re.compile(r"\s+")
 
 
@@ -65,10 +66,21 @@ def build_query_params(video):
     }
 
 
+def _attr_val(attr_re, attrs):
+    match = attr_re.search(attrs or "")
+    if not match:
+        return ""
+    return match.group("dq") if match.group("dq") is not None else (match.group("sq") or "")
+
+
 def parse_search_results(body):
     text = _decode_html(body)
     rows = []
-    starts = [match.start() for match in _ROUND_RE.finditer(text)]
+    starts = [
+        match.start()
+        for match in _DIV_OPEN_RE.finditer(text)
+        if _attr_val(_ID_ATTR_RE, match.group("attrs")).lower() == "round"
+    ]
     for index, start in enumerate(starts):
         end = starts[index + 1] if index + 1 < len(starts) else len(text)
         chunk = text[start:end]
@@ -375,10 +387,19 @@ def _member_has_episode_marker(name):
 
 
 def _first_content_main_link(chunk):
-    match = re.search(r"<div\b[^>]*id=['\"]content-main['\"][^>]*>(?P<body>.*?)</div>", chunk or "", re.I | re.S)
-    if not match:
+    text = chunk or ""
+    body = None
+    for match in _DIV_OPEN_RE.finditer(text):
+        if _attr_val(_ID_ATTR_RE, match.group("attrs")).lower() != "content-main":
+            continue
+        close_match = _DIV_CLOSE_RE.search(text, match.end())
+        if not close_match:
+            return None
+        body = text[match.end():close_match.start()]
+        break
+    if body is None:
         return None
-    anchor = _ANCHOR_RE.search(match.group("body"))
+    anchor = _ANCHOR_RE.search(body)
     if not anchor:
         return None
     return {
@@ -395,10 +416,16 @@ def _download_href(chunk):
 
 
 def _split_title_year(value):
-    match = _TITLE_YEAR_RE.match(_strip_tags(value))
-    if match:
-        return match.group("title").strip(), int(match.group("year"))
-    return _strip_tags(value), None
+    cleaned = _strip_tags(value)
+    if (
+        len(cleaned) >= 6
+        and cleaned[-1] == ")"
+        and cleaned[-6] == "("
+        and cleaned[-5:-1].isascii()
+        and cleaned[-5:-1].isdigit()
+    ):
+        return cleaned[:-6].strip(), int(cleaned[-5:-1])
+    return cleaned, None
 
 
 def _field_value(chunk, label):
@@ -411,8 +438,17 @@ def _field_value(chunk, label):
 
 
 def _comments(chunk):
-    match = _BOLD_COMMENT_RE.search(chunk or "")
-    return _strip_tags(match.group("body")) if match else ""
+    text = chunk or ""
+    for match in _DIV_OPEN_RE.finditer(text):
+        style = _attr_val(_STYLE_ATTR_RE, match.group("attrs"))
+        bold_match = _FONT_BOLD_RE.search(style)
+        if not bold_match or not _FONT_ITALIC_RE.search(style, bold_match.end()):
+            continue
+        close_match = _DIV_CLOSE_RE.search(text, match.end())
+        if not close_match:
+            return ""
+        return _strip_tags(text[match.end():close_match.start()])
+    return ""
 
 
 def _imdb_id(chunk):
@@ -526,7 +562,11 @@ def _title_matches(wanted, candidate):
 
 
 def _strip_season_suffix(value):
-    return re.sub(r"\s+-\s+Sezonul\s+\d+\s*$", "", str(value or ""), flags=re.I).strip()
+    text = str(value or "").rstrip()
+    match = _SEASON_SUFFIX_RE.search(text)
+    if match and match.start() > 0 and text[match.start() - 1].isspace():
+        return text[:match.start()].strip()
+    return text.strip()
 
 
 def _season_matches(comments, wanted_season):

@@ -892,9 +892,14 @@ def _title_without_year(value):
     return _YEAR_RE.sub("", _coerce_text(value)).strip()
 
 
+_SEASON_SUFFIX_RE = re.compile(r"[-(]\s*(?:\w+\s+)?(?:season|series)\s*\d*\)?$", re.I)
+
+
 def _series_title_without_season(value):
-    title = _title_without_year(value)
-    title = re.sub(r"\s*[-(]\s*(?:\w+\s+)?(?:season|series)\s*\d*\)?\s*$", "", title, flags=re.I)
+    title = _title_without_year(value).rstrip()
+    match = _SEASON_SUFFIX_RE.search(title)
+    if match:
+        title = title[:match.start()]
     return title.strip()
 
 

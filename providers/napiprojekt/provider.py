@@ -65,10 +65,11 @@ _META_REFRESH_RE = re.compile(
     r"""<meta\s+http-equiv=["']refresh["']\s+content=["'](?P<delay>\d+);\s*url=(?P<url>[^"']+)["']""",
     re.I,
 )
-_ANUBIS_CHALLENGE_RE = re.compile(
-    r"""<script\s+id=["']anubis_challenge["'][^>]*>\s*(?P<json>.*?)\s*</script>""",
-    re.I | re.S,
+_ANUBIS_CHALLENGE_OPEN_RE = re.compile(
+    r"""<script\s+id=["']anubis_challenge["'][^<>]*>""",
+    re.I,
 )
+_SCRIPT_CLOSE_RE = re.compile(r"</script>", re.I | re.ASCII)
 
 
 class CloudflareBlockedError(RuntimeError):
@@ -602,11 +603,15 @@ def _extract_anubis_challenge(html_text):
             "delay": int(meta_match.group("delay")),
             "difficulty": 0,
         }
-    match = _ANUBIS_CHALLENGE_RE.search(html_text or "")
+    text = html_text or ""
+    match = _ANUBIS_CHALLENGE_OPEN_RE.search(text)
     if not match:
         return None
+    close_match = _SCRIPT_CLOSE_RE.search(text, match.end())
+    if not close_match:
+        return None
     try:
-        data = json.loads(match.group("json"))
+        data = json.loads(text[match.end():close_match.start()].strip())
     except json.JSONDecodeError:
         return None
     challenge = data.get("challenge") or {}

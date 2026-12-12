@@ -75,7 +75,7 @@ _TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
 _SEARCH_ROW_RE = re.compile(r"<tr\b[^>]*>(?P<body>.*?</tr>)", re.I | re.S)
 _HREF_RE = re.compile(r"""href=["'](?P<href>[^"']+)["']""", re.I)
 _TAG_RE = re.compile(r"<[^>]+>")
-_SUBTITLE_LINK_RE = re.compile(r"""href=["'](?P<href>/en/subtitles/(?P<id>\d+)[^"']*)["']""", re.I)
+_SUBTITLE_LINK_RE = re.compile(r"""href=["'](?P<href>/en/subtitles/(?P<id>\d+)(?:[^"'\d][^"']*)?)["']""", re.I)
 _SUBLANGUAGE_RE = re.compile(r"/sublanguageid-(?P<code>[a-z0-9,]+)", re.I)
 _SEARCH_FORM_PATH_RE = re.compile(r"/search2/?$", re.I)
 _DOWNLOAD_LINK_RE = re.compile(
@@ -89,10 +89,12 @@ _META_REFRESH_RE = re.compile(
 _ANUBIS_CHALLENGE_MARKER_RE = re.compile(
     r"""<script\b[^>]*\bid\s*=\s*["']anubis_challenge["']""", re.I
 )
-_ANUBIS_CHALLENGE_RE = re.compile(
-    r"""<script\s+id=["']anubis_challenge["'][^>]*>\s*(?P<json>.*?)\s*</script>""",
-    re.I | re.S,
+_ANUBIS_CHALLENGE_OPEN_RE = re.compile(
+    r"""<script\s+id=["']anubis_challenge["'][^<>]*>""",
+    re.I,
 )
+_SCRIPT_CLOSE_RE = re.compile(r"</script>", re.I | re.ASCII)
+_YEAR_PAREN_RE = re.compile(r"\(\d{4}\)")
 
 _ALPHA3_TO_ALPHA2 = {
     "ara": "ar",
@@ -765,11 +767,15 @@ def _extract_anubis_challenge(html_text):
             "delay": int(meta_match.group("delay")),
             "difficulty": 0,
         }
-    match = _ANUBIS_CHALLENGE_RE.search(html_text or "")
+    text = html_text or ""
+    match = _ANUBIS_CHALLENGE_OPEN_RE.search(text)
     if not match:
         return None
+    close_match = _SCRIPT_CLOSE_RE.search(text, match.end())
+    if not close_match:
+        return None
     try:
-        data = json.loads(match.group("json"))
+        data = json.loads(text[match.end():close_match.start()].strip())
     except json.JSONDecodeError:
         return None
     if not isinstance(data, dict):
@@ -1102,6 +1108,15 @@ def _html_lines(fragment):
     return [_clean_text(line) for line in html.unescape(text).splitlines() if _clean_text(line)]
 
 
+def _strip_year_tail(text):
+    value = text or ""
+    line_start = value.rfind("\n") + 1
+    match = _YEAR_PAREN_RE.search(value, line_start)
+    if not match:
+        return value.strip()
+    return value[:match.start()].strip()
+
+
 def _release_name_from_row(row, title_text):
     main = re.sub(r"<strong\b.*?</strong>", "\n", row, flags=re.I | re.S)
     for line in _html_lines(main):
@@ -1113,7 +1128,7 @@ def _release_name_from_row(row, title_text):
         if re.fullmatch(r"\d{2}\.\d{3}", line):
             continue
         return line
-    return re.sub(r"\s*\(\d{4}\).*$", "", title_text).strip()
+    return _strip_year_tail(title_text)
 
 
 def _with_listing_country(language, listing_language):
@@ -1172,7 +1187,7 @@ def _parse_search_results(html_text, fallback_url, fallback_kind):
         imdb_match = re.search(r"tt(?P<id>\d+)", row)
         year_match = re.search(r"\((?P<year>\d{4})\)", title)
         count_match = re.search(r">(?P<count>\d+)<", row)
-        clean_title = re.sub(r"\s*\(\d{4}\).*$", "", title).strip()
+        clean_title = _strip_year_tail(title)
         clean_title = re.sub(r"^\s*\"([^\"]+)\".*$", r"\1", clean_title).strip()
         results.append(
             {
@@ -1221,6 +1236,21 @@ def select_best_result(results, imdb_id, query, year):
     return max(results, key=lambda item: _score_result(item, imdb_id, query, year))
 
 
+def _first_download_count(row):
+    text = row or ""
+    pos = 0
+    while True:
+        idx = text.find("x", pos)
+        if idx < 0:
+            return None
+        pos = idx + 1
+        start = idx
+        while start > 0 and text[start - 1].isascii() and text[start - 1].isdigit():
+            start -= 1
+        if start < idx:
+            return int(text[start:idx])
+
+
 def _parse_subtitle_rows(html_text, movie_url, language_url=None):
     # movie_url is the base row hrefs are resolved against; language_url is what
     # a row with no language of its own falls back to. They differ when a fetch
@@ -1238,7 +1268,7 @@ def _parse_subtitle_rows(html_text, movie_url, language_url=None):
         year_match = re.search(r"\((?P<year>\d{4})\)", title_text)
         release_name = _release_name_from_row(row, title_text)
 
-        download_match = re.search(r"(?P<count>\d+)x", row)
+        download_count = _first_download_count(row)
         fps_match = re.search(
             r"""<span[^>]*class=["'][^"']*\bp\b[^"']*["'][^>]*>\s*(?P<fps>\d{2}\.\d{3})""",
             row,
@@ -1260,7 +1290,7 @@ def _parse_subtitle_rows(html_text, movie_url, language_url=None):
                 "filename": f"{release_name.replace(' ', '.')}.{suffix}.srt",
                 "release_name": release_name,
                 "uploader": _strip_tags(uploader_match.group("name")) if uploader_match else "anonymous",
-                "download_count": int(download_match.group("count")) if download_match else 0,
+                "download_count": download_count or 0,
                 "fps": float(fps_match.group("fps")) if fps_match else None,
                 "download_url": page_link,
                 "movie_year": int(year_match.group("year")) if year_match else None,

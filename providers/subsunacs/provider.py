@@ -50,7 +50,7 @@ _RATING_RE = re.compile(r"<img\b[^>]*(?:alt|title)=['\"](?P<rating>[\d.]+)", re.
 _TAG_RE = re.compile(r"<[^>]+>")
 _WS_RE = re.compile(r"\s+")
 _NON_ALNUM_RE = re.compile(r"[\W_]+", re.UNICODE)
-_TITLE_EPISODE_RE = re.compile(r"^(?P<title>.+?)\s*(?:-|:)?\s+(?P<season>\d{1,2})x(?P<episode>\d{1,3})(?:\b|$)", re.I)
+_TITLE_EPISODE_RE = re.compile(r"\s(?P<season>\d{1,2})x(?P<episode>\d{1,3})(?:\b|$)", re.I)
 
 
 def parse_search_results(body):
@@ -527,11 +527,11 @@ def _episode_query_title(series, video):
 
 def _title_and_episode_from_text(value):
     title = _strip_tags(value)
-    match = _TITLE_EPISODE_RE.search(title)
+    match = _TITLE_EPISODE_RE.search(title, 1)
     if not match:
         return title, None, None
     return (
-        match.group("title").strip(" -:"),
+        title[:match.start()].strip(" -:"),
         int(match.group("season")),
         int(match.group("episode")),
     )

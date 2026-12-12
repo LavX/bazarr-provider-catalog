@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "82e7786ca402beb7cf8ea2827d845406d924a633b7622bb9f5dd01854fe8527a",
+  "bundle_sha256": "6a5b97baf28a32d5dd6db468d5548fd0d1422f60b0181f9d8b65b6512ec9bc6e",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -30,7 +30,7 @@
   "entry_class": "BollyNookProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "ef92c018cf58f4e241e8ce063bff3dc8d8a6e027a2e12b5f66a7120ba083f1a1"
+    "provider.py": "63ac443f35720f4dacb1e9d074dc56f6b0fa7a37d8517ff9d3527ce484e9db71"
   },
   "languages": [
     "arg",
@@ -96,5 +96,5 @@
   "supported_media": [
     "movie"
   ],
-  "version": "0.1.4"
+  "version": "0.1.5"
 }

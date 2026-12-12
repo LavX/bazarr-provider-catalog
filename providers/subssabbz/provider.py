@@ -44,16 +44,34 @@ _CELL_RE = re.compile(r"<td\b[^>]*>(?P<body>.*?)</td>", re.I | re.S)
 _ANCHOR_RE = re.compile(r"<a\b(?P<attrs>[^>]*)>(?P<body>.*?)</a>", re.I | re.S)
 _HREF_RE = re.compile(r"\bhref=['\"](?P<href>[^'\"]+)['\"]", re.I)
 _MOUSEOVER_RE = re.compile(r"\bonMouseover=['\"](?P<value>[^'\"]+)['\"]", re.I)
-_TITLE_RE = re.compile(
-    r"^(?P<title>.+?)\s*\((?P<year>\d{4})\)(?:\s*\[(?P<season>\d+)x(?P<episode>\d+)\])?",
-    re.I,
-)
+_YEAR_PAREN_RE = re.compile(r"\((?P<year>\d{4})\)")
+_BRACKET_EPISODE_RE = re.compile(r"^\[(?P<season>\d+)x(?P<episode>\d+)\]", re.I)
 _TITLE_EPISODE_RE = re.compile(r"(?:^|[\s._-])(?P<season>\d{1,2})x(?P<episode>\d{1,3})(?:\b|$)", re.I)
 _IMDB_RE = re.compile(r"imdb\.com/title/(?P<imdb>tt\d+)/?", re.I)
 _RATING_RE = re.compile(r"(?:alt|title)=['\"]Rating:\s*(?P<rating>[\d.]+)", re.I)
 _TAG_RE = re.compile(r"<[^>]+>")
 _WS_RE = re.compile(r"\s+")
 _NON_ALNUM_RE = re.compile(r"[\W_]+", re.UNICODE)
+
+
+def _parse_title_header(title_text):
+    text = title_text or ""
+    if "\n" in text:
+        text = text.split("\n", 1)[0]
+    match = _YEAR_PAREN_RE.search(text, 1)
+    if not match:
+        return None
+    title = text[:match.start()].strip()
+    year = int(match.group("year"))
+    ep_match = _BRACKET_EPISODE_RE.match(text[match.end():].lstrip())
+    season = int(ep_match.group("season")) if ep_match else None
+    episode = int(ep_match.group("episode")) if ep_match else None
+    marker = _TITLE_EPISODE_RE.search(title)
+    if marker:
+        season = int(marker.group("season"))
+        episode = int(marker.group("episode"))
+        title = title[: marker.start()].strip(" .-_")
+    return title, year, season, episode
 
 
 def parse_search_results(body):
@@ -67,10 +85,10 @@ def parse_search_results(body):
         if not anchor:
             continue
         title_text = _strip_tags(title_cell)
-        title_match = _TITLE_RE.search(title_text)
-        if not title_match:
+        parsed = _parse_title_header(title_text)
+        if not parsed:
             continue
-        title, season, episode = _title_and_episode_from_match(title_match)
+        title, year, season, episode = parsed
         language = _language_from_cell(cells[5] if len(cells) > 5 else "")
         if not language:
             continue
@@ -80,7 +98,7 @@ def parse_search_results(body):
             {
                 "download_url": _clean_download_url(anchor["href"]),
                 "title": title,
-                "year": int(title_match.group("year")),
+                "year": year,
                 "season": season,
                 "episode": episode,
                 "language": language,

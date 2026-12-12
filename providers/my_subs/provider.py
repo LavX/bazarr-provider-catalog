@@ -90,7 +90,7 @@ _PULL_DOWNLOADS_RE = re.compile(
     rb'<span class="glyphicon glyphicon-download-alt"></span></div>',
     re.I | re.S,
 )
-_REAL_URL_RE = re.compile(rb'REAL_URL\s*=\s*"(?P<url>(?:\\.|[^"])*)"', re.I)
+_REAL_URL_RE = re.compile(rb'REAL_URL\s*=\s*"(?P<url>(?:[^"\\]|\\.)*)"', re.I)
 _NON_ALNUM_RE = re.compile(r"[\W_]+", re.UNICODE)
 
 
@@ -189,7 +189,16 @@ def parse_search_results(html_bytes):
             year_match = re.search(r"\((\d{4})\)", body_text)
             if year_match:
                 year = int(year_match.group(1))
-            title = re.sub(r"\s*\(\d{4}\)\s*$", "", body_text).strip() or title
+            stripped_body = body_text.rstrip()
+            if (
+                len(stripped_body) >= 6
+                and stripped_body[-1] == ")"
+                and stripped_body[-6] == "("
+                and stripped_body[-5:-1].isascii()
+                and stripped_body[-5:-1].isdigit()
+            ):
+                stripped_body = stripped_body[:-6]
+            title = stripped_body.strip() or title
 
         results.append(
             {

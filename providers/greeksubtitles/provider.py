@@ -60,15 +60,56 @@ USER_AGENT = "Subliminal/2.1 BazarrProviderHub"
 
 _ROW_RE = re.compile(rb"<tr\b[^>]*>(?P<body>.*?)</tr>", re.I | re.S)
 _CELL_RE = re.compile(rb"<td\b(?P<attrs>[^>]*)>(?P<body>.*?)</td>", re.I | re.S)
-_ANCHOR_RE = re.compile(rb"<a\b[^>]*href=['\"](?P<href>[^'\"]+)['\"][^>]*>(?P<body>.*?)</a>", re.I | re.S)
-_IMG_RE = re.compile(rb"<img\b[^>]*src=['\"](?P<src>[^'\"]+)['\"][^>]*>", re.I | re.S)
-_NEXT_RE = re.compile(
-    rb"<a\b[^>]*href\s*=\s*['\"](?P<href>[^'\"]*search\.php[^'\"]+)['\"][^>]*>\s*Next\s*(?:&gt;|>){2}\s*</a>",
-    re.I,
-)
+_ANCHOR_OPEN_RE = re.compile(rb"<a\b(?P<attrs>[^<>]*)>", re.I)
+_IMG_OPEN_RE = re.compile(rb"<img\b(?P<attrs>[^<>]*)>", re.I)
+_HREF_ATTR_RE = re.compile(rb"""\bhref\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)')""", re.I)
+_SRC_ATTR_RE = re.compile(rb"""\bsrc\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)')""", re.I)
+_NEXT_TEXT_RE = re.compile(rb"^\s*Next\s*(?:&gt;|>){2}\s*$", re.I)
 _DOWNLOAD_ID_RE = re.compile(r"/(\d+)/?$")
 _TAG_RE = re.compile(rb"<[^>]+>")
 _NON_ALNUM_RE = re.compile(r"[\W_]+", re.UNICODE)
+
+
+def _attr_bytes(attr_re, attrs):
+    match = attr_re.search(attrs or b"")
+    if not match:
+        return b""
+    return match.group("dq") if match.group("dq") is not None else (match.group("sq") or b"")
+
+
+def _iter_anchors(data):
+    source = data or b""
+    lower = source.lower()
+    pos = 0
+    while True:
+        match = _ANCHOR_OPEN_RE.search(source, pos)
+        if not match:
+            break
+        href = _attr_bytes(_HREF_ATTR_RE, match.group("attrs"))
+        if not href:
+            pos = match.end()
+            continue
+        end = lower.find(b"</a>", match.end())
+        if end < 0:
+            break
+        yield href, source[match.end():end]
+        pos = end + 4
+
+
+def _first_img_src(data):
+    for match in _IMG_OPEN_RE.finditer(data or b""):
+        src = _attr_bytes(_SRC_ATTR_RE, match.group("attrs"))
+        if src:
+            return src
+    return b""
+
+
+def _find_next_href(body):
+    for href, label in _iter_anchors(body):
+        if b"search.php" in href.lower() and not href.lower().endswith(b"search.php"):
+            if _NEXT_TEXT_RE.match(label):
+                return href
+    return None
 
 
 def parse_search_page(body, page_url):
@@ -78,9 +119,9 @@ def parse_search_page(body, page_url):
         if row:
             rows.append(row)
     next_url = None
-    next_match = _NEXT_RE.search(body or b"")
-    if next_match:
-        next_url = _absolute_url(_decode(next_match.group("href")), page_url)
+    next_href = _find_next_href(body)
+    if next_href:
+        next_url = _absolute_url(_decode(next_href), page_url)
     return {"rows": rows, "next_url": next_url}
 
 
@@ -461,15 +502,16 @@ def _parse_result_row(row_body):
     if len(latest) < 2:
         return None
     content = latest[1]["body"]
-    img_match = _IMG_RE.search(content)
-    link_match = _ANCHOR_RE.search(content)
-    if not img_match or not link_match:
+    img_src = _first_img_src(content)
+    link_entry = next(_iter_anchors(content), None)
+    if not img_src or not link_entry:
         return None
-    alpha2 = _language_alpha2(_decode(img_match.group("src")))
+    link_href, link_body = link_entry
+    alpha2 = _language_alpha2(_decode(img_src))
     language = ALPHA2_TO_ALPHA3.get(alpha2)
     if not language:
         return None
-    page_url = html.unescape(_decode(link_match.group("href")))
+    page_url = html.unescape(_decode(link_href))
     subtitle_id = _subtitle_id_from_url(page_url)
     if not subtitle_id:
         return None
@@ -478,7 +520,7 @@ def _parse_result_row(row_body):
         "language": language,
         "alpha2": SUPPORTED_LANGUAGES[language],
         "page_url": page_url,
-        "release": _strip_tags(link_match.group("body")),
+        "release": _strip_tags(link_body),
         "downloads": _int_from_text(_strip_tags(downloads[0]["body"]) if downloads else ""),
     }
 
