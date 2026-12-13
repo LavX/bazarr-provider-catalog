@@ -47,7 +47,7 @@ Successful FlareSolverr cookies and User-Agent are reused for later requests in 
 
 ## Captcha Handling
 
-Legacy Bazarr solved Subs4Series reCAPTCHA through process-global anti-captcha settings. Provider Hub workers do not inherit that Bazarr process environment, so this plugin exposes explicit settings instead:
+Legacy Bazarr solved Subs4Series reCAPTCHA through process-global anti-captcha settings. Provider Hub workers do not inherit that Bazarr process environment. Instead, the plugin declares `anti_captcha`, and when Bazarr+ grants it the host captcha service (`host.captcha.v1`, offered to trusted plugins), it asks the host through `bazarr_host.solve_recaptcha`. The host solves the gate with whichever vendor the user picked in Settings > Providers > Anti-captcha (Anti-Captcha.com, Death by Captcha, CaptchaAI or 2Captcha) and its account key, which never reaches the worker. The plugin also has its own settings, which win over the host's service when set:
 
 - `captcha_response`: a pre-solved response token.
 - `captcha_solver_url`: optional helper endpoint that receives `site_key`, `site_url`, `url`, `provider`, and `invisible` (true only for an invisible reCAPTCHA; the live gate is a visible checkbox).
@@ -57,6 +57,7 @@ Legacy Bazarr solved Subs4Series reCAPTCHA through process-global anti-captcha s
 The reCAPTCHA gate on the getSub page used to guard every download. In November 2026 the getSub page answered with the archive directly in 10 of 11 live fetches, and the one gated subtitle downloaded without a captcha a few minutes later. The gate also follows the client IP: the next day, after a day of heavy testing, one IP got it on every download, still after an hour with no requests, while a phone browser on mobile data opened the same download without one. The gate is a visible reCAPTCHA v2 checkbox, and the solver is told whether the widget is invisible. So a solver is optional:
 
 - With a solver or `captcha_response` set, a gated download is solved and posted at once.
-- Without one, the worker waits 5 seconds, reloads the detail page for a fresh getSub token and tries once more.
+- Without either but with the host captcha service granted, the gate is solved through Bazarr+ and posted at once, without waiting it out: on a flagged IP the gate stays for hours. If Bazarr+ has no captcha vendor set up, or refuses the plugin the service, the download goes on as without a solver. A solve the service fails, times out or has no free slot for raises `APIThrottled`, so the host retries later.
+- Without any solver, the worker waits 5 seconds, reloads the detail page for a fresh getSub token and tries once more.
 - If the gate is still there, the worker raises `APIThrottled`, naming the page title. The host sits the provider out and retries later, instead of counting a broken download. For an IP the site has flagged, that can repeat for hours.
 - A configured solver that returns no token fails with a clear captcha error, instead of silently returning empty content.

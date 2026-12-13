@@ -6232,7 +6232,7 @@
       "manifest": {
         "anti_captcha": true,
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "64171f9766e11b477dab94a22ad157a1fd8d3cafb3edc3c46337563d29a358e4",
+        "bundle_sha256": "07919793a07309b135f3c03ec646f170c317d5384b36a08901f7ef0d422686cc",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -6571,11 +6571,11 @@
             }
           ]
         },
-        "description": "Scrapes Subs4Series for Greek and English episode subtitles, season packs included. Uses ai-cloudscraper by default with inline Anubis solving, optional FlareSolverr fallback for Cloudflare blocks, anti-block requests, optional captcha helper responses, ZIP, RAR, and direct subtitle downloads.",
+        "description": "Scrapes Subs4Series for Greek and English episode subtitles, season packs included. Uses ai-cloudscraper by default with inline Anubis solving, optional FlareSolverr fallback for Cloudflare blocks, anti-block requests, download captchas solved through the Bazarr+ captcha service or optional captcha helper responses, ZIP, RAR, and direct subtitle downloads.",
         "entry_class": "Subs4SeriesProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "21e86c4055fc7ba096ef71d114b6157af83d17a0e8625679a27e558a68adb7bd"
+          "provider.py": "10250ecd08d8454ffed1455b0c47a387a54f88d9f1911164b0f89a3d1cb59505"
         },
         "flaresolverr": true,
         "languages": [
@@ -6601,7 +6601,7 @@
         "supported_media": [
           "episode"
         ],
-        "version": "0.3.2"
+        "version": "0.3.3"
       }
     },
     {
