@@ -1,0 +1,61 @@
+{
+  "api_version": "bazarr.provider-hub.v1",
+  "bundle_sha256": "1bf11192382f1c20e2e7353434af85a18b581268f0a709c9237f4c132be8725e",
+  "config_schema": {
+    "additionalProperties": false,
+    "properties": {
+      "api_key": {
+        "description": "AltyaziDB API key from your AltyaziDB account at https://altyazidb.com/.",
+        "minLength": 1,
+        "secret": true,
+        "title": "API key",
+        "type": "string"
+      },
+      "request_delay_ms": {
+        "default": 0,
+        "description": "Optional politeness delay between AltyaziDB API calls.",
+        "maximum": 5000,
+        "minimum": 0,
+        "title": "Delay between requests (ms)",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "api_key"
+    ],
+    "type": "object"
+  },
+  "dependencies": {
+    "requirements": []
+  },
+  "description": "Uses the AltyaziDB API for Turkish and English movie and episode subtitles, including partial and full season packs. API key required.",
+  "entry_class": "AltyaziDBProvider",
+  "entry_module": "provider",
+  "files": {
+    "provider.py": "d2aefa54fb9082df8116fe3e10fc1b6f403d7c348621c1f798ed96d069b2cb4d"
+  },
+  "languages": [
+    "eng",
+    "tur"
+  ],
+  "name": "AltyaziDB",
+  "provider_id": "altyazidb",
+  "schema_version": 1,
+  "secret_fields": [
+    "api_key"
+  ],
+  "source": {
+    "catalog_url": "https://github.com/LavX/bazarr-provider-catalog/blob/main/catalog.json",
+    "commit": "0000000000000000000000000000000000000000",
+    "path": "providers/altyazidb",
+    "ref": "main",
+    "repo": "LavX/bazarr-provider-catalog",
+    "trusted": true,
+    "type": "github"
+  },
+  "supported_media": [
+    "movie",
+    "episode"
+  ],
+  "version": "0.1.0"
+}

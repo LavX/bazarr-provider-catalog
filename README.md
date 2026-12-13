@@ -18,6 +18,7 @@ If you run **Bazarr+ alongside Sonarr / Radarr / Plex / Jellyfin / Emby**, insta
 | Provider | Version | Notes |
 | --- | --- | --- |
 | [`addic7ed`](providers/addic7ed/) | 0.1.6 | Uses [Addic7ed](https://www.addic7ed.com) for movie and episode subtitles. Requires username and password or valid cookies. |
+| [`altyazidb`](providers/altyazidb/) | 0.1.0 | Uses the [AltyaziDB](https://altyazidb.com) API for Turkish and English movie and episode subtitles, including partial and full season packs. Requires an API key. |
 | [`animekalesi`](providers/animekalesi/) | 0.1.6 | Scrapes [AnimeKalesi](https://www.animekalesi.com) for Turkish anime episode subtitles. Direct subtitle files and ZIP packages are supported. |
 | [`animesubinfo`](providers/animesubinfo/) | 0.1.4 | Scrapes [AnimeSub.info](http://animesub.info) for Polish anime movie and episode subtitles. Direct subtitle files and ZIP packages are supported. |
 | [`animetosho`](providers/animetosho/) | 0.1.7 | Archive-only provider using [AnimeTosho](https://animetosho.org) JSON feeds to find embedded subtitle attachments for older anime episodes by AniDB episode id. New torrent ingestion stopped on May 9, 2026. No login or API key. |
@@ -114,6 +115,7 @@ Browser-style providers generate a current desktop User-Agent once per provider 
 - `catalog.json`: embedded Provider Hub V1 catalog manifest. This is the file Bazarr+ fetches.
 - `revocations.json`: optional list of plugins and releases to withdraw from hosts, copied into the signed feed as `revocations`. Each branch has its own. See [sdk/README.md](sdk/README.md#revocations).
 - `providers/addic7ed/`: uses Addic7ed movie and episode subtitle listings with login or cookie authentication.
+- `providers/altyazidb/`: uses the AltyaziDB JSON API for Turkish and English movie and episode subtitles with X-API-Key authentication.
 - `providers/animekalesi/`: scrapes AnimeKalesi Turkish anime episode subtitle pages.
 - `providers/animesubinfo/`: scrapes AnimeSub.info Polish anime movie and episode subtitles.
 - `providers/animetosho/`: archive-only AnimeTosho JSON feed provider for embedded subtitle attachments on older anime episodes by AniDB episode id.

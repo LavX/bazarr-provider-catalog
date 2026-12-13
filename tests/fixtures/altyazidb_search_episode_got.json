@@ -1,0 +1,80 @@
+{
+  "success": true,
+  "data": [
+    {
+      "id": "2010",
+      "language": "tr",
+      "season": 3,
+      "episode": "10",
+      "fps": "23.976",
+      "releases": ["Game.of.Thrones.S03E10.Mhysa.720p.WEB-DL.DD5.1.H.264-NTb"],
+      "translator": "gottr",
+      "hearing_impaired": 0,
+      "forced": 0,
+      "download_url": "https://altyazidb.com/api/v1/download?sub_id=2010"
+    },
+    {
+      "id": "2011",
+      "language": "tr",
+      "season": 3,
+      "episode": "9-12",
+      "episode_start": 9,
+      "episode_end": 12,
+      "package_type": "partial",
+      "is_package": 1,
+      "fps": "23.976",
+      "releases": ["Game.of.Thrones.S03E09-E12.720p.WEB-DL-NTb"],
+      "hearing_impaired": 0,
+      "forced": 0,
+      "download_url": "https://altyazidb.com/api/v1/download?sub_id=2011"
+    },
+    {
+      "id": "2012",
+      "language": "tr",
+      "season": 3,
+      "episode": "PAKET",
+      "package_type": "full",
+      "is_package": 1,
+      "fps": "23.976",
+      "releases": ["Game.of.Thrones.S03.COMPLETE.1080p.BluRay.x264"],
+      "hearing_impaired": 0,
+      "forced": 0,
+      "download_url": "https://altyazidb.com/api/v1/download?sub_id=2012"
+    },
+    {
+      "id": "2020",
+      "language": "tr",
+      "season": 3,
+      "episode": "1-4",
+      "episode_start": 1,
+      "episode_end": 4,
+      "package_type": "partial",
+      "is_package": 1,
+      "releases": ["Game.of.Thrones.S03E01-E04.720p.WEB-DL"],
+      "hearing_impaired": 0,
+      "forced": 0
+    },
+    {
+      "id": "2021",
+      "language": "tr",
+      "season": 3,
+      "episode": "9",
+      "releases": ["Game.of.Thrones.S03E09.720p.WEB-DL"],
+      "hearing_impaired": 0,
+      "forced": 0
+    },
+    {
+      "id": "2022",
+      "language": "tr",
+      "season": 4,
+      "episode": "10",
+      "releases": ["Game.of.Thrones.S04E10.720p.WEB-DL"],
+      "hearing_impaired": 0,
+      "forced": 0
+    }
+  ],
+  "pagination": {
+    "current_page": 1,
+    "total_pages": 1
+  }
+}
