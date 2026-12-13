@@ -145,14 +145,14 @@ def _is_allowed_altyazidb_url(url):
     text = str(url or "").strip()
     if not text:
         return False
-    parts = urllib.parse.urlsplit(text)
+    try:
+        parts = urllib.parse.urlsplit(text)
+        port = parts.port
+    except ValueError:
+        return False
     if parts.scheme.lower() != "https":
         return False
     if parts.username is not None or parts.password is not None:
-        return False
-    try:
-        port = parts.port
-    except ValueError:
         return False
     if port not in (None, 443):
         return False
@@ -164,7 +164,10 @@ class _SameSiteRedirectHandler(urllib.request.HTTPRedirectHandler):
     """Follow HTTPS redirects on altyazidb.com only, refusing foreign hosts."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        try:
+            resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        except ValueError:
+            return None
         if not _is_allowed_altyazidb_url(resolved):
             return None
         return super().redirect_request(req, fp, code, msg, headers, resolved)
@@ -336,7 +339,10 @@ def _default_download_url(sub_id):
 
 def _resolve_download_url(raw_url, sub_id):
     if raw_url:
-        candidate = urllib.parse.urljoin(f"{SERVER_URL}/", str(raw_url).strip())
+        try:
+            candidate = urllib.parse.urljoin(f"{SERVER_URL}/", str(raw_url).strip())
+        except ValueError:
+            candidate = ""
         if _is_allowed_altyazidb_url(candidate):
             return candidate
     return _default_download_url(sub_id)

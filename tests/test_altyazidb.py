@@ -163,6 +163,9 @@ class AltyaziDBManifestAndConfigTests(unittest.TestCase):
         blocked_creds = handler.redirect_request(
             orig, io.BytesIO(), 302, "Found", Message(), "https://user:pass@altyazidb.com/sub"
         )
+        blocked_malformed = handler.redirect_request(
+            orig, io.BytesIO(), 302, "Found", Message(), "https://[bad]/sub"
+        )
         allowed_sub = handler.redirect_request(
             orig, io.BytesIO(), 302, "Found", Message(), "https://www.altyazidb.com/files/1.srt"
         )
@@ -172,6 +175,8 @@ class AltyaziDBManifestAndConfigTests(unittest.TestCase):
         self.assertIsNone(blocked_foreign)
         self.assertIsNone(blocked_http)
         self.assertIsNone(blocked_creds)
+        self.assertIsNone(blocked_malformed)
+        self.assertFalse(self.mod._is_allowed_altyazidb_url("https://[bad]/sub"))
         self.assertIsNotNone(allowed_sub)
         self.assertEqual(allowed_sub.full_url, "https://www.altyazidb.com/files/1.srt")
         self.assertIsNotNone(allowed_rel)
@@ -423,6 +428,12 @@ class AltyaziDBSearchTests(unittest.TestCase):
                         "releases": ["Dune.2021"],
                         "download_url": "/api/v1/stream?sub_id=100",
                     },
+                    {
+                        "id": "101",
+                        "language": "tr",
+                        "releases": ["Dune.2021"],
+                        "download_url": "https://[bad]/sub",
+                    },
                 ],
                 "pagination": {"total_pages": 1},
             }
@@ -436,6 +447,10 @@ class AltyaziDBSearchTests(unittest.TestCase):
         self.assertEqual(
             results[1]["provider_payload"]["download_url"],
             "https://altyazidb.com/api/v1/stream?sub_id=100",
+        )
+        self.assertEqual(
+            results[2]["provider_payload"]["download_url"],
+            "https://altyazidb.com/api/v1/download?sub_id=101",
         )
 
     def test_search_error_mapping_and_partial_language_resilience(self):
@@ -679,6 +694,12 @@ class AltyaziDBDownloadTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             provider.download(
                 {"provider": "altyazidb", "download_url": "http://altyazidb.com/api/v1/download?sub_id=1"},
+                {"alpha3": "tur"},
+                {"api_key": "k"},
+            )
+        with self.assertRaises(ValueError):
+            provider.download(
+                {"provider": "altyazidb", "download_url": "https://[bad]/sub"},
                 {"alpha3": "tur"},
                 {"api_key": "k"},
             )

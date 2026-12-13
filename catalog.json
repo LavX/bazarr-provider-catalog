@@ -137,7 +137,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "1bf11192382f1c20e2e7353434af85a18b581268f0a709c9237f4c132be8725e",
+        "bundle_sha256": "950df353e14fa9adad9b6f1db7b9c83279175006471fcf7c7ed83e43b92a13b0",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -169,7 +169,7 @@
         "entry_class": "AltyaziDBProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "d2aefa54fb9082df8116fe3e10fc1b6f403d7c348621c1f798ed96d069b2cb4d"
+          "provider.py": "77ff2ee7869eacd0b4699b59cb80a6251ec6d84c64014a6f898ccc868f09e6af"
         },
         "languages": [
           "eng",
