@@ -2112,6 +2112,102 @@ class Subs4SeriesProviderTests(unittest.TestCase):
 
         self.assertEqual(provider_raw, ["http://solver.local/solve"])
 
+    def _host_bridge(self, answer, granted=("host.captcha.v1",)):
+        # The bazarr_host module a Provider Hub worker installs, with the captcha call
+        # answered by answer(HostCallError): a token, or a HostCallError raised.
+        import sys
+        import types
+
+        class HostCallError(RuntimeError):
+            def __init__(self, message, code="failed"):
+                super().__init__(message)
+                self.code = code
+
+        solves = []
+
+        def solve_recaptcha(site_key, site_url, invisible=False):
+            solves.append((site_key, site_url, invisible))
+            return answer(HostCallError)
+
+        module = types.ModuleType("bazarr_host")
+        module.HostCallError = HostCallError
+        module.granted = lambda: granted
+        module.solve_recaptcha = solve_recaptcha
+        return patch.dict(sys.modules, {"bazarr_host": module}), solves
+
+    def test_download_solves_the_gate_at_once_through_the_bazarr_captcha_service(self):
+        bridge, solves = self._host_bridge(lambda error: "host-token")
+        with bridge:
+            result, calls = self._gated_download([CAPTCHA_DOWNLOAD_HTML])
+
+        self.assertEqual(base64.b64decode(result["archive_b64"]), _zip_body())
+        self.assertEqual(solves, [("site-key-123", GETSUB_FIRST_URL, False)])
+        self.assertEqual((calls["detail"], calls["getsub"]), (1, 1))
+        self.assertEqual(calls["sleeps"], [])
+        self.assertEqual(calls["posts"][0][1]["g-recaptcha-response"], "host-token")
+        self.assertEqual(calls["posts"][0][1]["recaptcha_response"], "host-token")
+
+    def test_download_prefers_the_solver_set_in_the_provider_config_to_the_host(self):
+        bridge, solves = self._host_bridge(lambda error: "host-token")
+        with bridge:
+            result, calls = self._gated_download([CAPTCHA_DOWNLOAD_HTML], config={"captcha_response": "own-token"})
+
+        self.assertEqual(solves, [])
+        self.assertEqual(calls["posts"][0][1]["g-recaptcha-response"], "own-token")
+        self.assertEqual(base64.b64decode(result["archive_b64"]), _zip_body())
+
+    def test_download_without_a_host_vendor_waits_the_gate_out_as_before(self):
+        def unavailable(error):
+            raise error("No captcha service is set up in Bazarr+.", "unavailable")
+
+        bridge, solves = self._host_bridge(unavailable)
+        with bridge:
+            result, calls = self._gated_download([CAPTCHA_DOWNLOAD_HTML, _zip_body()])
+
+        self.assertEqual(len(solves), 1)
+        self.assertEqual(calls["sleeps"], [self.mod.CAPTCHA_RETRY_DELAY_SECONDS])
+        self.assertEqual((calls["detail"], calls["getsub"]), (2, 2))
+        self.assertEqual(calls["posts"], [])
+        self.assertEqual(base64.b64decode(result["archive_b64"]), _zip_body())
+
+    def test_download_does_not_ask_a_host_that_grants_no_captcha_service(self):
+        bridge, solves = self._host_bridge(lambda error: "host-token", granted=())
+        with bridge:
+            result, calls = self._gated_download([CAPTCHA_DOWNLOAD_HTML, _zip_body()])
+
+        self.assertEqual(solves, [])
+        self.assertEqual(calls["sleeps"], [self.mod.CAPTCHA_RETRY_DELAY_SECONDS])
+        self.assertEqual(base64.b64decode(result["archive_b64"]), _zip_body())
+
+    def test_download_reports_a_host_solve_that_fails_as_throttled(self):
+        for code in ("busy", "timeout", "failed"):
+            with self.subTest(code=code):
+                def refuse(error, code=code):
+                    raise error("The captcha service could not solve it.", code)
+
+                bridge, solves = self._host_bridge(refuse)
+                with bridge:
+                    with self.assertRaises(self.mod.APIThrottled) as raised:
+                        self._gated_download([CAPTCHA_DOWNLOAD_HTML])
+
+                self.assertEqual(len(solves), 1)
+                self.assertIn("could not solve it", str(raised.exception))
+
+    def test_download_reports_a_host_solve_without_a_token_as_throttled(self):
+        bridge, _solves = self._host_bridge(lambda error: "")
+        with bridge:
+            with self.assertRaisesRegex(self.mod.APIThrottled, "returned no answer"):
+                self._gated_download([CAPTCHA_DOWNLOAD_HTML])
+
+    def test_download_does_not_ask_the_host_when_the_getsub_page_serves_the_archive(self):
+        bridge, solves = self._host_bridge(lambda error: "host-token")
+        with bridge:
+            result, calls = self._gated_download([_zip_body()])
+
+        self.assertEqual(solves, [])
+        self.assertEqual(calls["posts"], [])
+        self.assertEqual(base64.b64decode(result["archive_b64"]), _zip_body())
+
     def test_create_cloudscraper_uses_ai_cloudscraper_options(self):
         scraper = object()
 

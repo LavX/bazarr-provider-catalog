@@ -52,6 +52,12 @@ HTTP_TIMEOUT_SECONDS = 15
 # as in subs4free. Running out aborts the call with ServiceUnavailable; it is never retried.
 SITE_CALL_BUDGET_SECONDS = 60
 CAPTCHA_RETRY_DELAY_SECONDS = 5
+# The captcha service Bazarr+ offers a trusted plugin that declares it (anti_captcha in the
+# manifest): the user's own vendor and key, which never reach this worker.
+HOST_CAPTCHA_CAPABILITY = "host.captcha.v1"
+# Host refusals that mean there is no solver to be had: none set up in Bazarr+, or this
+# plugin not allowed one. The download goes on as it would without a solver.
+HOST_CAPTCHA_ABSENT_CODES = frozenset({"unavailable", "denied"})
 DEFAULT_FLARESOLVERR_TIMEOUT_MS = 25000
 MIN_FLARESOLVERR_TIMEOUT_MS = 5000
 MAX_FLARESOLVERR_TIMEOUT_MS = 25000
@@ -950,7 +956,13 @@ class Subs4SeriesProvider:
         if _is_archive_body(gate_body):
             return extract_download(gate_body, provider_payload)
         gate_text = _decode(gate_body)
+        host_response = None
         if _has_captcha(gate_text) and not _captcha_configured(config):
+            # A solver the user set up in Bazarr+ comes next to one set here. On an IP the
+            # site has flagged the gate stays for hours, so it is solved at once rather than
+            # waited out.
+            host_response = _host_captcha_response(gate_text, getsub_url)
+        if host_response is None and _has_captcha(gate_text) and not _captcha_configured(config):
             # The reCAPTCHA gate used to guard every download. Since late 2026 it shows up
             # only now and then and cleared within minutes in live checks, so without a
             # solver take a fresh getSub token once before giving up.
@@ -963,7 +975,8 @@ class Subs4SeriesProvider:
                 raise APIThrottled(
                     "subs4series showed a reCAPTCHA gate for this download twice "
                     f"(page title: {_page_title(gate_text)!r}). It is usually temporary, so the "
-                    "host retries later. To solve it instead, set captcha_solver_url (+ optional "
+                    "host retries later. To solve it instead, set up a captcha service in Bazarr+ "
+                    "(Settings > Providers > Anti-captcha), or set captcha_solver_url (+ optional "
                     "captcha_solver_token) or captcha_response in the provider config."
                 )
         site_key = _captcha_site_key(gate_text)
@@ -972,7 +985,8 @@ class Subs4SeriesProvider:
         post_url = _absolute_url(form_action) if form_action else getsub_url
         data = {"my_recaptcha_challenge_field": "manual_challenge"}
         if captcha_required:
-            captcha_response = self._captcha_response(site_key, getsub_url, config, invisible=_captcha_is_invisible(gate_text))
+            captcha_response = host_response or self._captcha_response(
+                site_key, getsub_url, config, invisible=_captcha_is_invisible(gate_text))
             if not captcha_response:
                 raise ValueError("subs4series captcha solver returned no response token for the reCAPTCHA gate")
             data["g-recaptcha-response"] = captcha_response
@@ -1863,6 +1877,56 @@ def _captcha_is_invisible(text):
     if widget and re.search(r"""data-size=["']invisible["']""", widget.group(0), re.I):
         return True
     return "grecaptcha.execute" in text
+
+
+def _host_captcha():
+    """The host bridge when Bazarr+ grants this plugin its captcha service, otherwise None.
+
+    The bridge exists only inside a Provider Hub worker; anywhere else there is none.
+    """
+    try:
+        import bazarr_host as host  # type: ignore[import-not-found]
+    except ImportError:
+        return None
+    granted = getattr(host, "granted", None)
+    if not callable(granted) or not callable(getattr(host, "solve_recaptcha", None)):
+        return None
+    try:
+        return host if HOST_CAPTCHA_CAPABILITY in tuple(granted() or ()) else None
+    except Exception:
+        return None
+
+
+def _host_captcha_response(gate_text, page_url):
+    """A response token for the gate from the captcha service Bazarr+ offers, or None without one.
+
+    None when the host grants no service, the gate names no site key, or the host has no vendor set
+    up: the caller then goes on as without a solver. Any other refusal (busy, timed out, unsolved) is
+    a short-lived block and raised as APIThrottled, so the host sits the provider out and retries.
+    """
+    host = _host_captcha()
+    site_key = _captcha_site_key(gate_text)
+    if host is None or not site_key:
+        return None
+    host_error = getattr(host, "HostCallError", None)
+    try:
+        token = host.solve_recaptcha(site_key, page_url, _captcha_is_invisible(gate_text))
+    except Exception as error:
+        if host_error is None or not isinstance(error, host_error):
+            raise
+        if getattr(error, "code", None) in HOST_CAPTCHA_ABSENT_CODES:
+            logger.info("subs4series: Bazarr+ offers no captcha service to solve the download gate: %s", error)
+            return None
+        raise APIThrottled(
+            f"subs4series showed a reCAPTCHA gate and Bazarr+'s captcha service did not solve it: {error}. "
+            "The host retries later."
+        ) from error
+    if not isinstance(token, str) or not token:
+        raise APIThrottled(
+            "subs4series showed a reCAPTCHA gate and Bazarr+'s captcha service returned no answer. "
+            "The host retries later."
+        )
+    return token
 
 
 def _captcha_configured(config):
