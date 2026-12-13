@@ -1,9 +1,15 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "55522985c2f42b479d3c3e6ebaa275172c65318510054bdcddead92955ffd38d",
+  "bundle_sha256": "5474b31b5a4442c30ae07af51e428b885d2681d53c9336f30a716dc62dd62d3b",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
+      "base_url": {
+        "default": "",
+        "description": "Optional mirror base URL (defaults to https://subhd.tv).",
+        "title": "Base URL",
+        "type": "string"
+      },
       "request_delay_ms": {
         "default": 0,
         "description": "Optional politeness delay between HTTP calls to subhd.tv.",
@@ -30,10 +36,12 @@
   "entry_class": "SubHDProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "97496531cd7b0ad058c85914220927b6331e6f093f292f2ff505e96f10b2d447"
+    "provider.py": "b33209377eff834b8927be5376e472360dd9d22b2fb1385fe108cb7a465560b3"
   },
   "languages": [
     "zho",
+    "zho-CN",
+    "zho-TW",
     "eng",
     "fra",
     "spa",
@@ -66,5 +74,5 @@
     "movie",
     "episode"
   ],
-  "version": "0.1.8"
+  "version": "0.1.9"
 }

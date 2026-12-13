@@ -179,29 +179,36 @@ def parse_show_index(body):
 def pick_show_id(suggestions, series, year=None):
     wanted = _normalize(series)
     wanted_year = _safe_int(year)
+    exact_close = None
     for item in suggestions or []:
         if _normalize(item.get("series")) != wanted:
             continue
-        if wanted_year is not None and item.get("first_year") != wanted_year:
-            continue
-        return item.get("show_id")
+        item_year = _safe_int(item.get("first_year"))
+        if wanted_year is None or item_year == wanted_year:
+            return item.get("show_id")
+        if exact_close is None and item_year is not None and abs(item_year - wanted_year) <= 1:
+            exact_close = item.get("show_id")
     wanted_alias = _normalize(_show_name_without_region(series))
     if not wanted_alias:
-        return None
+        return exact_close
     has_explicit_region = _has_region_suffix(series)
     if has_explicit_region and any(
         _normalize(item.get("series")) == wanted for item in suggestions or []
     ):
-        return None
+        return exact_close
+    alias_close = None
     for item in suggestions or []:
         if has_explicit_region and _has_region_suffix(item.get("series")):
             continue
-        if _normalize(_show_name_without_region(item.get("series"))) != wanted_alias:
+        item_base, suffix_year = _split_show_alias(item.get("series"))
+        if _normalize(item_base) != wanted_alias:
             continue
-        if wanted_year is not None and item.get("first_year") != wanted_year:
-            continue
-        return item.get("show_id")
-    return None
+        item_year = suffix_year if suffix_year is not None else _safe_int(item.get("first_year"))
+        if wanted_year is None or item_year == wanted_year:
+            return item.get("show_id")
+        if alias_close is None and item_year is not None and abs(item_year - wanted_year) <= 1:
+            alias_close = item.get("show_id")
+    return exact_close or alias_close
 
 
 def _find_episode_number(data):
@@ -499,6 +506,23 @@ def _show_name_without_region(value):
     if _has_region_suffix(text):
         return text[:-4].strip()
     return text.strip()
+
+
+def _split_show_alias(value):
+    text = (_coerce_text(value) or "").strip()
+    if _has_region_suffix(text):
+        return text[:-4].strip(), None
+    if (
+        len(text) >= 7
+        and text[-7].isspace()
+        and text[-6] == "("
+        and text[-1] == ")"
+        and text[-5:-1].isdigit()
+    ):
+        return text[:-7].strip(), int(text[-5:-1])
+    if len(text) >= 5 and text[-5].isspace() and text[-4:].isdigit():
+        return text[:-5].strip(), int(text[-4:])
+    return text, None
 
 
 def _language_from_flag(flag):

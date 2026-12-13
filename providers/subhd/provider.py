@@ -5,6 +5,7 @@ import hashlib as _hashlib
 import html
 import io
 import json
+import os
 import re
 import time
 import unicodedata
@@ -36,28 +37,98 @@ def _coerce_text(value):
     return str(value)
 
 
+def _resolve_base_url(config=None):
+    raw = str((config or {}).get("base_url") or "").strip().rstrip("/")
+    if not raw:
+        return BASE_URL
+    parsed = urllib.parse.urlsplit(raw)
+    if (
+        parsed.scheme not in ("http", "https")
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+        or parsed.path
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError("subhd base_url must be an http or https origin URL")
+    return raw
+
+
+def _alternative_names(raw):
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        text = raw.strip()
+        return [text] if text else []
+    if isinstance(raw, (list, tuple)):
+        names = []
+        for item in raw:
+            if item is None:
+                continue
+            text = str(item).strip()
+            if text:
+                names.append(text)
+        return names
+    return []
+
+
+def _unique_names(primary, alternatives):
+    names = []
+    seen = set()
+    for candidate in [primary] + list(alternatives):
+        text = (candidate or "").strip()
+        if not text:
+            continue
+        key = text.casefold()
+        if key not in seen:
+            seen.add(key)
+            names.append(text)
+    return names
+
+
 def build_queries(video):
     video = video or {}
     kind = video.get("kind")
+    queries = []
+    seen = set()
+
+    def _add(query):
+        key = query.casefold()
+        if key not in seen:
+            seen.add(key)
+            queries.append(query)
+
     if kind == "episode":
-        series = (_coerce_text(video.get("series")) or "").strip()
+        names = _unique_names(
+            _coerce_text(video.get("series")) or "",
+            _alternative_names(video.get("alternative_series")),
+        )
         season = video.get("season")
         episode = video.get("episode")
-        if not series or season is None or episode is None:
+        if not names or season is None or episode is None:
             return []
         try:
             tag = f"S{int(season):02d}E{int(episode):02d}"
         except (TypeError, ValueError):
             return []
-        return [f"{series} {tag}", series]
+        for name in names:
+            _add(f"{name} {tag}")
+            _add(name)
+        return queries
     if kind == "movie":
-        title = (_coerce_text(video.get("title")) or "").strip()
-        if not title:
+        names = _unique_names(
+            _coerce_text(video.get("title")) or "",
+            _alternative_names(video.get("alternative_titles")),
+        )
+        if not names:
             return []
         year = video.get("year")
-        if year:
-            return [f"{title} {year}", title]
-        return [title]
+        for name in names:
+            if year:
+                _add(f"{name} {year}")
+            _add(name)
+        return queries
     return []
 
 
@@ -73,6 +144,9 @@ _SUB_LINK_RE = re.compile(
 )
 _LANG_LABEL_RE = re.compile(rb'<span class="p-1 fw-bold">(?P<label>.*?)</span>', re.I | re.S)
 _FORMAT_RE = re.compile(rb'<span class="p-1 text-secondary">(?P<format>.*?)</span>', re.I | re.S)
+_SPAN_TEXT_RE = re.compile(rb"<span\b[^>]*>(?P<text>.*?)</span>", re.I | re.S)
+_KNOWN_FORMATS = frozenset({"SUP", "SRT", "ASS", "SSA", "VTT", "SUB"})
+_SUP_FILENAME_RE = re.compile(r"\.sup(?:\.|$|\s)", re.IGNORECASE)
 _DOWNLOAD_COUNT_RE = re.compile(
     rb'bi bi-download.*?</svg>\s*<span class="align-text-top me-3">(?P<count>\d+)</span>',
     re.I | re.S,
@@ -107,13 +181,13 @@ def _clean_text(value):
     return _WS_RE.sub(" ", html.unescape(_decode(value))).strip()
 
 
-def _absolute_url(path):
+def _absolute_url(path, base_url=BASE_URL):
     if not path:
         return None
     value = _decode(path)
     if value.startswith("http://") or value.startswith("https://"):
         return value
-    return urllib.parse.urljoin(BASE_URL, value)
+    return urllib.parse.urljoin(base_url, value)
 
 
 _LABEL_TO_ALPHA3 = {
@@ -173,12 +247,47 @@ def _languages_from_block(block):
     return result
 
 
+def _chinese_variants_from_block(block):
+    labels = [_strip_tags(match.group("label")) for match in _LANG_LABEL_RE.finditer(block or b"")]
+    variants = set()
+    if any("\u7b80" in label or "\u7c21" in label for label in labels):
+        variants.add("CN")
+    if any("\u7e41" in label for label in labels):
+        variants.add("TW")
+    return variants
+
+
+def _format_tags_from_block(block):
+    tags = set()
+    for match in _FORMAT_RE.finditer(block or b""):
+        text = _strip_tags(match.group("format")).upper()
+        for token in re.split(r"[/,\s]+", text):
+            if token in _KNOWN_FORMATS:
+                tags.add(token)
+    for match in _SPAN_TEXT_RE.finditer(block or b""):
+        text = _strip_tags(match.group("text")).upper()
+        if text in _KNOWN_FORMATS:
+            tags.add(text)
+    return tags
+
+
+def _is_sup_only(block, release_info=""):
+    format_tags = _format_tags_from_block(block)
+    if "SUP" in format_tags and not (format_tags - {"SUP"}):
+        return True
+    lowered = (release_info or "").lower()
+    if _SUP_FILENAME_RE.search(lowered) and not any(ext in lowered for ext in SUBTITLE_EXTENSIONS):
+        return True
+    return False
+
+
 def _format_from_block(block):
-    match = _FORMAT_RE.search(block or b"")
-    if not match:
-        return "srt"
-    value = _strip_tags(match.group("format")).lower()
-    return value if value in {"srt", "ass", "ssa", "vtt"} else "srt"
+    for match in _FORMAT_RE.finditer(block or b""):
+        text = _strip_tags(match.group("format")).lower()
+        for token in re.split(r"[/,\s]+", text):
+            if token in {"srt", "ass", "ssa", "vtt"}:
+                return token
+    return "srt"
 
 
 def _download_count(block):
@@ -186,7 +295,7 @@ def _download_count(block):
     return int(match.group("count")) if match else 0
 
 
-def parse_search_results(html_bytes):
+def parse_search_results(html_bytes, base_url=BASE_URL):
     if not html_bytes:
         return []
     rows = []
@@ -201,8 +310,10 @@ def parse_search_results(html_bytes):
         subtitle_id = _decode(release_link.group("id"))
         if subtitle_id in seen:
             continue
-        seen.add(subtitle_id)
         release_info = _strip_tags(release_link.group("body"))
+        if _is_sup_only(block, release_info):
+            continue
+        seen.add(subtitle_id)
         rows.append(
             {
                 "subtitle_id": subtitle_id,
@@ -210,9 +321,10 @@ def parse_search_results(html_bytes):
                 "media_title": _strip_tags(title_link.group("body")),
                 "release_info": release_info,
                 "languages": _languages_from_block(block),
+                "chinese_variants": sorted(_chinese_variants_from_block(block)),
                 "format": _format_from_block(block),
                 "download_count": _download_count(block),
-                "detail_url": _absolute_url(release_link.group("href")),
+                "detail_url": _absolute_url(release_link.group("href"), base_url=base_url),
             }
         )
     return rows
@@ -239,6 +351,7 @@ def parse_detail_page(html_bytes, detail_url):
         "media_title": _extract_en_title(html_bytes),
         "release_info": _strip_tags(release_match.group("release")) if release_match else "",
         "languages": _languages_from_block(html_bytes),
+        "chinese_variants": sorted(_chinese_variants_from_block(html_bytes)),
         "format": _format_from_block(html_bytes),
         "download_count": _download_count(html_bytes),
         "files": files,
@@ -246,16 +359,24 @@ def parse_detail_page(html_bytes, detail_url):
     }
 
 
-def parse_prepare_download_response(body):
+def parse_prepare_download_response(body, base_url=BASE_URL):
     data = _parse_json_response(body, "prepare-download")
     url = data.get("url")
     if data.get("success") is not True or not isinstance(url, str) or "/down/" not in url:
         raise ValueError(f"subhd prepare-download failed: {data.get('msg') or 'no temp page URL'}")
-    absolute_url = _absolute_url(url)
+    expected = urllib.parse.urlsplit(base_url)
+    absolute_url = _absolute_url(url, base_url=base_url)
     parsed = urllib.parse.urlsplit(absolute_url)
-    if (parsed.scheme != "https" or parsed.netloc != "subhd.tv"
-            or not re.fullmatch(r"/down/[A-Za-z0-9_-]+", parsed.path)
-            or parsed.query or parsed.fragment):
+    if (
+        parsed.scheme != expected.scheme
+        or parsed.scheme not in ("http", "https")
+        or parsed.netloc != expected.netloc
+        or parsed.username
+        or parsed.password
+        or not re.fullmatch(r"/down/[A-Za-z0-9_-]+", parsed.path)
+        or parsed.query
+        or parsed.fragment
+    ):
         raise ValueError("subhd prepare-download returned an invalid temp page URL")
     return absolute_url
 
@@ -316,15 +437,27 @@ def derive_matches(video, candidate_title):
     matches = []
     kind = video.get("kind")
     if kind == "movie":
-        title_tokens = _tokens(video.get("title"))
-        if title_tokens and all(token in candidate_tokens for token in title_tokens):
+        title_candidates = _unique_names(
+            _coerce_text(video.get("title")) or "",
+            _alternative_names(video.get("alternative_titles")),
+        )
+        if any(
+            (tokens := _tokens(title)) and all(token in candidate_tokens for token in tokens)
+            for title in title_candidates
+        ):
             matches.append("title")
         year = video.get("year")
         if year and str(year) in candidate_tokens:
             matches.append("year")
     elif kind == "episode":
-        series_tokens = _tokens(video.get("series"))
-        if series_tokens and all(token in candidate_tokens for token in series_tokens):
+        series_candidates = _unique_names(
+            _coerce_text(video.get("series")) or "",
+            _alternative_names(video.get("alternative_series")),
+        )
+        if any(
+            (tokens := _tokens(series)) and all(token in candidate_tokens for token in tokens)
+            for series in series_candidates
+        ):
             matches.append("series")
         try:
             season = int(video.get("season"))
@@ -369,6 +502,60 @@ def _alpha3_for_language(language):
         return alpha3
     alpha2 = (language.get("alpha2") or "").lower()
     return _ALPHA2_TO_ALPHA3.get(alpha2)
+
+
+def _language_spec(language):
+    if isinstance(language, str):
+        raw = language.strip().replace("_", "-")
+        parts = raw.split("-") if raw else []
+        alpha3 = _alpha3_for_language({"alpha3": parts[0]} if parts else {})
+        country = parts[1].upper() if len(parts) > 1 and len(parts[1]) == 2 else None
+        script = parts[1].title() if len(parts) > 1 and len(parts[1]) == 4 else None
+        if alpha3 == "zho" and not country:
+            if script == "Hant":
+                country = "TW"
+            elif script == "Hans":
+                country = "CN"
+        return alpha3, country
+    if not isinstance(language, dict):
+        return None, None
+    alpha3 = _alpha3_for_language(language)
+    country = language.get("country_alpha2") or language.get("country") or language.get("region")
+    country = str(country).strip().upper() if country else None
+    script = str(language.get("script") or "").strip().title() or None
+    if alpha3 == "zho" and not country:
+        if script == "Hant":
+            country = "TW"
+        elif script == "Hans":
+            country = "CN"
+    return alpha3, country
+
+
+def _requested_languages(languages):
+    requested = []
+    seen = set()
+    for lang in languages or []:
+        alpha3, country = _language_spec(lang)
+        if not alpha3:
+            continue
+        key = (alpha3, country)
+        if key not in seen:
+            seen.add(key)
+            requested.append(key)
+    return requested
+
+
+def _variant_matches_request(entry, alpha3, country):
+    if alpha3 != "zho" or not country:
+        return True
+    variants = set(entry.get("chinese_variants") or [])
+    if not variants:
+        return True
+    if country in ("TW", "HK"):
+        return "TW" in variants
+    if country == "CN":
+        return "CN" in variants
+    return True
 
 
 def _alpha2_for_alpha3(alpha3):
@@ -421,18 +608,24 @@ class SubHDProvider:
 
     def search(self, video, languages, config):
         config = dict(config or {})
-        requested = {_alpha3_for_language(lang) for lang in languages or []}
-        requested.discard(None)
+        base_url = _resolve_base_url(config)
+        requested = _requested_languages(languages)
         if not requested:
             return []
+        requested_alpha3 = {alpha3 for alpha3, _country in requested}
         results = []
         seen = set()
         for query in build_queries(video):
-            url = f"{BASE_URL}/search/{urllib.parse.quote(query, safe='')}"
+            url = f"{base_url}/search/{urllib.parse.quote(query, safe='')}"
             _sleep(config)
-            rows = parse_search_results(self._http_get(url))
+            rows = parse_search_results(self._http_get(url), base_url=base_url)
             for row in rows[:MAX_CANDIDATES_PER_QUERY]:
-                if row["languages"] and not any(lang in requested for lang in row["languages"]):
+                if row["languages"] and not any(lang in requested_alpha3 for lang in row["languages"]):
+                    continue
+                if not any(
+                    alpha3 in row["languages"] and _variant_matches_request(row, alpha3, country)
+                    for alpha3, country in requested
+                ) and row["languages"]:
                     continue
                 _sleep(config)
                 try:
@@ -444,34 +637,56 @@ class SubHDProvider:
                     continue
                 merged = dict(row)
                 merged.update({key: value for key, value in detail.items() if value})
-                usable_languages = [lang for lang in merged.get("languages", []) if lang in requested]
-                if not usable_languages:
+                usable = [
+                    (alpha3, country)
+                    for alpha3, country in requested
+                    if alpha3 in merged.get("languages", [])
+                    and _variant_matches_request(merged, alpha3, country)
+                ]
+                if not usable:
                     continue
-                for alpha3 in usable_languages:
-                    key = (merged["subtitle_id"], alpha3)
+                for alpha3, country in usable:
+                    key = (merged["subtitle_id"], alpha3, country)
                     if key in seen:
                         continue
                     seen.add(key)
-                    results.append(self._result(video, merged, alpha3))
+                    results.append(self._result(video, merged, alpha3, country_alpha2=country))
             if results:
                 break
         return results
 
-    def _result(self, video, entry, alpha3):
+    def _result(self, video, entry, alpha3, country_alpha2=None):
         alpha2 = _alpha2_for_alpha3(alpha3)
         candidate_title = f"{entry.get('media_title', '')} {entry.get('release_info', '')}"
         score = compute_score(video, candidate_title)
         subtitle_id = entry["subtitle_id"]
         fmt = entry.get("format") or "srt"
+        language = {
+            "alpha3": alpha3,
+            "alpha2": alpha2,
+            "hi": False,
+            "forced": False,
+        }
+        if country_alpha2:
+            language["country_alpha2"] = country_alpha2
+        result_id = f"subhd-{subtitle_id}-{alpha3}-{country_alpha2}" if country_alpha2 else f"subhd-{subtitle_id}-{alpha3}"
+        provider_payload = {
+            "provider": PROVIDER_ID,
+            "schema": 1,
+            "subtitle_id": subtitle_id,
+            "detail_url": entry["detail_url"],
+            "language": alpha3,
+            "format": fmt,
+            "release_info": entry.get("release_info"),
+            "season": (video or {}).get("season"),
+            "episode": (video or {}).get("episode"),
+        }
+        if country_alpha2:
+            provider_payload["country_alpha2"] = country_alpha2
         return {
             "provider": PROVIDER_ID,
-            "id": f"subhd-{subtitle_id}-{alpha3}",
-            "language": {
-                "alpha3": alpha3,
-                "alpha2": alpha2,
-                "hi": False,
-                "forced": False,
-            },
+            "id": result_id,
+            "language": language,
             "release_info": entry.get("release_info") or entry.get("media_title"),
             "filename": f"subhd.{subtitle_id}.{alpha2}.{fmt}",
             "matches": derive_matches(video, candidate_title),
@@ -489,35 +704,28 @@ class SubHDProvider:
                 "detail_url": entry["detail_url"],
                 "downloads": entry.get("download_count", 0),
             },
-            "provider_payload": {
-                "provider": PROVIDER_ID,
-                "schema": 1,
-                "subtitle_id": subtitle_id,
-                "detail_url": entry["detail_url"],
-                "language": alpha3,
-                "format": fmt,
-                "release_info": entry.get("release_info"),
-                "season": (video or {}).get("season"),
-                "episode": (video or {}).get("episode"),
-            },
+            "provider_payload": provider_payload,
         }
 
     def download(self, provider_payload, language, config):
-        del language, config
+        base_url = _resolve_base_url(config)
         payload = provider_payload or {}
         subtitle_id = payload.get("subtitle_id")
         detail_url = payload.get("detail_url")
         if not subtitle_id or not detail_url:
             raise ValueError("subhd download requires subtitle_id and detail_url")
+        prepare_url = f"{base_url}/api/sub/prepare-download"
+        down_url = f"{base_url}/api/sub/down"
         # /down/{sid} answers 403 unless prepare-download issued it first, and the
         # issued temp page must be fetched once before /api/sub/down accepts its sid.
         self._http_get(detail_url)
         temp_url = parse_prepare_download_response(
-            self._http_post_json(API_PREPARE_DOWNLOAD_URL, {"sid": subtitle_id}, referer=detail_url)
+            self._http_post_json(prepare_url, {"sid": subtitle_id}, referer=detail_url),
+            base_url=base_url,
         )
         temp_sid = parse_temp_page_sid(self._http_get(temp_url, referer=detail_url), temp_url)
         final_url = parse_download_response(
-            self._http_post_json(API_DOWN_URL, {"sid": temp_sid}, referer=temp_url)
+            self._http_post_json(down_url, {"sid": temp_sid}, referer=temp_url)
         )
         body = self._http_get(final_url, referer=temp_url)
         if _is_archive_body(body):
@@ -530,10 +738,24 @@ class SubHDProvider:
                 "archive_sha256": _hashlib.sha256(body).hexdigest(),
             }
             if zipfile.is_zipfile(io.BytesIO(body)):
-                result["member"] = _select_archive_member(body)
+                effective_language = language or {
+                    "alpha3": payload.get("language"),
+                    "country_alpha2": payload.get("country_alpha2"),
+                }
+                result["member"] = _select_archive_member(
+                    body,
+                    language=effective_language,
+                    episode=payload.get("episode"),
+                    season=payload.get("season"),
+                )
             else:
                 result["episode"] = payload.get("episode")
             return result
+        if body and (
+            body.startswith(b"PG")
+            or urllib.parse.urlparse(final_url).path.lower().endswith(".sup")
+        ):
+            raise ValueError("subhd downloaded unsupported SUP/PGS subtitle")
         fmt = _format_from_url(final_url, payload.get("format"))
         return _content_payload(body, fmt)
 
@@ -555,13 +777,113 @@ def _is_archive_body(body):
     )
 
 
-def _select_archive_member(body):
+def _has_keyword(name, keywords):
+    for kw in keywords:
+        if kw.isascii() and kw.isalnum():
+            if re.search(rf"(?<![a-z0-9]){re.escape(kw)}(?![a-z0-9])", name):
+                return True
+        elif kw in name:
+            return True
+    return False
+
+
+def _safe_int(value):
+    if isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _score_archive_member(name, alpha3=None, country=None, target_episode=None, target_season=None):
+    basename = os.path.basename(name)
+    lower_name = name.lower()
+    score = 0
+
+    if target_episode is not None:
+        ep_patterns = [
+            rf"s0*{target_season}[\s._-]*e0*{target_episode}(?!\d)"
+            if target_season is not None
+            else rf"s\d+[\s._-]*e0*{target_episode}(?!\d)",
+            rf"(?<![a-z0-9])ep?0*{target_episode}(?!\d)",
+            rf"\u7b2c0*{target_episode}[\u96c6\u8bdd\u8a71\u671f]",
+            rf"\[0*{target_episode}(?:v\d+)?\]",
+        ]
+        if any(re.search(pat, basename, re.IGNORECASE) for pat in ep_patterns):
+            score += 50
+        else:
+            other_sxe = re.search(r"s(\d{1,2})[\s._-]*e(\d{1,3})(?!\d)", basename, re.IGNORECASE)
+            other_ep = re.search(r"(?<![a-z0-9])ep?(\d{1,3})(?!\d)", basename, re.IGNORECASE)
+            other_cn = re.search(r"\u7b2c(\d{1,3})[\u96c6\u8bdd\u8a71\u671f]", basename)
+            if other_sxe and (
+                int(other_sxe.group(2)) != target_episode
+                or (target_season is not None and int(other_sxe.group(1)) != target_season)
+            ):
+                score -= 100
+            elif other_ep and int(other_ep.group(1)) != target_episode:
+                score -= 100
+            elif other_cn and int(other_cn.group(1)) != target_episode:
+                score -= 100
+
+    chs_keywords = ["\u7b80", "\u7c21", "chs", "chn", "gb", "gbk", "gb2312", "gb18030", "sc", "zh-cn", "zh-hans", "hans"]
+    cht_keywords = ["\u7e41", "cht", "twn", "big5", "tc", "zh-tw", "zh-hk", "zh-hant", "hant"]
+    if alpha3 == "zho" and (country == "CN" or not country):
+        if _has_keyword(lower_name, chs_keywords):
+            score += 15
+        if _has_keyword(lower_name, ["\u4e2d\u82f1", "\u7b80\u82f1", "\u53cc\u8bed", "\u96d9\u8a9e"]):
+            score += 10
+        if _has_keyword(lower_name, cht_keywords) and not _has_keyword(lower_name, chs_keywords):
+            score -= 10
+    elif alpha3 == "zho" and country in ("TW", "HK"):
+        if _has_keyword(lower_name, cht_keywords):
+            score += 15
+        if _has_keyword(lower_name, ["\u7e41\u82f1", "\u53cc\u8bed", "\u96d9\u8a9e"]):
+            score += 10
+        if _has_keyword(lower_name, chs_keywords) and not _has_keyword(lower_name, cht_keywords):
+            score -= 10
+    elif alpha3 == "eng":
+        if _has_keyword(lower_name, ["eng", "en", "english", "\u82f1\u6587", "\u82f1\u8bed"]):
+            score += 15
+        if _has_keyword(lower_name, ["\u53cc\u8bed", "\u96d9\u8a9e", "\u4e2d\u82f1", "\u7b80\u82f1", "\u7e41\u82f1"]):
+            score += 10
+
+    return score
+
+
+def _select_archive_member(body, language=None, episode=None, season=None):
     with zipfile.ZipFile(io.BytesIO(body)) as archive:
-        names = [name for name in archive.namelist() if name.lower().endswith(SUBTITLE_EXTENSIONS)]
+        names = [
+            name
+            for name in archive.namelist()
+            if not name.endswith("/")
+            and not os.path.basename(name).startswith(".")
+            and "__MACOSX" not in name.split("/")
+            and name.lower().endswith(SUBTITLE_EXTENSIONS)
+        ]
     if not names:
         raise ValueError("subhd archive contained no subtitle files")
-    names.sort(key=lambda name: (not name.lower().endswith(".srt"), len(name), name.lower()))
-    return names[0]
+    alpha3, country = _language_spec(language)
+    target_episode = _safe_int(episode)
+    target_season = _safe_int(season)
+    scored = [
+        (
+            _score_archive_member(
+                name,
+                alpha3=alpha3,
+                country=country,
+                target_episode=target_episode,
+                target_season=target_season,
+            ),
+            name,
+        )
+        for name in names
+    ]
+    scored.sort(key=lambda item: (-item[0], not item[1].lower().endswith(".srt"), len(item[1]), item[1].lower()))
+    best_score, best_name = scored[0]
+    if target_episode is not None and best_score <= -50:
+        raise ValueError("subhd archive contained no subtitle matching requested episode")
+    return best_name
 
 
 def _content_payload(body, fmt):

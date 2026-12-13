@@ -625,6 +625,145 @@ class AnimeToshoXYZProviderTests(unittest.TestCase):
             with self.subTest(language=language):
                 self.assertIn(language, manifest["languages"])
 
+    def test_releases_naming_another_season_are_rejected_including_dash_episodes(self):
+        video = {
+            "kind": "episode",
+            "series": "MASHLE: MAGIC AND MUSCLES",
+            "season": 1,
+            "episode": 11,
+            "series_anidb_episode_id": 267727,
+        }
+        cases = [
+            ("[EMBER] Mashle: Magic and Muscles S02E11 [1080p] [HEVC WEBRip] (Mashle 2nd Season)", False),
+            ("Mashle - S02E11 - MULTi 1080p WEB x264 -NanDesuKa (CR)", False),
+            ("[SubsPlease] Mashle S2 - 11 [1080p]", False),
+            ("[Group] Mashle Season 2 - 11 [1080p]", False),
+            ("[Group] Mashle 2nd Season - 11 [1080p]", False),
+            ("[SubsNoJutsu] MASHLE - MAGIC AND MUSCLES - S01E11 (1080p AAC x265 BD)", True),
+            ("[Retr0] Mashle Magic And Muscles - 11 (1080p AV1 10bit Webrip AAC)", True),
+        ]
+        for release_name, expected in cases:
+            with self.subTest(release_name=release_name):
+                detail = {
+                    "id": 700001,
+                    "torrent_name": release_name,
+                    "attachments": [_attachment(1)],
+                    "files": [{"id": 1, "filename": f"{release_name}.mkv"}],
+                }
+                provider, _ = self._provider(
+                    {
+                        f"{FEED}/feed/json?eid=267727": _json(
+                            [_entry(700001, title=release_name, episode_id=267727)]
+                        ),
+                        f"{FEED}/json?show=torrent&id=700001": _json(detail),
+                    }
+                )
+                results = provider.search(video, [{"alpha3": "eng", "forced": False, "hi": False}], {})
+                self.assertEqual(len(results), 1 if expected else 0)
+
+    def test_dash_episode_batch_rejects_files_for_another_season(self):
+        filenames = [
+            "[SubsPlease] Mashle S2 - 11 [1080p].mkv",
+            "[SubsPlease] Mashle Season 2 - 11 [1080p].mkv",
+            "[SubsPlease] Mashle S01 - 11 [1080p].mkv",
+            "[Retr0] Mashle - 11 [1080p].mkv",
+        ]
+        self.assertEqual(self._batch_results(filenames, episode=11), [203, 204])
+
+    def test_primary_file_metadata_is_incorporated_into_release_info(self):
+        video = {
+            "kind": "episode",
+            "series": "Re: ZERO -Starting Life in Another World-",
+            "season": 4,
+            "episode": 16,
+            "series_anidb_episode_id": 315621,
+        }
+        torrent_title = (
+            "[AnoZu] Re: ZERO, Starting Life in Another World S04E16 1080p CR WEB-DL "
+            "Dual-Audio DDP 2.0 H.264 | Re:Zero kara Hajimeru Isekai Seikatsu 4th Season"
+        )
+        primary_filename = (
+            "Re.ZERO.Starting.Life.in.Another.World.2016.S04E16.1080p.CR.WEB-DL."
+            "DUAL.DDP2.0.H.264-AnoZu.mkv"
+        )
+        detail = {
+            "id": 691630,
+            "torrent_name": torrent_title,
+            "attachments": [_attachment(1)],
+            "files": [{"id": 1404449, "filename": primary_filename}],
+        }
+        provider, _ = self._provider(
+            {
+                f"{FEED}/feed/json?eid=315621": _json(
+                    [_entry(691630, title=torrent_title, episode_id=315621)]
+                ),
+                f"{FEED}/json?show=torrent&id=691630": _json(detail),
+            }
+        )
+
+        results = provider.search(video, [{"alpha3": "eng", "forced": False, "hi": False}], {})
+
+        self.assertEqual(len(results), 1)
+        lines = results[0]["release_info"].splitlines()
+        self.assertEqual(lines, [torrent_title, primary_filename])
+        self.assertEqual(results[0]["display"]["title"], torrent_title)
+
+    def test_batch_primary_file_id_is_used_in_release_info(self):
+        video = {
+            "kind": "episode",
+            "series": "Frieren: Beyond Journey's End",
+            "season": 2,
+            "episode": 1,
+            "series_anidb_episode_id": 306529,
+        }
+        batch_title = "[SubsPlease] Sousou no Frieren S2 (01-10) (1080p) [Batch]"
+        primary_file = "[SubsPlease] Sousou no Frieren S2 - 01v2 (1080p) [4149A222].mkv"
+        detail = {
+            "id": 612661,
+            "torrent_name": batch_title,
+            "primary_file_id": 4338,
+            "attachments": [_attachment(1)],
+            "files": [
+                {"id": 4339, "filename": "[SubsPlease] Sousou no Frieren S2 - 02v2 (1080p) [B1C1DECE].mkv"},
+                {"id": 4338, "filename": primary_file},
+            ],
+        }
+        provider, _ = self._provider(
+            {
+                f"{FEED}/feed/json?eid=306529": _json(
+                    [_entry(612661, title=batch_title, episode_id=306529)]
+                ),
+                f"{FEED}/json?show=torrent&id=612661": _json(detail),
+            }
+        )
+
+        results = provider.search(video, [{"alpha3": "eng", "forced": False, "hi": False}], {})
+
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["release_info"].splitlines(), [batch_title, primary_file])
+
+    def test_release_without_files_keeps_torrent_name_in_release_info(self):
+        video = {
+            "kind": "episode",
+            "series": "Solo Leveling",
+            "season": 1,
+            "episode": 12,
+            "series_anidb_episode_id": 101,
+        }
+        title = "[ToonsHub] Solo Leveling S01E12"
+        detail = {"id": 616869, "torrent_name": title, "attachments": [_attachment(1)], "files": []}
+        provider, _ = self._provider(
+            {
+                f"{FEED}/feed/json?eid=101": _json([_entry(616869, title=title, episode_id=101)]),
+                f"{FEED}/json?show=torrent&id=616869": _json(detail),
+            }
+        )
+
+        results = provider.search(video, [{"alpha3": "eng", "forced": False, "hi": False}], {})
+
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["release_info"], title)
+
 
 if __name__ == "__main__":
     unittest.main()

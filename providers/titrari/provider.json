@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "f4410b6390ab7dd3ae709c2df7b7c6ef39092e7ac42ec4bebf05419c2561ac73",
+  "bundle_sha256": "28f92aba60394ad491c442e9153c7ef01ba74214faa09375929cccf954870e31",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -30,7 +30,7 @@
   "entry_class": "TitrariProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "ae44903cc87bc34a36d08ceaf7fa7746f8a85861ad0ff6523175251c6b5b11b1"
+    "provider.py": "d98aa0eaaa269de0ed9622a5ff8d4b3d68f3f5102eea038eb56fa8daeeab6173"
   },
   "languages": [
     "ron",
@@ -53,5 +53,5 @@
     "movie",
     "episode"
   ],
-  "version": "0.1.7"
+  "version": "0.1.8"
 }
