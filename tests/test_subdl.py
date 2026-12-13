@@ -468,6 +468,38 @@ class SubDLProviderSearchTests(unittest.TestCase):
 
         self.assertEqual([call.get("episode_number") for call in calls], [3, 40])
 
+    def test_tmdb_episode_series_name_fallback_honors_title_fallback_policy(self):
+        provider = self.mod.SubDLProvider()
+        calls = []
+
+        def get_json(params):
+            calls.append(dict(params))
+            return {
+                "status": True,
+                "subtitles": [],
+                "bazarr_policy": {
+                    "title_fallback_enabled": False,
+                },
+            }
+
+        provider._http_get_json = get_json
+        results = provider.search(
+            {
+                "kind": "episode",
+                "series": "Example Series",
+                "season": 1,
+                "episode": 2,
+                "series_tmdb_id": 998877,
+            },
+            [{"alpha3": "eng"}],
+            {"api_key": "test-key"},
+        )
+
+        self.assertEqual(results, [])
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0].get("tmdb_id"), 998877)
+        self.assertNotIn("film_name", calls[0])
+
     def test_anime_mode_accepts_matching_pack_unpack_file(self):
         provider = self.mod.SubDLProvider()
         calls = []

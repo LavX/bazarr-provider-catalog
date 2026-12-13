@@ -2227,9 +2227,46 @@ class AssrtProviderTests(unittest.TestCase):
         self.assertEqual(self.mod.pack_season("Foo Season 03"), 3)
         self.assertEqual(self.mod.pack_season("Re:Zero 2nd Season"), 2)
         self.assertEqual(self.mod.pack_season("\u76fe\u4e4b\u52c7\u8005\u6210\u540d\u5f55 \u7b2c\u4e8c\u5b63"), 2)
+        self.assertEqual(self.mod.pack_season("Show [S02] [1080p]"), 2)
+        self.assertEqual(self.mod.pack_season("Show (Season 2)"), 2)
+        self.assertEqual(self.mod.pack_season("Show [2nd Season] [HEVC]"), 2)
+        self.assertEqual(self.mod.pack_season("Show \u3010\u7b2c\u4e8c\u5b63\u3011 [1080p]"), 2)
+        self.assertEqual(self.mod.pack_season("Show [5.1+2.0] [S02]"), 2)
+        self.assertIsNone(self.mod.pack_season("Show [S01+S02] [1080p]"))
         self.assertIsNone(
             self.mod.pack_season("\u4e3a\u7f8e\u597d\u7684\u4e16\u754c\u732e\u4e0a\u795d\u798f\uff011+2+\u5267\u573a\u7248 [BDRip]")
         )
+
+    def test_bare_title_pack_with_bracketed_season_matches_only_that_season(self):
+        pack_s2 = "Example [S02] [1080p]"
+
+        def json_stub(url, timeout=15, config=None):
+            del timeout, config
+            if "/user/quota" in url:
+                return QUOTA
+            q = _query(url)["q"]
+            if "S0" in q:
+                return {"status": 0, "sub": {"subs": {}}}
+            return {
+                "status": 0,
+                "sub": {
+                    "subs": [
+                        {"id": 301, "videoname": pack_s2, "lang": {"langlist": {"langchs": True}}},
+                    ]
+                },
+            }
+
+        provider = self.mod.AssrtProvider()
+        provider._http_get_json = json_stub
+        provider._sleep = lambda seconds: None
+
+        s1_video = {"kind": "episode", "series": "Example", "season": 1, "episode": 1}
+        s2_video = {"kind": "episode", "series": "Example", "season": 2, "episode": 1}
+
+        self.assertEqual(provider.search(s1_video, [{"alpha3": "zho"}], {"token": "secret-token"}), [])
+        s2_results = provider.search(s2_video, [{"alpha3": "zho"}], {"token": "secret-token"})
+        self.assertEqual([item["release_info"] for item in s2_results], [pack_s2])
+        self.assertTrue(s2_results[0]["provider_payload"].get("title_only"))
 
     def _konosuba_video(self, season, episode):
         return {

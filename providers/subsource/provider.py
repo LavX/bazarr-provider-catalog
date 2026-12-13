@@ -106,21 +106,20 @@ def _parse_reset(value):
 def _throttle():
     with _rate_lock:
         now = time.time()
-        blocked_for = _rate_state["blocked_until"] - now
-        if blocked_for > MAX_INLINE_RATE_LIMIT_WAIT_SECONDS:
-            wait_seconds = math.ceil(blocked_for)
-            raise TooManyRequests(
-                f"SubSource rate limit exceeded, blocked for {wait_seconds} more seconds",
-                retry_after=wait_seconds,
-            )
         slot = max(
             now,
             _rate_state["last_sent"] + _rate_state["interval"],
             _rate_state["blocked_until"],
         )
+        wait = slot - now
+        if wait > MAX_INLINE_RATE_LIMIT_WAIT_SECONDS:
+            wait_seconds = math.ceil(wait)
+            raise TooManyRequests(
+                f"SubSource rate limit exceeded, blocked for {wait_seconds} more seconds",
+                retry_after=wait_seconds,
+            )
         _rate_state["last_sent"] = slot
 
-    wait = slot - now
     if wait > 0:
         logger.debug("Pacing SubSource request, waiting %.2f seconds", wait)
         time.sleep(wait)

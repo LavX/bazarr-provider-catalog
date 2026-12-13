@@ -87,6 +87,8 @@ _ROMAN_SEASONS = {
 _SEASON_CN_RE = re.compile(r"第\s{0,4}([0-9零一二三四五六七八九十]{1,6})\s{0,4}[季期]")
 _SEASON_QI_RE = re.compile(r"(?<![0-9A-Za-z])(\d{1,2})\s{0,4}期")
 _SEASON_EN_RE = re.compile(r"\b(?:season\s{0,4}|s)(\d{1,2})\b", re.I)
+_DIR_SEASON_EN_RE = re.compile(r"(?<![0-9A-Za-z])(?:season[\s._-]{0,4}|s)0*(\d{1,2})(?![0-9A-Za-z])", re.I)
+_DIR_MULTI_SEASON_RE = re.compile(r"(?<![0-9A-Za-z])(?:season[\s._-]{0,4}|s)0*(\d{1,2})\s{0,4}[-~～+]\s{0,4}(?:(?:season[\s._-]{0,4}|s)0*)?(\d{1,2})(?![0-9A-Za-z])", re.I)
 _SEASON_ROMAN_RE = re.compile(
     r"(?<![A-Za-z])(Ⅱ|Ⅲ|Ⅳ|Ⅴ|Ⅵ|Ⅶ|Ⅷ|Ⅸ|Ⅹ|VIII|VII|III|II|IV|VI|IX)(?![A-Za-z])"
 )
@@ -1438,6 +1440,41 @@ def _member_language_for_english(name):
     return None
 
 
+def _explicit_season_in_segment(segment):
+    """Extract a single unambiguous explicit season marker from a filename or directory segment."""
+    candidates = [segment or ""]
+    decoded = _decode_gbk_member_name(segment or "")
+    if decoded != candidates[0]:
+        candidates.append(decoded)
+    seasons = []
+    for text in candidates:
+        if _DIR_MULTI_SEASON_RE.search(text):
+            return None
+        for match in _SEASON_CN_RE.finditer(text):
+            parsed = _cn_to_int(match.group(1))
+            if parsed is not None and parsed not in seasons:
+                seasons.append(parsed)
+        for match in _SEASON_QI_RE.finditer(text):
+            parsed = int(match.group(1))
+            if parsed not in seasons:
+                seasons.append(parsed)
+        for match in _DIR_SEASON_EN_RE.finditer(text):
+            parsed = int(match.group(1))
+            if parsed not in seasons:
+                seasons.append(parsed)
+    return seasons[0] if len(seasons) == 1 else None
+
+
+def _parent_directory_season(name):
+    """Return the season from the nearest enclosing directory that names one, or None."""
+    parts = [part for part in (name or "").replace("\\", "/").split("/")[:-1] if part]
+    for raw_part in reversed(parts):
+        season = _explicit_season_in_segment(raw_part)
+        if season is not None:
+            return season
+    return None
+
+
 def _member_episode_info(name):
     base = (name or "").replace("\\", "/").rsplit("/", 1)[-1]
     match = _SXXEXX_RANGE_RE.search(base)
@@ -1455,7 +1492,10 @@ def _member_episode_info(name):
         if decoded_base != base:
             episodes = _episodes_in_name(decoded_base)
     if episodes:
-        return None, episodes
+        file_season = _explicit_season_in_segment(base)
+        if file_season is None:
+            file_season = _parent_directory_season(name)
+        return file_season, episodes
     return None, set()
 
 
