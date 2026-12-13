@@ -6169,7 +6169,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "5474b31b5a4442c30ae07af51e428b885d2681d53c9336f30a716dc62dd62d3b",
+        "bundle_sha256": "c08fae240e2425843c9206d8fa8a56f526f66066ab60d86351c1281e03f24ce6",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -6205,7 +6205,7 @@
         "entry_class": "SubHDProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "b33209377eff834b8927be5376e472360dd9d22b2fb1385fe108cb7a465560b3"
+          "provider.py": "70a38635e5ea0bca90ed57cade31c423dac9430576cffc687482e8ae2b2c955e"
         },
         "languages": [
           "zho",
