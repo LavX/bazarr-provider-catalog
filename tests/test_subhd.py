@@ -686,6 +686,27 @@ class SubHDProviderDownloadTests(unittest.TestCase):
             "GoodOmensS02E01.srt",
         )
 
+        # Lowercase 's' glued to a preceding letter (e.g. 'Chess01E02') must not match as S01E02,
+        # while separated lowercase 'show.s01e01.srt' still matches.
+        self.assertIsNone(self.mod._explicit_member_season("Chess01E02.srt"))
+        self.assertEqual(self.mod._explicit_member_season("show.s01e01.srt"), 1)
+        self.assertEqual(self.mod._explicit_member_season("GoodOmensS01E01.srt"), 1)
+        self.assertEqual(self.mod._explicit_member_season("Show.S02.E01.srt"), 2)
+
+        chess_buf = io.BytesIO()
+        with zipfile.ZipFile(chess_buf, "w") as archive:
+            archive.writestr("Chess01E02.srt", b"word ending in s")
+            archive.writestr("Chess.S02E02.srt", b"explicit s02e02")
+        self.assertEqual(
+            self.mod._select_archive_member(
+                chess_buf.getvalue(),
+                language={"alpha3": "zho"},
+                episode=2,
+                season=2,
+            ),
+            "Chess.S02E02.srt",
+        )
+
     def test_has_keyword_enforces_token_boundaries_for_ascii_tokens(self):
         self.assertFalse(self.mod._has_keyword("show.s03e07.escape.srt", ["sc"]))
         self.assertFalse(self.mod._has_keyword("scrubs.s01e01.srt", ["sc"]))

@@ -126,7 +126,7 @@ _PACK_MULTI_SEASON_RE = re.compile(r"\d\s*\+\s*\d")
 _PACK_SEASON_PATTERNS = (
     re.compile(r"(?i)(?<![a-z])(?:s|season\s*)0*(?P<season>\d{1,2})(?![\da-z])"),
     re.compile(r"(?i)(?<!\d)(?P<season>\d{1,2})(?:st|nd|rd|th)\s*season"),
-    re.compile(r"\u7b2c\s*(?P<season>[\d\u3007\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d]{1,2})\s*\u5b63"),
+    re.compile(r"\u7b2c\s*(?P<season>[\d\u3007\u96f6\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d\u5341]{1,3})\s*\u5b63"),
     re.compile(r"[\s!?]0*(?P<season>\d)$"),
 )
 _LEADING_CJK_RE = re.compile(r"^[\u4e00-\u9fff\u3400-\u4dbf\u3000-\u303f\uff00-\uffef\s]+")
@@ -593,8 +593,26 @@ def search_query(text):
 
 
 def _parse_season_digits(raw):
-    digits = "".join(_CN_DIGITS.get(char, char) for char in raw)
-    return int(digits)
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    if text.isdigit():
+        return int(text)
+    cn_digits = dict(_CN_DIGITS, **{"\u96f6": "0"})
+    if "\u5341" in text:
+        tens, _, ones = text.partition("\u5341")
+        if "\u5341" in ones:
+            return None
+        if tens and (len(tens) != 1 or tens not in cn_digits):
+            return None
+        if ones and (len(ones) != 1 or ones not in cn_digits):
+            return None
+        tens_val = int(cn_digits[tens]) if tens else 1
+        ones_val = int(cn_digits[ones]) if ones else 0
+        return tens_val * 10 + ones_val
+    if any(char not in cn_digits for char in text):
+        return None
+    return int("".join(cn_digits[char] for char in text))
 
 
 def pack_season(name):
@@ -607,7 +625,7 @@ def pack_season(name):
     for pattern in _PACK_SEASON_PATTERNS[:-1]:
         for match in pattern.finditer(normalized):
             season = _parse_season_digits(match.group("season"))
-            if season not in explicit_seasons:
+            if season is not None and season not in explicit_seasons:
                 explicit_seasons.append(season)
     if len(explicit_seasons) > 1:
         return None
@@ -615,7 +633,9 @@ def pack_season(name):
         return explicit_seasons[0]
     match = _PACK_SEASON_PATTERNS[-1].search(cleaned)
     if match:
-        return _parse_season_digits(match.group("season"))
+        season = _parse_season_digits(match.group("season"))
+        if season is not None:
+            return season
     return 1
 
 
