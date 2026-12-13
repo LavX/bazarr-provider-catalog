@@ -194,10 +194,35 @@ class AssrtProvider:
             and (time.monotonic() - self._pack_shows.get(show_key, -1e9)) < _TITLE_CACHE_TTL
         )
 
-        subs = []
+        if known_pack_show:
+            pack_subs = self._search_bare_title_packs(token, candidate_titles, quota, config)
+            pack_results = self._build_results(video, pack_subs, requested, title_only=True)
+            if pack_results:
+                self._pack_shows[show_key] = time.monotonic()
+                return pack_results
+            # Cached bare-title packs did not cover this season/episode, so fall
+            # back to episode-specific queries instead of returning empty.
+            episode_subs = self._search_episode_queries(token, candidate_titles, suffix_keywords, quota, config)
+            return self._build_results(video, episode_subs, requested, title_only=False)
+
+        subs = self._search_episode_queries(token, candidate_titles, suffix_keywords, quota, config)
         title_only = False
+        # When "<title> SxxEyy" finds nothing for an episode, fall back to a
+        # bare-title search so whole-season packs (common for anime) are found.
+        if video.get("kind") == "episode" and suffix_keywords and not subs:
+            subs = self._search_bare_title_packs(token, candidate_titles, quota, config)
+            if subs:
+                title_only = True
+
+        results = self._build_results(video, subs, requested, title_only=title_only)
+        if title_only and results:
+            self._pack_shows[show_key] = time.monotonic()
+        return results
+
+    def _search_episode_queries(self, token, candidate_titles, suffix_keywords, quota, config):
+        subs = []
         tried_queries = set()
-        for title in ([] if known_pack_show else candidate_titles):
+        for title in candidate_titles:
             raw_query = " ".join([title] + suffix_keywords) if title else " ".join(suffix_keywords)
             query = search_query(raw_query)
             if query in tried_queries:
@@ -207,30 +232,30 @@ class AssrtProvider:
             subs = _extract_subs(payload)
             if subs:
                 break
+        return subs
 
-        # When "<title> SxxEyy" finds nothing for an episode, fall back to a
-        # bare-title search so whole-season packs (common for anime) are found.
-        if video.get("kind") == "episode" and suffix_keywords and not subs:
-            tried_bare = set()
-            for title in candidate_titles:
-                query = search_query(title)
-                if not query or query in tried_bare:
-                    continue
-                tried_bare.add(query)
-                cache_key = (token, query)
-                cached = self._title_cache.get(cache_key)
-                if cached and (time.monotonic() - cached[0]) < _TITLE_CACHE_TTL:
-                    payload = cached[1]
-                else:
-                    payload = self._search_api(token, query, quota, config)
-                    if payload is not None:
-                        self._title_cache[cache_key] = (time.monotonic(), payload)
-                subs = _extract_subs(payload)
-                if subs:
-                    title_only = True
-                    self._pack_shows[show_key] = time.monotonic()
-                    break
+    def _search_bare_title_packs(self, token, candidate_titles, quota, config):
+        subs = []
+        tried_bare = set()
+        for title in candidate_titles:
+            query = search_query(title)
+            if not query or query in tried_bare:
+                continue
+            tried_bare.add(query)
+            cache_key = (token, query)
+            cached = self._title_cache.get(cache_key)
+            if cached and (time.monotonic() - cached[0]) < _TITLE_CACHE_TTL:
+                payload = cached[1]
+            else:
+                payload = self._search_api(token, query, quota, config)
+                if payload is not None:
+                    self._title_cache[cache_key] = (time.monotonic(), payload)
+            subs = _extract_subs(payload)
+            if subs:
+                break
+        return subs
 
+    def _build_results(self, video, subs, requested, title_only):
         results = []
         seen = set()
         for item in subs:

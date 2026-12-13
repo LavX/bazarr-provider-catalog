@@ -200,7 +200,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "75e7def3b44517f03fde2444dd8faf4280a85205de2cb24810d2b491915cc7ea",
+        "bundle_sha256": "2bbc5401410b9db5a3bbf56b124cad471ea868fb93e260629e60e87677a3675a",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -230,7 +230,7 @@
         "entry_class": "AnimeKalesiProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "e47794a7e688e6ff19c9203e78247c86f5155d1fe4df12f48ac813b61ebb91f2"
+          "provider.py": "7ea2e3001548be3f5cffabcce38138b83fb81385841615cccf9f59002009456d"
         },
         "languages": [
           "tur"
@@ -473,7 +473,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "e71ac6ac2a78075b199536dee462a0a84bb73ef00d2d74fc2b85071feefa45a2",
+        "bundle_sha256": "e8b020e3e6a0fb6ec87f1376c374663efdd3e15f98adf7719fec0f156f4ab3e9",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -495,7 +495,7 @@
         "entry_class": "AssrtProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "42f34cf77b1fbb6746e24115f7305e6710a588d8597a7c9b921bea2e9def7512"
+          "provider.py": "ba78a08c814d9a12cbec40cf0c48e4d170559942d24a88fa7b8ce609c6c2d609"
         },
         "languages": [
           "eng",
@@ -6968,7 +6968,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "26a513d7e3c6ee9e4386c911a11a58d4a87140f85d392e8337db10ee4d8841d6",
+        "bundle_sha256": "8175c2e7093c74dc800975277913eaa942202b3f9b02fe827f35b30fa1804f9f",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -7007,7 +7007,7 @@
         "entry_class": "SubSourceProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "6b4c0cc96178cec6e136f98b65225bce3a137577e7a1729ff6990707f7442f8a"
+          "provider.py": "ff642cf785643c1a4ddfef9c5b940ead1dae19c7120cea9c2e20db266c7f17c4"
         },
         "languages": [
           "abk",

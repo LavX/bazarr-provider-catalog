@@ -2285,6 +2285,55 @@ class AssrtProviderTests(unittest.TestCase):
         self.assertEqual(bare_queries, ["KonoSuba God s blessing on this wonderful world"])
         self.assertFalse(any("S01E03" in q for q in search_queries))
 
+    def test_known_pack_show_falls_back_to_episode_search_when_cached_pack_does_not_match(self):
+        pack_s1 = "[SubGroup] Example S01 [1080p]"
+        ep_s2e01 = "Example.S02E01.1080p.WEB-DL"
+        search_queries = []
+
+        def json_stub(url, timeout=15, config=None):
+            del timeout, config
+            if "/user/quota" in url:
+                return QUOTA
+            q = _query(url)["q"]
+            search_queries.append(q)
+            if q == "Example S01E01":
+                return {"status": 0, "sub": {"subs": {}}}
+            if q == "Example":
+                return {
+                    "status": 0,
+                    "sub": {
+                        "subs": [
+                            {"id": 101, "videoname": pack_s1, "lang": {"langlist": {"langchs": True}}},
+                        ]
+                    },
+                }
+            if q == "Example S02E01":
+                return {
+                    "status": 0,
+                    "sub": {
+                        "subs": [
+                            {"id": 202, "videoname": ep_s2e01, "lang": {"langlist": {"langchs": True}}},
+                        ]
+                    },
+                }
+            return {"status": 0, "sub": {"subs": {}}}
+
+        provider = self.mod.AssrtProvider()
+        provider._http_get_json = json_stub
+        provider._sleep = lambda seconds: None
+
+        s1_video = {"kind": "episode", "series": "Example", "season": 1, "episode": 1}
+        s2_video = {"kind": "episode", "series": "Example", "season": 2, "episode": 1}
+
+        s1_results = provider.search(s1_video, [{"alpha3": "zho"}], {"token": "secret-token"})
+        self.assertEqual([item["release_info"] for item in s1_results], [pack_s1])
+        self.assertTrue(s1_results[0]["provider_payload"].get("title_only"))
+
+        s2_results = provider.search(s2_video, [{"alpha3": "zho"}], {"token": "secret-token"})
+        self.assertEqual([item["release_info"] for item in s2_results], [ep_s2e01])
+        self.assertFalse(s2_results[0]["provider_payload"].get("title_only"))
+        self.assertEqual(search_queries, ["Example S01E01", "Example", "Example S02E01"])
+
     def test_season_pack_archive_and_detail_are_fetched_once_for_several_episodes(self):
         pack_s2 = "[VCB-Studio] Kono Subarashii Sekai ni Shukufuku wo! 2 [Ma10p_1080p]"
         pack_s2_file = "[VCB-Studio] Kono Subarashii Sekai ni Shukufuku wo! 2 [{:02d}][Ma10p_1080p][x265_flac_aac].ass"

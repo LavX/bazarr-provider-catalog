@@ -241,7 +241,10 @@ def _is_retriable_transport_error(exc):
 
 def _retry_delay(attempt, exc):
     if _is_retriable_http_error(exc) and exc.code == 429:
-        retry_after = _retry_after_seconds(exc)
+        if hasattr(exc, "_subsource_retry_after"):
+            retry_after = exc._subsource_retry_after
+        else:
+            retry_after = _retry_after_seconds(exc)
         if retry_after is not None:
             return retry_after
     delay = RETRY_BACKOFF_SECONDS * (2 ** (attempt - 1))
@@ -251,9 +254,10 @@ def _retry_delay(attempt, exc):
 def _with_transport_retry(do_request):
     # Run do_request (a single raw urllib request that returns the response body)
     # under a bounded retry loop. Transient transport failures are retried with
-    # exponential backoff up to RETRY_ATTEMPTS total tries; 429 refusals update
-    # the shared rate-limit schedule and wait inline at most once when the wait
-    # fits within MAX_INLINE_RATE_LIMIT_WAIT_SECONDS.
+    # exponential backoff up to RETRY_ATTEMPTS total tries; 429 refusals with a
+    # server-provided wait update the shared rate-limit schedule and wait inline
+    # at most once when the wait fits within MAX_INLINE_RATE_LIMIT_WAIT_SECONDS.
+    # 429 refusals without a server-provided wait fall back to exponential backoff.
     rate_limit_retried = False
     for attempt in range(1, RETRY_ATTEMPTS + 1):
         try:
@@ -263,19 +267,21 @@ def _with_transport_retry(do_request):
                 retry_after = _retry_after_seconds(exc)
                 exc._subsource_retry_after = retry_after
                 _block_for(retry_after)
-                if (
-                    attempt >= RETRY_ATTEMPTS
-                    or rate_limit_retried
-                    or retry_after is None
-                    or retry_after > MAX_INLINE_RATE_LIMIT_WAIT_SECONDS
-                ):
+                if attempt >= RETRY_ATTEMPTS:
                     raise
-                rate_limit_retried = True
-                logger.debug(
-                    "Rate limit exceeded, waiting %s seconds and trying again",
-                    retry_after,
-                )
-                # The next attempt goes through _throttle(), which holds it until the block lifts.
+                if retry_after is not None:
+                    if retry_after > MAX_INLINE_RATE_LIMIT_WAIT_SECONDS or rate_limit_retried:
+                        raise
+                    rate_limit_retried = True
+                    logger.debug(
+                        "Rate limit exceeded, waiting %s seconds and trying again",
+                        retry_after,
+                    )
+                    # The next attempt goes through _throttle(), which holds it until the block lifts.
+                    continue
+                delay = _retry_delay(attempt, exc)
+                if delay > 0:
+                    time.sleep(delay)
                 continue
 
             if attempt >= RETRY_ATTEMPTS or not _is_retriable_transport_error(exc):
