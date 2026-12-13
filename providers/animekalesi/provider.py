@@ -125,7 +125,7 @@ def parse_subtitle_listing(body):
         rows.append(
             {
                 "title": title,
-                "season": season or 1,
+                "season": season,
                 "episode": episode,
                 "url": _absolute_url(href),
             }
@@ -139,7 +139,7 @@ def parse_season_episode(title):
     if not episode_match:
         return None, None
     season_match = _SEASON_RE.search(normalized)
-    season = int(season_match.group(1)) if season_match else 1
+    season = int(season_match.group(1)) if season_match else None
     return season, int(episode_match.group(1))
 
 
@@ -169,7 +169,7 @@ def derive_matches(video, series_title, season, episode, release_info=""):
         wanted_episode = int(video.get("episode"))
     except (TypeError, ValueError):
         wanted_season = wanted_episode = None
-    if wanted_season is not None and int(season or 1) == wanted_season:
+    if wanted_season is not None and season is not None and int(season) == wanted_season:
         matches.append("season")
     if wanted_episode is not None and int(episode or 0) == wanted_episode:
         matches.append("episode")
@@ -231,6 +231,13 @@ class AnimeKalesiProvider:
             wanted_episode = int(video.get("episode"))
         except (TypeError, ValueError):
             return []
+        raw_absolute = video.get("absolute_episode")
+        try:
+            absolute_episode = int(raw_absolute) if raw_absolute is not None else None
+        except (TypeError, ValueError):
+            absolute_episode = None
+        if absolute_episode is not None and absolute_episode <= 0:
+            absolute_episode = None
         if not video.get("series"):
             return []
 
@@ -246,7 +253,19 @@ class AnimeKalesiProvider:
         results = []
         seen = set()
         for row in rows:
-            if row["season"] != wanted_season or row["episode"] != wanted_episode:
+            current_season = row.get("season")
+            current_episode = row.get("episode")
+            if current_episode is None:
+                continue
+            if current_season is not None:
+                is_match = current_season == wanted_season and current_episode == wanted_episode
+            elif absolute_episode:
+                # Seasonless entries use the series' absolute numbering.
+                is_match = current_episode == absolute_episode
+            else:
+                # Without absolute numbering, only season 1 is safe: site and seasonal numbers coincide there.
+                is_match = wanted_season == 1 and current_episode == wanted_episode
+            if not is_match:
                 continue
             _sleep(config)
             try:
@@ -260,6 +279,11 @@ class AnimeKalesiProvider:
             merged = dict(row)
             merged.update(page)
             merged["series_title"] = series["title"]
+            # Store the requested season/episode so downstream matching sees them, even for absolute entries.
+            merged["season"] = wanted_season
+            merged["episode"] = wanted_episode
+            if absolute_episode is not None:
+                merged["absolute_episode"] = absolute_episode
             results.append(self._result(video, merged))
         return sorted(results, key=lambda item: item["score"], reverse=True)
 
@@ -286,6 +310,8 @@ class AnimeKalesiProvider:
             "language": alpha3,
             "release_info": release_info,
         }
+        if row.get("absolute_episode") is not None:
+            payload["absolute_episode"] = row["absolute_episode"]
         return {
             "provider": PROVIDER_ID,
             "id": _stable_id(row["download_url"], alpha3),
@@ -356,6 +382,11 @@ def select_subtitle_file(names, payload):
         episode = int(payload.get("episode"))
     except (TypeError, ValueError):
         season = episode = None
+    try:
+        raw_absolute = payload.get("absolute_episode")
+        absolute_episode = int(raw_absolute) if raw_absolute is not None else None
+    except (TypeError, ValueError):
+        absolute_episode = None
     release_info = normalize_series_name(payload.get("release_info"))
 
     def score_points(name):
@@ -363,11 +394,13 @@ def select_subtitle_file(names, payload):
         points = 0
         if release_info and release_info in basename:
             points = max(points, 120)
-        has_marker, marker_matches = _episode_marker_status(basename, season, episode)
+        has_marker, marker_matches = _episode_marker_status(basename, season, episode, absolute_episode)
         if marker_matches:
             points = max(points, 110)
-        if not has_marker and episode is not None and re.search(rf"(^|[^0-9])0*{episode}([^0-9]|$)", basename):
-            points = max(points, 90)
+        if not has_marker:
+            wanted_numbers = [num for num in (episode, absolute_episode) if num is not None]
+            if any(re.search(rf"(^|[^0-9])0*{num}([^0-9]|$)", basename) for num in wanted_numbers):
+                points = max(points, 90)
         return points
 
     def score(name):
@@ -376,19 +409,25 @@ def select_subtitle_file(names, payload):
 
     best = max(candidates, key=score)
     if season is not None and episode is not None and score_points(best) <= 0:
-        if any(_episode_marker_status(normalize_series_name(os.path.basename(name)), season, episode)[0] for name in candidates):
+        if any(
+            _episode_marker_status(normalize_series_name(os.path.basename(name)), season, episode, absolute_episode)[0]
+            for name in candidates
+        ):
             raise ValueError("animekalesi archive contains no subtitle matching episode")
     return best
 
 
-def _episode_marker_status(basename, season, episode):
+def _episode_marker_status(basename, season, episode, absolute_episode=None):
     for match in _SXXEYY_RE.finditer(basename or ""):
         marker_season = int(match.group(1))
         marker_episode = int(match.group(2))
         return True, season is not None and episode is not None and marker_season == season and marker_episode == episode
     for match in _EXX_RE.finditer(basename or ""):
         marker_episode = int(match.group(1))
-        return True, episode is not None and marker_episode == episode
+        return True, (
+            (episode is not None and marker_episode == episode)
+            or (absolute_episode is not None and marker_episode == absolute_episode)
+        )
     return False, False
 
 

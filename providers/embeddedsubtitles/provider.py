@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import json
+import logging
 import os
 import re
 import subprocess
@@ -140,16 +141,23 @@ ALIASES = {
     "tib": "bod",
 }
 # Region-bearing language tags the upstream Bazarr provider models as distinct
-# languages (Language("por", "BR"), Language("spa", "MX"), Language("zho", "TW")).
-# The region is preserved as country_alpha2 instead of being stripped; the
-# subtags Bazarr models as its regional custom languages map the same way.
-COUNTRY_TAGS = {
-    ("por", "br"): "BR",
-    ("spa", "mx"): "MX",
-    ("spa", "419"): "MX",
-    ("spa", "ar"): "MX",
-    ("zho", "tw"): "TW",
-    ("zho", "hant"): "TW",
+# languages (Language("por", "BR"), Language("spa", "MX"), Language("zho", "TW"),
+# Language("zho", "HK")). The region is preserved as country_alpha2 instead of
+# being stripped; unsupported regional subtags (such as en-US or pt-PT) keep
+# their base language without a country.
+COUNTRY_SUBTAGS = {
+    "por": (
+        ("BR", ("br",)),
+    ),
+    "spa": (
+        ("MX", ("mx", "419", "ar")),
+    ),
+    "zho": (
+        # Check Cantonese markers before Traditional so tags like zh-Hant-HK
+        # resolve to Hong Kong Cantonese rather than Taiwan Traditional.
+        ("HK", ("hk", "mo", "yue")),
+        ("TW", ("tw", "hant")),
+    ),
 }
 # Track titles are the only regional signal for Matroska tracks remuxed with a
 # legacy `language` element: mkvmerge maps `pt-BR` to `por`, so the title keeps
@@ -157,73 +165,102 @@ COUNTRY_TAGS = {
 # which marks a word-start stem. The por and spa markers start from the upstream
 # provider (its vendored fese 0.3.0), which matched loose substrings; the stems
 # keep its coverage of `Latinoamérica` or `Argentinian` while the whole-word
-# `pob` keeps `Pobre` from matching. The zho markers start from the Traditional
-# Chinese custom language Bazarr itself matches on filenames (`.zht`, `.cht`,
+# `pob` keeps `Pobre` from matching. The zho markers check Cantonese (`HK`)
+# before Traditional (`TW`), matching Hong Kong, Cantonese, and 粵/粤 markers
+# alongside the Traditional Chinese custom language markers (`.zht`, `.cht`,
 # `.tc`, `.big5`, `.traditional`, `繁體中文`). Both sets extend to translated
 # region names (`Brésil`, `Lateinamerika`, `Taiwanese`) and the CJK spellings
 # of Traditional (`繁體`, `正體`). A `繁` marker never counts when it directly
 # follows a Simplified character: `简繁` and `簡繁` are mixed-script labels.
 TITLE_REGION_MARKERS = {
     "por": (
-        "BR",
-        ("pt-br", "por-br", "ptbr", "pob", "pb", "brazil*", "brasil*", "bresil*"),
+        (
+            "BR",
+            ("pt-br", "por-br", "ptbr", "pob", "pb", "brazil*", "brasil*", "bresil*"),
+        ),
     ),
     "spa": (
-        "MX",
         (
-            "es-mx",
-            "es-la",
-            "es-419",
-            "spa-mx",
-            "spa-la",
-            "spl",
-            "mx",
-            "lat",
-            "latam",
-            "latein*",
-            "mexic*",
-            "latin*",
-            "argent*",
+            "MX",
+            (
+                "es-mx",
+                "es-la",
+                "es-419",
+                "spa-mx",
+                "spa-la",
+                "spl",
+                "mx",
+                "lat",
+                "latam",
+                "latein*",
+                "mexic*",
+                "latin*",
+                "argent*",
+            ),
         ),
     ),
     "zho": (
-        "TW",
         (
-            "zh-tw",
-            "zh-hant",
-            "zhhant",
-            "zht",
-            "hant",
-            "big5",
-            "cht",
-            "tc",
-            "tradi*",
-            "taiwan*",
-            "繁體",
-            "繁体",
-            "繁中",
-            "正體",
-            "正体",
+            "HK",
+            (
+                "zh-hk",
+                "zh-mo",
+                "yue",
+                "hong kong",
+                "hongkong",
+                "cantonese",
+                "粵",
+                "粤",
+            ),
+        ),
+        (
+            "TW",
+            (
+                "zh-tw",
+                "zh-hant",
+                "zhhant",
+                "zht",
+                "hant",
+                "big5",
+                "cht",
+                "tc",
+                "tradi*",
+                "taiwan*",
+                "繁體",
+                "繁体",
+                "繁中",
+                "正體",
+                "正体",
+            ),
         ),
     ),
 }
 FORCED_TITLE_RE = re.compile(r"\bforced\b", re.I)
 HI_TITLE_RE = re.compile(r"\b(?:sdh|hi|hearing[ -]?impaired|cc)\b", re.I)
 
+logger = logging.getLogger(__name__)
+
 
 class EmbeddedSubtitleError(RuntimeError):
     """Raised when local subtitle probing or extraction fails."""
 
 
-def parse_probe_streams(payload, config):
+def parse_probe_streams(payload, config, mediainfo_languages=None):
     config = dict(config or {})
     allowed_codecs = _included_codecs(config)
+    mediainfo_languages = dict(mediainfo_languages or {})
     streams = []
     for stream in (payload or {}).get("streams") or []:
         codec = str(stream.get("codec_name") or "").strip().lower()
         if codec not in allowed_codecs:
             continue
-        language, display_language, language_fallback = _language_from_stream(stream, config)
+        index = _int_or_none(stream.get("index"))
+        if index is None:
+            continue
+        mediainfo_lang = mediainfo_languages.get(index)
+        language, display_language, language_fallback = _language_from_stream(
+            stream, config, mediainfo_lang=mediainfo_lang
+        )
         if language is None:
             continue
         disposition = stream.get("disposition") or {}
@@ -233,9 +270,6 @@ def parse_probe_streams(payload, config):
         language = dict(language)
         language["forced"] = forced
         language["hi"] = hi
-        index = _int_or_none(stream.get("index"))
-        if index is None:
-            continue
         fmt = _provider_format_for_codec(codec)
         streams.append(
             {
@@ -252,6 +286,49 @@ def parse_probe_streams(payload, config):
     return streams
 
 
+def probe_mediainfo_languages(path, config):
+    """Map stream order (matching ffprobe stream index) to mediainfo BCP-47 languages.
+
+    Returns an empty mapping on any process or JSON error so callers fall back
+    to ffprobe language tags cleanly.
+    """
+    config = dict(config or {})
+    mediainfo = str(config.get("mediainfo_path") or "mediainfo")
+    timeout = _timeout(config)
+    command = [mediainfo, "--Output=JSON", str(path)]
+    try:
+        result = subprocess.run(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+            timeout=timeout,
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        logger.warning("mediainfo failed to analyze %s: %s", path, exc)
+        return {}
+    if result.returncode != 0:
+        message = result.stderr.decode("utf-8", errors="replace").strip()
+        logger.warning("mediainfo exited with %s for %s: %s", result.returncode, path, message)
+        return {}
+    try:
+        payload = json.loads(result.stdout.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        logger.warning("mediainfo returned invalid JSON for %s: %s", path, exc)
+        return {}
+    tracks = (payload.get("media") or {}).get("track") or []
+    languages = {}
+    for track in tracks:
+        if not isinstance(track, dict) or track.get("@type") != "Text":
+            continue
+        stream_order = _int_or_none(track.get("StreamOrder"))
+        language = str(track.get("Language") or "").strip()
+        if stream_order is None or not language:
+            continue
+        languages[stream_order] = language
+    return languages
+
+
 def probe_media(path, config):
     config = dict(config or {})
     ffprobe = str(config.get("ffprobe_path") or "ffprobe")
@@ -263,7 +340,7 @@ def probe_media(path, config):
         "-select_streams",
         "s",
         "-show_entries",
-        "stream=index,codec_name:stream_tags=language,title:stream_disposition=default,forced,hearing_impaired",
+        "stream=index,codec_name:stream_tags=language,language_ietf,title:stream_disposition=default,forced,hearing_impaired",
         "-of",
         "json",
         str(path),
@@ -330,10 +407,11 @@ def extract_subtitle_stream(path, stream_index, fmt, config):
 
 
 class EmbeddedSubtitlesProvider:
-    def __init__(self, probe_runner=None, extract_runner=None, path_exists=None):
+    def __init__(self, probe_runner=None, extract_runner=None, path_exists=None, mediainfo_runner=None):
         self.probe_runner = probe_runner or probe_media
         self.extract_runner = extract_runner or extract_subtitle_stream
         self.path_exists = path_exists or os.path.isfile
+        self.mediainfo_runner = mediainfo_runner or probe_mediainfo_languages
 
     def search(self, video, languages, config):
         video = video or {}
@@ -345,12 +423,17 @@ class EmbeddedSubtitlesProvider:
         requested = [_language_payload(language) for language in languages or []]
         if not requested:
             return []
+        config = dict(config or {})
         try:
-            streams = parse_probe_streams(self.probe_runner(path, config or {}), config or {})
+            probe_payload = self.probe_runner(path, config)
         except EmbeddedSubtitleError:
             return []
+        mediainfo_languages = (
+            self.mediainfo_runner(path, config) if _as_bool(config.get("use_mediainfo")) else None
+        )
+        streams = parse_probe_streams(probe_payload, config, mediainfo_languages=mediainfo_languages)
         streams = _suppress_duplicate_fallbacks(streams)
-        if _as_bool((config or {}).get("hi_fallback")):
+        if _as_bool(config.get("hi_fallback")):
             _apply_hi_fallback(streams, requested)
         results = []
         for stream in streams:
@@ -385,21 +468,55 @@ def _included_codecs(config):
     return codecs & SUPPORTED_CODECS if codecs else set(DEFAULT_CODECS)
 
 
-def _language_from_stream(stream, config):
+def _language_from_stream(stream, config, mediainfo_lang=None):
     tags = stream.get("tags") or {}
     raw = str(tags.get("language") or "").strip()
+    raw_ietf = str(tags.get("language_ietf") or "").strip()
+    raw_mediainfo = str(mediainfo_lang or "").strip()
     language = _language_from_tag(raw)
+    ietf_language = _language_from_tag(raw_ietf) if raw_ietf else None
+    mediainfo_language = _language_from_tag(raw_mediainfo) if raw_mediainfo else None
     if language is not None:
+        explicit_subtag = "-" in raw.replace("_", "-")
+        # Apply optional mediainfo refinement first when it matches the same base
+        # language. Unsupported regions/scripts (such as en-US) collapse cleanly
+        # to the base language, while Chinese script tags (zh-Hans, zh-Hant) map
+        # to Bazarr's modeled variants (zho, zho-TW, zho-HK) without scripts.
+        if mediainfo_language is not None and mediainfo_language["alpha3"] == language["alpha3"]:
+            mi_country = _country(mediainfo_language)
+            if mi_country:
+                language["country_alpha2"] = mi_country
+            elif "-" in raw_mediainfo.replace("_", "-"):
+                logger.debug(
+                    "mediainfo language %r has no offered region/script for %r, keeping base language",
+                    raw_mediainfo,
+                    language["alpha3"],
+                )
+            if ("-" in raw_mediainfo.replace("_", "-")) or bool(mi_country):
+                explicit_subtag = True
+        if ietf_language is not None and ietf_language["alpha3"] == language["alpha3"]:
+            ietf_country = _country(ietf_language)
+            if ietf_country:
+                language["country_alpha2"] = ietf_country
+            if ("-" in raw_ietf.replace("_", "-")) or bool(ietf_country):
+                explicit_subtag = True
         # Only a bare language tag may be refined from the title. A tag that
-        # carries a subtag is an explicit statement and wins, whether the
-        # subtag maps to a modeled region (pt-BR) or an unmodeled one (pt-PT,
+        # carries a subtag (on language, language_ietf, or mediainfo) is an
+        # explicit statement and wins, whether the subtag maps to a modeled
+        # region (pt-BR, zh-HK, zh-Hant) or an unmodeled one (en-US, pt-PT,
         # zh-Hans).
-        bare_tag = "-" not in raw.replace("_", "-")
-        if bare_tag and not _country(language):
+        if not explicit_subtag and not _country(language):
             region = _region_from_title(language["alpha3"], tags.get("title"))
             if region:
                 language["country_alpha2"] = region
         return language, language["alpha3"], False
+    if ietf_language is not None:
+        bare_tag = ("-" not in raw_ietf.replace("_", "-")) and not _country(ietf_language)
+        if bare_tag:
+            region = _region_from_title(ietf_language["alpha3"], tags.get("title"))
+            if region:
+                ietf_language["country_alpha2"] = region
+        return ietf_language, ietf_language["alpha3"], False
     if _as_bool((config or {}).get("unknown_as_fallback")):
         fallback = _language_from_tag((config or {}).get("fallback_lang") or "eng")
         if fallback is not None:
@@ -411,9 +528,19 @@ def _language_from_tag(tag):
     value = str(tag or "").strip().lower().replace("_", "-")
     if not value or value in {"und", "unknown"}:
         return None
-    parts = value.split("-", 1)
+    parts = [part for part in value.split("-") if part]
+    if not parts:
+        return None
     primary = parts[0]
-    region = parts[1].split("-", 1)[0] if len(parts) > 1 else ""
+    subtags = parts[1:]
+    if primary == "yue":
+        return {
+            "alpha3": "zho",
+            "alpha2": "zh",
+            "country_alpha2": "HK",
+            "hi": False,
+            "forced": False,
+        }
     alpha3 = ALIASES.get(primary, primary)
     if len(alpha3) == 2:
         alpha3 = ALPHA2_TO_ALPHA3.get(alpha3)
@@ -428,10 +555,20 @@ def _language_from_tag(tag):
         "hi": False,
         "forced": False,
     }
-    country = COUNTRY_TAGS.get((alpha3, region))
+    country = _country_from_subtags(alpha3, subtags)
     if country:
         language["country_alpha2"] = country
     return language
+
+
+def _country_from_subtags(alpha3, subtags):
+    if not subtags:
+        return None
+    subtag_set = set(subtags)
+    for country, markers in COUNTRY_SUBTAGS.get(alpha3, ()):
+        if any(marker in subtag_set for marker in markers):
+            return country
+    return None
 
 
 def _region_from_title(alpha3, title):
@@ -446,23 +583,23 @@ def _region_from_title(alpha3, title):
     Simplified character never matches: `简繁` and `簡繁` are mixed-script
     labels, not Traditional ones.
     """
-    entry = TITLE_REGION_MARKERS.get(alpha3)
-    if not entry:
+    entries = TITLE_REGION_MARKERS.get(alpha3)
+    if not entries:
         return None
-    country, markers = entry
     folded = unicodedata.normalize("NFKD", str(title or ""))
     value = "".join(char for char in folded if not unicodedata.combining(char)).lower()
     value = value.replace("_", "-")
-    for marker in markers:
-        # `简繁中文` is a mixed-script label: its `繁` follows a Simplified
-        # character, so it must not classify the track as Traditional.
-        mixed_script = "(?<![简簡])" if marker.startswith("繁") else ""
-        if marker.endswith("*"):
-            pattern = rf"(?:^|[^a-z0-9]){mixed_script}{re.escape(marker[:-1])}[a-z]*(?:$|[^a-z0-9])"
-        else:
-            pattern = rf"(?:^|[^a-z0-9]){mixed_script}{re.escape(marker)}(?:$|[^a-z0-9])"
-        if re.search(pattern, value):
-            return country
+    for country, markers in entries:
+        for marker in markers:
+            # `简繁中文` is a mixed-script label: its `繁` follows a Simplified
+            # character, so it must not classify the track as Traditional.
+            mixed_script = "(?<![简簡])" if marker.startswith("繁") else ""
+            if marker.endswith("*"):
+                pattern = rf"(?:^|[^a-z0-9]){mixed_script}{re.escape(marker[:-1])}[a-z]*(?:$|[^a-z0-9])"
+            else:
+                pattern = rf"(?:^|[^a-z0-9]){mixed_script}{re.escape(marker)}(?:$|[^a-z0-9])"
+            if re.search(pattern, value):
+                return country
     return None
 
 

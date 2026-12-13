@@ -516,8 +516,127 @@ class EmbeddedSubtitlesParserTests(unittest.TestCase):
         # whole Languages, so Language("por", "BR") is only ever passed to the
         # plugin when por-BR is declared alongside the base code.
         languages = set(manifest["languages"])
-        for code in ("por", "por-BR", "spa", "spa-MX", "zho", "zho-TW"):
+        for code in ("por", "por-BR", "spa", "spa-MX", "zho", "zho-HK", "zho-TW"):
             self.assertIn(code, languages)
+
+    def test_parse_streams_detects_cantonese_from_ietf_tags_and_title_markers(self):
+        cases = [
+            ({"language": "chi", "language_ietf": "zh-HK"}, "ietf zh-HK"),
+            ({"language": "chi", "language_ietf": "zh-MO"}, "ietf zh-MO"),
+            ({"language": "chi", "language_ietf": "zh-Hant-HK"}, "ietf zh-Hant-HK"),
+            ({"language": "chi", "language_ietf": "yue"}, "ietf yue"),
+            ({"language": "zh-HK"}, "direct zh-HK"),
+            ({"language": "yue"}, "direct yue"),
+            ({"language": "chi", "title": "Chinese（Hong Kong Sar China）"}, "title Hong Kong"),
+            ({"language": "chi", "title": "粵語"}, "title traditional yue"),
+            ({"language": "chi", "title": "粤语"}, "title simplified yue"),
+            ({"language": "chi", "title": "Cantonese"}, "title Cantonese"),
+        ]
+        for index, (tags, label) in enumerate(cases, start=1):
+            with self.subTest(case=label):
+                payload = {
+                    "streams": [
+                        {
+                            "index": index,
+                            "codec_name": "subrip",
+                            "tags": tags,
+                            "disposition": {"forced": 0, "hearing_impaired": 0},
+                        }
+                    ]
+                }
+                streams = self.mod.parse_probe_streams(payload, {})
+                self.assertEqual(len(streams), 1)
+                self.assertEqual(streams[0]["language"]["alpha3"], "zho")
+                self.assertEqual(streams[0]["language"]["alpha2"], "zh")
+                self.assertEqual(streams[0]["language"].get("country_alpha2"), "HK")
+
+    def test_parse_streams_keeps_base_language_for_unsupported_regional_subtags(self):
+        payload = {
+            "streams": [
+                {
+                    "index": 5,
+                    "codec_name": "subrip",
+                    "tags": {
+                        "language": "eng",
+                        "language_ietf": "en-US",
+                        "title": "English (United States) [Forced]",
+                    },
+                    "disposition": {"forced": 1, "hearing_impaired": 0},
+                },
+                {
+                    "index": 6,
+                    "codec_name": "subrip",
+                    "tags": {
+                        "language": "en-US",
+                        "title": "English (United States) [SDH]",
+                    },
+                    "disposition": {"forced": 0, "hearing_impaired": 1},
+                },
+                {
+                    "index": 7,
+                    "codec_name": "subrip",
+                    "tags": {"language": "eng", "language_ietf": "en-Latn-GB"},
+                    "disposition": {"forced": 0, "hearing_impaired": 0},
+                },
+                {
+                    "index": 8,
+                    "codec_name": "subrip",
+                    "tags": {"language": "fra", "language_ietf": "fr-CA"},
+                    "disposition": {"forced": 0, "hearing_impaired": 0},
+                },
+                {
+                    "index": 9,
+                    "codec_name": "subrip",
+                    "tags": {"language": "por", "language_ietf": "pt-BR"},
+                    "disposition": {"forced": 0, "hearing_impaired": 0},
+                },
+            ]
+        }
+
+        streams = self.mod.parse_probe_streams(payload, {})
+
+        self.assertEqual(
+            [
+                (
+                    stream["index"],
+                    stream["language"]["alpha3"],
+                    stream["language"].get("country_alpha2"),
+                    stream["language"]["forced"],
+                    stream["language"]["hi"],
+                )
+                for stream in streams
+            ],
+            [
+                (5, "eng", None, True, False),
+                (6, "eng", None, False, True),
+                (7, "eng", None, False, False),
+                (8, "fra", None, False, False),
+                (9, "por", "BR", False, False),
+            ],
+        )
+
+    def test_probe_media_requests_language_ietf_tag(self):
+        calls = []
+        original_run = self.mod.subprocess.run
+
+        class CompletedProcess:
+            returncode = 0
+            stdout = b'{"streams": []}'
+            stderr = b""
+
+        def fake_run(command, **kwargs):
+            del kwargs
+            calls.append(command)
+            return CompletedProcess()
+
+        self.mod.subprocess.run = fake_run
+        try:
+            self.mod.probe_media("/media/Example.Show.S01E02.mkv", {})
+        finally:
+            self.mod.subprocess.run = original_run
+
+        entries = calls[0][calls[0].index("-show_entries") + 1]
+        self.assertIn("language_ietf", entries)
 
 
 class EmbeddedSubtitlesProviderSearchTests(unittest.TestCase):
@@ -863,6 +982,263 @@ class EmbeddedSubtitlesProviderSearchTests(unittest.TestCase):
         )
 
         self.assertEqual(provider.search(VIDEO, [{"alpha3": "eng"}], {}), [])
+
+    def test_search_keeps_cantonese_distinct_from_mandarin_tracks(self):
+        payload = {
+            "streams": [
+                {
+                    "index": 33,
+                    "codec_name": "subrip",
+                    "tags": {"language": "chi", "title": "Chinese（Hong Kong Sar China）"},
+                    "disposition": {"forced": 0, "hearing_impaired": 0},
+                },
+                {
+                    "index": 34,
+                    "codec_name": "subrip",
+                    "tags": {"language": "chi", "title": "中文（繁體）"},
+                    "disposition": {"forced": 0, "hearing_impaired": 0},
+                },
+                {
+                    "index": 35,
+                    "codec_name": "subrip",
+                    "tags": {"language": "chi", "language_ietf": "zh-Hans", "title": "简体中文"},
+                    "disposition": {"forced": 0, "hearing_impaired": 0},
+                },
+            ]
+        }
+        provider = self.mod.EmbeddedSubtitlesProvider(
+            probe_runner=FakeProbeRunner(payload),
+            path_exists=lambda path: True,
+        )
+
+        cantonese = provider.search(
+            VIDEO, [{"alpha3": "zho", "alpha2": "zh", "country_alpha2": "HK"}], {}
+        )
+        traditional = provider.search(
+            VIDEO, [{"alpha3": "zho", "alpha2": "zh", "country_alpha2": "TW"}], {}
+        )
+        simplified = provider.search(
+            VIDEO, [{"alpha3": "zho", "alpha2": "zh"}], {}
+        )
+
+        self.assertEqual([item["provider_payload"]["stream_index"] for item in cantonese], [33])
+        self.assertEqual(cantonese[0]["language"]["country_alpha2"], "HK")
+        self.assertEqual([item["provider_payload"]["stream_index"] for item in traditional], [34])
+        self.assertEqual(traditional[0]["language"]["country_alpha2"], "TW")
+        self.assertEqual([item["provider_payload"]["stream_index"] for item in simplified], [35])
+        self.assertNotIn("country_alpha2", simplified[0]["language"])
+
+    def test_search_returns_en_us_track_with_hi_fallback(self):
+        payload = {
+            "streams": [
+                {
+                    "index": 5,
+                    "codec_name": "subrip",
+                    "tags": {
+                        "language": "eng",
+                        "language_ietf": "en-US",
+                        "title": "English (United States) [Forced]",
+                    },
+                    "disposition": {"forced": 1, "hearing_impaired": 0},
+                },
+                {
+                    "index": 6,
+                    "codec_name": "subrip",
+                    "tags": {
+                        "language": "eng",
+                        "language_ietf": "en-US",
+                        "title": "English (United States) [SDH]",
+                    },
+                    "disposition": {"forced": 0, "hearing_impaired": 1},
+                },
+            ]
+        }
+        provider = self.mod.EmbeddedSubtitlesProvider(
+            probe_runner=FakeProbeRunner(payload),
+            path_exists=lambda path: True,
+        )
+
+        results = provider.search(
+            VIDEO,
+            [{"alpha3": "eng", "alpha2": "en", "hi": False, "forced": False}],
+            {"hi_fallback": True},
+        )
+
+        self.assertEqual([item["provider_payload"]["stream_index"] for item in results], [6])
+        self.assertEqual(results[0]["language"]["alpha3"], "eng")
+        self.assertNotIn("country_alpha2", results[0]["language"])
+
+    def test_mediainfo_chinese_script_tags_map_to_modeled_variants(self):
+        cases = [
+            ("zh-Hans", None),
+            ("zh-Hans-CN", None),
+            ("zh-Hant", "TW"),
+            ("zh-Hant-TW", "TW"),
+            ("zh-HK", "HK"),
+            ("zh-Hant-HK", "HK"),
+            ("yue", "HK"),
+        ]
+        for mediainfo_lang, expected_country in cases:
+            with self.subTest(mediainfo_lang=mediainfo_lang):
+                payload = {
+                    "streams": [
+                        {
+                            "index": 40,
+                            "codec_name": "subrip",
+                            "tags": {"language": "chi"},
+                            "disposition": {"forced": 0, "hearing_impaired": 0},
+                        }
+                    ]
+                }
+                streams = self.mod.parse_probe_streams(
+                    payload, {}, mediainfo_languages={40: mediainfo_lang}
+                )
+                self.assertEqual(len(streams), 1)
+                self.assertEqual(streams[0]["language"]["alpha3"], "zho")
+                self.assertEqual(streams[0]["language"].get("country_alpha2"), expected_country)
+
+    def test_search_with_mediainfo_distinguishes_zh_hans_and_zh_hant_tracks(self):
+        payload = {
+            "streams": [
+                {
+                    "index": 40,
+                    "codec_name": "subrip",
+                    "tags": {"language": "chi"},
+                    "disposition": {"forced": 0, "hearing_impaired": 0},
+                },
+                {
+                    "index": 41,
+                    "codec_name": "subrip",
+                    "tags": {"language": "chi"},
+                    "disposition": {"forced": 0, "hearing_impaired": 0},
+                },
+            ]
+        }
+        mediainfo_calls = []
+
+        def fake_mediainfo(path, config):
+            mediainfo_calls.append((path, dict(config or {})))
+            return {40: "zh-Hans", 41: "zh-Hant"}
+
+        provider = self.mod.EmbeddedSubtitlesProvider(
+            probe_runner=FakeProbeRunner(payload),
+            path_exists=lambda path: True,
+            mediainfo_runner=fake_mediainfo,
+        )
+
+        simplified = provider.search(
+            VIDEO, [{"alpha3": "zho", "alpha2": "zh"}], {"use_mediainfo": True}
+        )
+        traditional = provider.search(
+            VIDEO,
+            [{"alpha3": "zho", "alpha2": "zh", "country_alpha2": "TW"}],
+            {"use_mediainfo": True},
+        )
+
+        self.assertEqual([item["provider_payload"]["stream_index"] for item in simplified], [40])
+        self.assertEqual([item["provider_payload"]["stream_index"] for item in traditional], [41])
+        self.assertEqual(len(mediainfo_calls), 2)
+
+    def test_search_with_mediainfo_ignores_en_us_and_refines_pt_br(self):
+        payload = {
+            "streams": [
+                {
+                    "index": 3,
+                    "codec_name": "subrip",
+                    "tags": {"language": "por", "title": "Portuguese"},
+                    "disposition": {"forced": 0, "hearing_impaired": 0},
+                },
+                {
+                    "index": 5,
+                    "codec_name": "subrip",
+                    "tags": {"language": "eng", "title": "English (United States) [Forced]"},
+                    "disposition": {"forced": 1, "hearing_impaired": 0},
+                },
+                {
+                    "index": 6,
+                    "codec_name": "subrip",
+                    "tags": {"language": "eng", "title": "English (United States) [SDH]"},
+                    "disposition": {"forced": 0, "hearing_impaired": 1},
+                },
+                {
+                    "index": 7,
+                    "codec_name": "subrip",
+                    "tags": {"language": "chi"},
+                    "disposition": {"forced": 0, "hearing_impaired": 0},
+                },
+            ]
+        }
+        provider = self.mod.EmbeddedSubtitlesProvider(
+            probe_runner=FakeProbeRunner(payload),
+            path_exists=lambda path: True,
+            # Stream 7 has a mismatched mediainfo language ("en") that must not override "chi".
+            mediainfo_runner=lambda path, config: {3: "pt-BR", 5: "en-US", 6: "en-US", 7: "en"},
+        )
+
+        eng_results = provider.search(
+            VIDEO,
+            [{"alpha3": "eng", "alpha2": "en", "hi": False, "forced": False}],
+            {"use_mediainfo": True, "hi_fallback": True},
+        )
+        ptbr_results = provider.search(
+            VIDEO,
+            [{"alpha3": "por", "alpha2": "pt", "country_alpha2": "BR"}],
+            {"use_mediainfo": True},
+        )
+        zho_results = provider.search(
+            VIDEO,
+            [{"alpha3": "zho", "alpha2": "zh"}],
+            {"use_mediainfo": True},
+        )
+
+        self.assertEqual([item["provider_payload"]["stream_index"] for item in eng_results], [6])
+        self.assertNotIn("country_alpha2", eng_results[0]["language"])
+        self.assertEqual([item["provider_payload"]["stream_index"] for item in ptbr_results], [3])
+        self.assertEqual(ptbr_results[0]["language"]["country_alpha2"], "BR")
+        self.assertEqual([item["provider_payload"]["stream_index"] for item in zho_results], [7])
+
+    def test_search_does_not_call_mediainfo_when_disabled(self):
+        provider = self.mod.EmbeddedSubtitlesProvider(
+            probe_runner=FakeProbeRunner(PROBE_PAYLOAD),
+            path_exists=lambda path: True,
+            mediainfo_runner=lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("unexpected mediainfo call")),
+        )
+
+        results = provider.search(VIDEO, [{"alpha3": "eng", "alpha2": "en"}], {})
+
+        self.assertEqual([item["provider_payload"]["stream_index"] for item in results], [2])
+
+    def test_probe_mediainfo_languages_parses_json_and_falls_back_on_missing_binary(self):
+        original_run = self.mod.subprocess.run
+
+        class CompletedProcess:
+            returncode = 0
+            stdout = json.dumps(
+                {
+                    "media": {
+                        "track": [
+                            {"@type": "General"},
+                            {"@type": "Text", "StreamOrder": "3", "Language": "pt-BR"},
+                            {"@type": "Text", "StreamOrder": "4", "Language": "zh-Hant"},
+                        ]
+                    }
+                }
+            ).encode("utf-8")
+            stderr = b""
+
+        self.mod.subprocess.run = lambda command, **kwargs: CompletedProcess()
+        try:
+            languages = self.mod.probe_mediainfo_languages("/media/Example.mkv", {})
+        finally:
+            self.mod.subprocess.run = original_run
+
+        self.assertEqual(languages, {3: "pt-BR", 4: "zh-Hant"})
+
+        with self.assertLogs(self.mod.logger, level="WARNING"):
+            missing = self.mod.probe_mediainfo_languages(
+                "/media/Example.mkv", {"mediainfo_path": "/definitely/missing/mediainfo"}
+            )
+        self.assertEqual(missing, {})
 
 
 class EmbeddedSubtitlesProviderDownloadTests(unittest.TestCase):

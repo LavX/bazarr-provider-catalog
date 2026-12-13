@@ -79,6 +79,56 @@ BIG5_HTML = b"""
   </tbody>
 </table>
 """
+NORMALIZED_LANG_HTML = b"""
+<table class="table other-subs">
+  <tbody>
+    <tr data-id="500010">
+      <td class="rating-cell"><span class="label label-success">6</span></td>
+      <td class="flag-cell"><span class="flag flag-br"></span><span class="sub-lang">brazilian_portuguese</span></td>
+      <td>
+        <a href="/subtitles/dune-part-one-2021-brazilian-portuguese-yify-500010">
+          <span class="text-muted">subtitle</span> Dune.2021.1080p.WEBRip-CM
+        </a>
+      </td>
+      <td class="other-cell"></td>
+      <td class="uploader-cell">br_underscore</td>
+    </tr>
+    <tr data-id="500011">
+      <td class="rating-cell"><span class="label label-success">8</span></td>
+      <td class="flag-cell"><span class="flag flag-ir"></span><span class="sub-lang">farsi_persian</span></td>
+      <td>
+        <a href="/subtitles/dune-part-one-2021-farsi-persian-yify-500011">
+          <span class="text-muted">subtitle</span> Dune.2021.1080p.WEBRip-CM
+        </a>
+      </td>
+      <td class="other-cell"></td>
+      <td class="uploader-cell">fa_underscore</td>
+    </tr>
+    <tr data-id="500012">
+      <td class="rating-cell"><span class="label label-success">3</span></td>
+      <td class="flag-cell"><span class="flag flag-gb"></span><span class="sub-lang">ENGLISH</span></td>
+      <td>
+        <a href="/subtitles/dune-part-one-2021-english-yify-500012">
+          <span class="text-muted">subtitle</span> Dune.2021.1080p.WEBRip-CM
+        </a>
+      </td>
+      <td class="other-cell"></td>
+      <td class="uploader-cell">upper_en</td>
+    </tr>
+    <tr data-id="500013">
+      <td class="rating-cell"><span class="label label-success">2</span></td>
+      <td class="flag-cell"><span class="flag flag-xx"></span><span class="sub-lang">klingon_imperial</span></td>
+      <td>
+        <a href="/subtitles/dune-part-one-2021-klingon-yify-500013">
+          <span class="text-muted">subtitle</span> Dune.2021.1080p.WEBRip-CM
+        </a>
+      </td>
+      <td class="other-cell"></td>
+      <td class="uploader-cell">alien</td>
+    </tr>
+  </tbody>
+</table>
+"""
 DETAIL_HTML = b"""
 <a class="btn-icon download-subtitle" href="/subtitle/dune-2021-english-yify-364913.zip">
   <span class="title">DOWNLOAD SUBTITLE</span>
@@ -153,6 +203,46 @@ class YifyParserTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["language"], "zho")
         self.assertIsNone(rows[0]["country"])
+
+    def test_parse_movie_page_normalizes_language_labels_and_logs_unsupported(self):
+        with self.assertLogs(self.mod.logger, level="DEBUG") as captured:
+            rows = self.mod.parse_movie_page(NORMALIZED_LANG_HTML)
+
+        self.assertEqual(
+            [(row["subtitle_id"], row["language"], row["country"]) for row in rows],
+            [
+                ("500010", "por", "BR"),
+                ("500011", "fas", None),
+                ("500012", "eng", None),
+            ],
+        )
+        self.assertTrue(
+            any("klingon_imperial" in message for message in captured.output),
+            captured.output,
+        )
+
+    def test_parse_movie_page_logs_row_parse_failure_at_debug_and_continues(self):
+        original_rating = self.mod._rating
+        calls = {"count": 0}
+
+        def flaky_rating(row_html):
+            calls["count"] += 1
+            if calls["count"] == 1:
+                raise RuntimeError("corrupt rating cell")
+            return original_rating(row_html)
+
+        self.mod._rating = flaky_rating
+        try:
+            with self.assertLogs(self.mod.logger, level="DEBUG") as captured:
+                rows = self.mod.parse_movie_page(MOVIE_HTML)
+        finally:
+            self.mod._rating = original_rating
+
+        self.assertEqual([row["subtitle_id"] for row in rows], ["364982"])
+        self.assertTrue(
+            any("Failed to parse YIFY subtitle row" in message for message in captured.output),
+            captured.output,
+        )
 
     def test_release_group_matches_only_on_token_boundary(self):
         # "CM" must not match a different group like "CMRG" via raw substring.
@@ -249,6 +339,34 @@ class YifyProviderTests(unittest.TestCase):
         self.assertEqual(result["language"]["alpha3"], "por")
         self.assertEqual(result["language"]["country_alpha2"], "BR")
         self.assertEqual(result["provider_payload"]["country_alpha2"], "BR")
+
+    def test_search_matches_normalized_underscore_language_labels(self):
+        provider = self.mod.YifySubtitlesProvider()
+        provider._http_get = lambda url, timeout=15, referer=None: NORMALIZED_LANG_HTML
+
+        results = provider.search(
+            {"kind": "movie", "title": "Dune", "imdb_id": "tt1160419"},
+            [
+                {"alpha3": "por", "alpha2": "pt", "country_alpha2": "BR", "hi": False},
+                {"alpha3": "fas", "alpha2": "fa", "hi": False},
+            ],
+            {},
+        )
+
+        self.assertEqual(
+            [
+                (
+                    item["provider_payload"]["subtitle_id"],
+                    item["language"]["alpha3"],
+                    item["language"].get("country_alpha2"),
+                )
+                for item in results
+            ],
+            [
+                ("500011", "fas", None),
+                ("500010", "por", "BR"),
+            ],
+        )
 
     def test_search_skips_forced_variant_without_network(self):
         provider = self.mod.YifySubtitlesProvider()
