@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "bfb880a079e2feb5e94111f2777026a44c3c88de100cb2e7729255721d8fe78b",
+  "bundle_sha256": "318190bd46a418a402c5ec51c4fd8b6109261f54a5aacb5006fa9c7145bcb67f",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -22,7 +22,7 @@
   "entry_class": "AssrtProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "5992254e886e5ff09d59d07f45511620a58719d8fab185a7d5a6d34112f06172"
+    "provider.py": "7074c5776232136a19ffb0b83f77ccc86385a4a97154493313eb352a9e806476"
   },
   "languages": [
     "eng",

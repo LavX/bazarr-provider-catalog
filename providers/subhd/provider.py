@@ -808,7 +808,7 @@ def _explicit_member_season(name):
     for segment in reversed(parts):
         if _SUBHD_MULTI_SEASON_RE.search(segment):
             continue
-        sxe = re.search(r"(?<![a-z0-9])s0*(\d{1,2})[\s._-]*e\d{1,3}(?!\d)", segment, re.IGNORECASE)
+        sxe = re.search(r"(?<!\d)s0*(\d{1,2})[\s._-]*e\d{1,3}(?!\d)", segment, re.IGNORECASE)
         if sxe:
             return int(sxe.group(1))
         season_match = re.search(
@@ -828,7 +828,7 @@ def _score_archive_member(name, alpha3=None, country=None, target_episode=None, 
 
     if target_episode is not None:
         sxe_matches = list(
-            re.finditer(r"(?<![a-z0-9])s(\d{1,2})[\s._-]*e(\d{1,3})(?!\d)", basename, re.IGNORECASE)
+            re.finditer(r"(?<!\d)s(\d{1,2})[\s._-]*e(\d{1,3})(?!\d)", basename, re.IGNORECASE)
         )
         explicit_season = _explicit_member_season(name)
         if sxe_matches:
