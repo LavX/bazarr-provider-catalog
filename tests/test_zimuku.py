@@ -129,7 +129,7 @@ class ZimukuParserTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["title"], "权力的游戏 Game of Thrones 第一季 (2011)")
         self.assertEqual(rows[0]["year"], 2011)
-        self.assertEqual(rows[0]["url"], "https://srtku.com/detail/game-of-thrones-season-1.html")
+        self.assertEqual(rows[0]["url"], "https://zimuku.org/detail/game-of-thrones-season-1.html")
 
     def test_parse_episode_page_expands_language_rows(self):
         rows = self.mod.parse_episode_page(EPISODE_HTML, 2011)
@@ -137,7 +137,7 @@ class ZimukuParserTests(unittest.TestCase):
         self.assertEqual([row["language"] for row in rows], ["zho-CN", "zho-TW", "eng"])
         self.assertEqual(rows[0]["release_info"], "Game.of.Thrones.S01E01.HDTV.XviD-FEVER.CHS.CHT")
         self.assertEqual(rows[0]["year"], 2011)
-        self.assertEqual(rows[2]["detail_url"], "https://srtku.com/subtitle/game-of-thrones-s01e01-eng.html")
+        self.assertEqual(rows[2]["detail_url"], "https://zimuku.org/subtitle/game-of-thrones-s01e01-eng.html")
 
     def test_parse_current_search_page_subtitle_rows(self):
         rows = self.mod.parse_search_subtitle_rows(CURRENT_SEARCH_HTML, {"kind": "movie", "title": "Dune", "year": 2021})
@@ -313,15 +313,15 @@ class ZimukuProviderTests(unittest.TestCase):
         provider = self.mod.ZimukuProvider()
         calls = []
         responses = {
-            "https://srtku.com/search?q=Game+of+Thrones.S01": [
-                self.mod.HttpResponse(404, CHALLENGE_HTML, {}, "https://srtku.com/search?q=Game+of+Thrones.S01"),
-                self.mod.HttpResponse(200, SEARCH_HTML, {}, "https://srtku.com/search?q=Game+of+Thrones.S01"),
+            "https://zimuku.org/search?q=Game+of+Thrones.S01": [
+                self.mod.HttpResponse(404, CHALLENGE_HTML, {}, "https://zimuku.org/search?q=Game+of+Thrones.S01"),
+                self.mod.HttpResponse(200, SEARCH_HTML, {}, "https://zimuku.org/search?q=Game+of+Thrones.S01"),
             ],
-            "https://srtku.com/search?q=Dune%202021&security_verify_img=31323334": [
-                self.mod.HttpResponse(302, b"", {"Location": "/search?q=Game+of+Thrones.S01"}, "https://srtku.com/search?q=Dune%202021&security_verify_img=31323334"),
+            "https://zimuku.org/search?q=Dune%202021&security_verify_img=31323334": [
+                self.mod.HttpResponse(302, b"", {"Location": "/search?q=Game+of+Thrones.S01"}, "https://zimuku.org/search?q=Dune%202021&security_verify_img=31323334"),
             ],
-            "https://srtku.com/detail/game-of-thrones-season-1.html": [
-                self.mod.HttpResponse(200, EPISODE_HTML, {}, "https://srtku.com/detail/game-of-thrones-season-1.html"),
+            "https://zimuku.org/detail/game-of-thrones-season-1.html": [
+                self.mod.HttpResponse(200, EPISODE_HTML, {}, "https://zimuku.org/detail/game-of-thrones-season-1.html"),
             ],
         }
 
@@ -340,9 +340,9 @@ class ZimukuProviderTests(unittest.TestCase):
             {"request_delay_ms": 0},
         )
 
-        self.assertIn("https://srtku.com/search?q=Dune%202021&security_verify_img=31323334", calls)
+        self.assertIn("https://zimuku.org/search?q=Dune%202021&security_verify_img=31323334", calls)
         cookies = {cookie.name: cookie.value for cookie in provider._cookie_jar}
-        self.assertEqual(cookies["srcurl"], self.mod.string_to_hex("https://srtku.com/search?q=Dune 2021"))
+        self.assertEqual(cookies["srcurl"], self.mod.string_to_hex("https://zimuku.org/search?q=Dune 2021"))
         self.assertEqual({item["provider_payload"]["language"] for item in results}, {"zho-CN", "zho-TW"})
         self.assertTrue(all(item["provider"] == "zimuku" for item in results))
         for item in results:
@@ -361,8 +361,8 @@ class ZimukuProviderTests(unittest.TestCase):
         provider = self.mod.ZimukuProvider()
         calls = []
         responses = {
-            "https://srtku.com/search?q=Dune+2021": [
-                self.mod.HttpResponse(200, CURRENT_SEARCH_HTML, {}, "https://srtku.com/search?q=Dune+2021"),
+            "https://zimuku.org/search?q=Dune+2021": [
+                self.mod.HttpResponse(200, CURRENT_SEARCH_HTML, {}, "https://zimuku.org/search?q=Dune+2021"),
             ],
         }
 
@@ -380,7 +380,7 @@ class ZimukuProviderTests(unittest.TestCase):
             {"request_delay_ms": 0},
         )
 
-        self.assertEqual(calls, ["https://srtku.com/search?q=Dune+2021"])
+        self.assertEqual(calls, ["https://zimuku.org/search?q=Dune+2021"])
         self.assertEqual({item["provider_payload"]["language"] for item in results}, {"zho-CN", "zho-TW"})
         self.assertEqual({item["provider_payload"]["detail_url"] for item in results}, {"https://zimuku.org/detail/210615.html"})
         # Movies carry no episode.
@@ -388,8 +388,8 @@ class ZimukuProviderTests(unittest.TestCase):
 
     def test_yunsuo_bypass_allows_multiple_challenge_retries(self):
         provider = self.mod.ZimukuProvider()
-        search_url = "https://srtku.com/search?q=Dune+2021"
-        verify_url = "https://srtku.com/search?q=Dune%202021&security_verify_img=31323334"
+        search_url = "https://zimuku.org/search?q=Dune+2021"
+        verify_url = "https://zimuku.org/search?q=Dune%202021&security_verify_img=31323334"
         responses = {
             search_url: [self.mod.HttpResponse(404, CHALLENGE_HTML, {}, search_url) for _index in range(5)]
             + [self.mod.HttpResponse(200, CURRENT_SEARCH_HTML, {}, search_url)],
@@ -411,8 +411,8 @@ class ZimukuProviderTests(unittest.TestCase):
 
     def test_yunsuo_bypass_solves_challenge_body_without_404_status(self):
         provider = self.mod.ZimukuProvider()
-        search_url = "https://srtku.com/search?q=Dune+2021"
-        verify_url = "https://srtku.com/search?q=Dune%202021&security_verify_img=31323334"
+        search_url = "https://zimuku.org/search?q=Dune+2021"
+        verify_url = "https://zimuku.org/search?q=Dune%202021&security_verify_img=31323334"
         responses = {
             search_url: [
                 self.mod.HttpResponse(200, CHALLENGE_HTML, {}, search_url),
@@ -466,7 +466,7 @@ class ZimukuProviderTests(unittest.TestCase):
 
     def test_yunsuo_bypass_generates_coordinate_response_without_image(self):
         provider = self.mod.ZimukuProvider()
-        search_url = "https://srtku.com/search?q=Dune+2021"
+        search_url = "https://zimuku.org/search?q=Dune+2021"
         challenge_without_image = CHALLENGE_HTML.replace(
             b'    <img class="verifyimg" alt="verify_img" src="data:image/bmp;base64,Qk1GQUtFQk1Q" />\n',
             b"",
@@ -481,7 +481,7 @@ class ZimukuProviderTests(unittest.TestCase):
 
         def response_stub(url, timeout=30, referer=None, allow_redirects=True):
             del timeout, referer, allow_redirects
-            if url.startswith("https://srtku.com/search?q=Dune%202021&security_verify_img="):
+            if url.startswith("https://zimuku.org/search?q=Dune%202021&security_verify_img="):
                 hex_code = url.rsplit("=", 1)[1]
                 decoded_codes.append(bytes.fromhex(hex_code).decode("ascii"))
                 return self.mod.HttpResponse(302, b"", {}, url)
@@ -502,9 +502,9 @@ class ZimukuProviderTests(unittest.TestCase):
         zip_body = _zip_body()
         calls = []
         responses = {
-            "https://srtku.com/subtitle/game-of-thrones-s01e01-chs-cht.html": self.mod.HttpResponse(200, DETAIL_HTML, {}, "https://srtku.com/subtitle/game-of-thrones-s01e01-chs-cht.html"),
-            "https://srtku.com/download/dune-2021.html": self.mod.HttpResponse(200, DOWNLOAD_HTML, {}, "https://srtku.com/download/dune-2021.html"),
-            "https://srtku.com/download/file/dune-2021.zip": self.mod.HttpResponse(200, zip_body, {"Content-Disposition": "attachment; filename=dune.zip"}, "https://srtku.com/download/file/dune-2021.zip"),
+            "https://zimuku.org/subtitle/game-of-thrones-s01e01-chs-cht.html": self.mod.HttpResponse(200, DETAIL_HTML, {}, "https://zimuku.org/subtitle/game-of-thrones-s01e01-chs-cht.html"),
+            "https://zimuku.org/download/dune-2021.html": self.mod.HttpResponse(200, DOWNLOAD_HTML, {}, "https://zimuku.org/download/dune-2021.html"),
+            "https://zimuku.org/download/file/dune-2021.zip": self.mod.HttpResponse(200, zip_body, {"Content-Disposition": "attachment; filename=dune.zip"}, "https://zimuku.org/download/file/dune-2021.zip"),
         }
 
         def response_stub(url, timeout=30, referer=None, allow_redirects=True):
@@ -517,7 +517,7 @@ class ZimukuProviderTests(unittest.TestCase):
         provider._http_get_response = response_stub
         result = provider.download(
             {
-                "detail_url": "https://srtku.com/subtitle/game-of-thrones-s01e01-chs-cht.html",
+                "detail_url": "https://zimuku.org/subtitle/game-of-thrones-s01e01-chs-cht.html",
                 "language": "zho-TW",
                 "filename": "Game.of.Thrones.S01E01.zip",
                 "episode": 1,
@@ -526,8 +526,8 @@ class ZimukuProviderTests(unittest.TestCase):
             {"request_delay_ms": 0},
         )
 
-        self.assertEqual(calls[1][1], "https://srtku.com/subtitle/game-of-thrones-s01e01-chs-cht.html")
-        self.assertEqual(calls[2][1], "https://srtku.com/subtitle/game-of-thrones-s01e01-chs-cht.html")
+        self.assertEqual(calls[1][1], "https://zimuku.org/subtitle/game-of-thrones-s01e01-chs-cht.html")
+        self.assertEqual(calls[2][1], "https://zimuku.org/subtitle/game-of-thrones-s01e01-chs-cht.html")
         # Host-side archive mode: the raw zip bytes are handed back with select_member set.
         # The host lists the members and calls select_archive_member to language-pin; download()
         # never names a member or guesses an episode itself.
@@ -545,19 +545,19 @@ class ZimukuProviderTests(unittest.TestCase):
         search_html = (
             '<div class="item prel clearfix">'
             '<div class="title"><p class="tt clearfix">'
-            '<a href="//srtku.com/subs/1.html"><b>Game of Thrones 第一季 (2011)</b></a></p>'
+            '<a href="//zimuku.org/subs/1.html"><b>Game of Thrones 第一季 (2011)</b></a></p>'
             '<div class="sublist"><table><tbody>'
             '<tr class="odd"><td class="first">'
             '<img alt="简体" src="/images/v2/flag/china.gif">'
-            '<a href="//srtku.com/detail/e01.html" title="Game.of.Thrones.S01E01.HDTV.chs.srt">'
+            '<a href="//zimuku.org/detail/e01.html" title="Game.of.Thrones.S01E01.HDTV.chs.srt">'
             '<b>Game.of.Thrones.S01E01.HDTV.chs.srt</b></a></td></tr>'
             '<tr class="even"><td class="first">'
             '<img alt="简体" src="/images/v2/flag/china.gif">'
-            '<a href="//srtku.com/detail/e02.html" title="Game.of.Thrones.S01E02.HDTV.chs.srt">'
+            '<a href="//zimuku.org/detail/e02.html" title="Game.of.Thrones.S01E02.HDTV.chs.srt">'
             '<b>Game.of.Thrones.S01E02.HDTV.chs.srt</b></a></td></tr>'
             "</tbody></table></div></div></div>"
         ).encode("utf-8")
-        search_url = "https://srtku.com/search?q=Game+of+Thrones.S01"
+        search_url = "https://zimuku.org/search?q=Game+of+Thrones.S01"
         responses = {search_url: [self.mod.HttpResponse(200, search_html, {}, search_url)]}
 
         def response_stub(url, timeout=30, referer=None, allow_redirects=True):
@@ -574,7 +574,7 @@ class ZimukuProviderTests(unittest.TestCase):
         )
 
         detail_urls = {item["provider_payload"]["detail_url"] for item in results}
-        self.assertEqual(detail_urls, {"https://srtku.com/detail/e01.html"})
+        self.assertEqual(detail_urls, {"https://zimuku.org/detail/e01.html"})
 
     def test_http_get_response_honors_disabled_redirects(self):
         # Finding 6: the Yunsuo verification request must not follow its 302.
@@ -589,7 +589,7 @@ class ZimukuProviderTests(unittest.TestCase):
                 return b""
 
             def geturl(self):
-                return "https://srtku.com/verify"
+                return "https://zimuku.org/verify"
 
             def __enter__(self):
                 return self
@@ -608,10 +608,681 @@ class ZimukuProviderTests(unittest.TestCase):
         provider._opener = FakeOpener("follow")
         provider._no_redirect_opener = FakeOpener("no-redirect")
 
-        response = provider._http_get_response("https://srtku.com/verify", allow_redirects=False)
+        response = provider._http_get_response("https://zimuku.org/verify", allow_redirects=False)
 
         self.assertEqual(used, ["no-redirect"])
         self.assertEqual(response.status, 302)
+
+
+class ZimukuAnimeAndArchiveTests(unittest.TestCase):
+    def setUp(self):
+        self.mod = _load_provider_module()
+
+    def test_season_from_title_recognizes_chinese_english_and_roman_formats(self):
+        cases = [
+            ("示例番剧 第三季 サンプル番組 3 (2024)", 3),
+            ("示例番剧 第二季 サンプル番組 2期 (2022)", 2),
+            ("示例番剧 第二期 (2022)", 2),
+            ("示例番剧 第十二季 (2020)", 12),
+            ("示例番剧 サンプル番組 2期 (2022)", 2),
+            ("示例番剧 第四季 サンプル番組 Season 4 (2025)", 4),
+            ("示例番剧 S5 (2025)", 5),
+            ("示例番剧 Ⅲ サンプル番組 III (2022)", 3),
+            ("示例番剧 サンプル番組 III (2022)", 3),
+            ("示例剧 第六季 Example Show Season 6 (2022)", 6),
+            ("示例番剧 サンプル番組 (2016)", None),
+            ("示例番剧 OVA2 サンプル番組 (2019)", None),
+        ]
+        for title, expected in cases:
+            with self.subTest(title=title):
+                self.assertEqual(self.mod._season_from_title(title), expected)
+
+    def test_episodes_in_name_parses_packs_fansub_and_standard_markers(self):
+        cases = [
+            ("[Group][示例番剧 第三季][01-11TV全集+特典映像][1080P][BDRip][HEVC-10bit][简繁中文字幕]", set(range(1, 12))),
+            ("示例番剧第四季特效字幕[Group] Sample Bangumi S4 [01-12][WebRip 1080p HEVC-10bit AAC].zip", set(range(1, 13))),
+            ("[Group][示例番剧][11][1080P][BDRip].sc.ass", {11}),
+            ("[Group] Example Show 100 III - 05 [WebRip 1080p].ass", {5}),
+            ("Example.Show.S03E04.1080p.srt", {4}),
+            ("Example.Show.S03E04-E05.1080p.srt", {4, 5}),
+            ("示例番剧 第05集.ass", {5}),
+            ("[Group] Example Show 100 Special [1080p].ass", set()),
+            ("Example.Show.2016-2018.x264-5.1.srt", set()),
+        ]
+        for name, expected in cases:
+            with self.subTest(name=name):
+                self.assertEqual(self.mod._episodes_in_name(name), expected)
+
+    def test_anime_bare_title_retry_season_pack_and_stop_on_match(self):
+        provider = self.mod.ZimukuProvider()
+        base = "https://zimuku.org"
+
+        def result_item(href, title):
+            return f'<div class="item"><p class="tt clearfix"><a href="{href}"><b>{title}</b></a></p></div>'
+
+        pages = {
+            f"{base}/search?q=Example+Show": result_item("/subs/2", "示例番剧 第二季 サンプル番組 2期 (2018)"),
+            f"{base}/search?q=%E3%82%B5%E3%83%B3%E3%83%97%E3%83%AB%E7%95%AA%E7%B5%84": (
+                result_item("/subs/1", "示例番剧 サンプル番組 (2016)")
+                + result_item("/subs/3", "示例番剧 第三季 サンプル番組 3 (2024)")
+            ),
+            f"{base}/subs/3": (
+                '<table><tbody><tr><td><a href="/detail/3.html">'
+                '[Group][示例番剧 第三季][01-12][1080P][简繁中文字幕].zip</a></td>'
+                '<td class="tac lang"><img src="/china.png"><img src="/hongkong.png"></td>'
+                '</tr><tr><td><a href="/detail/4.html">[Group] 示例番剧 特别篇 [1080P].ass</a></td>'
+                '<td class="tac lang"><img src="/china.png"></td></tr></tbody></table>'
+            ),
+        }
+        searched_urls = []
+
+        def response_stub(url, timeout=30, referer=None, allow_redirects=True):
+            del timeout, referer, allow_redirects
+            if "/search?q=" in url:
+                searched_urls.append(url)
+            body = pages.get(url, "<html></html>").encode("utf-8")
+            return self.mod.HttpResponse(200, body, {}, url)
+
+        provider._http_get_response = response_stub
+        video = {
+            "kind": "episode",
+            "series": "Example Show",
+            "season": 3,
+            "episode": 11,
+            "alternative_series": ["サンプル番組", "Unused Alias"],
+        }
+        results = provider.search(
+            video,
+            [{"alpha3": "zho", "alpha2": "zh"}, {"alpha3": "zho", "alpha2": "zh", "country": "TW"}],
+            {"request_delay_ms": 0},
+        )
+
+        # ".S03" finds nothing for either title, bare titles are retried, and
+        # searching stops once the matching show is found (never querying Unused Alias).
+        self.assertEqual(
+            searched_urls,
+            [
+                f"{base}/search?q=Example+Show.S03",
+                f"{base}/search?q=Example+Show",
+                f"{base}/search?q=%E3%82%B5%E3%83%B3%E3%83%97%E3%83%AB%E7%95%AA%E7%B5%84.S03",
+                f"{base}/search?q=%E3%82%B5%E3%83%B3%E3%83%97%E3%83%AB%E7%95%AA%E7%B5%84",
+            ],
+        )
+        pack = [item for item in results if item["provider_payload"]["detail_url"].endswith("/detail/3.html")]
+        self.assertEqual({item["provider_payload"]["language"] for item in pack}, {"zho-CN", "zho-TW"})
+        for item in pack:
+            self.assertTrue({"series", "season", "episode"}.issubset(item["matches"]))
+            self.assertEqual(item["score"], 100)
+            self.assertTrue(item["provider_payload"]["mixed_chinese"])
+
+        special = [item for item in results if item["provider_payload"]["detail_url"].endswith("/detail/4.html")]
+        self.assertEqual(len(special), 1)
+        self.assertNotIn("episode", special[0]["matches"])
+        self.assertLess(special[0]["score"], 100)
+
+        # Verify archive member selection for the anime season pack with sc/tc labels.
+        pack_members = [
+            "[Group][示例番剧][10][1080P].sc.ass",
+            "[Group][示例番剧][10][1080P].tc.ass",
+            "[Group][示例番剧][11][1080P].sc.ass",
+            "[Group][示例番剧][11][1080P].tc.ass",
+        ]
+        by_lang = {item["provider_payload"]["language"]: item["provider_payload"] for item in pack}
+        self.assertEqual(
+            provider.select_archive_member(by_lang["zho-CN"], {"alpha3": "zho"}, pack_members, {}),
+            {"member": "[Group][示例番剧][11][1080P].sc.ass", "decision": "pin"},
+        )
+        self.assertEqual(
+            provider.select_archive_member(by_lang["zho-TW"], {"alpha3": "zho", "country": "TW"}, pack_members, {}),
+            {"member": "[Group][示例番剧][11][1080P].tc.ass", "decision": "pin"},
+        )
+
+    def test_search_does_not_stop_on_unrelated_entry_title(self):
+        provider = self.mod.ZimukuProvider()
+        base = "https://zimuku.org"
+        pages = {
+            f"{base}/search?q=Example+Show.S02": (
+                '<div class="item"><p class="tt clearfix">'
+                '<a href="/subs/99"><b>无关剧集 第二季 Unrelated Show (2023)</b></a></p></div>'
+            ),
+            f"{base}/subs/99": (
+                '<table><tbody><tr><td><a href="/detail/99.html">Unrelated.Show.S02E01.chs.srt</a></td>'
+                '<td class="tac lang"><img src="/china.png"></td></tr></tbody></table>'
+            ),
+            f"{base}/search?q=%E3%82%B5%E3%83%B3%E3%83%97%E3%83%AB%E7%95%AA%E7%B5%84": (
+                '<div class="item"><p class="tt clearfix">'
+                '<a href="/subs/2"><b>示例番剧 サンプル番組 2期 (2023)</b></a></p></div>'
+            ),
+            f"{base}/subs/2": (
+                '<table><tbody><tr><td><a href="/detail/20.html">[Group][示例番剧][01-12][1080P].zip</a></td>'
+                '<td class="tac lang"><img src="/china.png"></td></tr></tbody></table>'
+            ),
+        }
+        searched = []
+
+        def response_stub(url, timeout=30, referer=None, allow_redirects=True):
+            del timeout, referer, allow_redirects
+            if "/search?q=" in url:
+                searched.append(url)
+            return self.mod.HttpResponse(200, pages.get(url, "<html></html>").encode("utf-8"), {}, url)
+
+        provider._http_get_response = response_stub
+        results = provider.search(
+            {
+                "kind": "episode",
+                "series": "Example Show",
+                "season": 2,
+                "episode": 1,
+                "alternative_series": ["サンプル番組", "Third Alias"],
+            },
+            [{"alpha3": "zho"}],
+            {"request_delay_ms": 0},
+        )
+
+        # Continues past unrelated result under Example Show, stops after matching second alias.
+        self.assertEqual(len(searched), 3)
+        self.assertTrue(any(item["provider_payload"]["detail_url"].endswith("/detail/20.html") for item in results))
+        self.assertEqual(results[0]["provider_payload"]["detail_url"], f"{base}/detail/20.html")
+
+    def test_anime_season_pack_without_requested_episode_rejects(self):
+        members = [
+            "[Group][示例番剧][10][1080P].sc.ass",
+            "[Group][示例番剧][10][1080P].tc.ass",
+            "[Group][示例番剧][11][1080P].sc.ass",
+            "[Group][示例番剧][11][1080P].tc.ass",
+        ]
+        self.assertEqual(
+            self.mod._pick_archive_member(members, {"language": "zho-CN", "season": 3, "episode": 12}),
+            (None, "reject"),
+        )
+        self.assertEqual(
+            self.mod._pick_archive_member(members, {"language": "zho-CN", "season": 3, "episode": 10}),
+            ("[Group][示例番剧][10][1080P].sc.ass", "pin"),
+        )
+
+    def test_single_unnumbered_member_kept_for_episode_search(self):
+        self.assertEqual(
+            self.mod._pick_archive_member(["Example.Show.chs.srt"], {"language": "zho-CN", "season": 1, "episode": 4}),
+            ("Example.Show.chs.srt", "pin"),
+        )
+
+    def test_chinese_variant_selection_respects_requested_variant_regardless_of_order(self):
+        for reverse in (False, True):
+            members = ["Movie.chs.srt", "Movie.cht.srt"]
+            if reverse:
+                members.reverse()
+            with self.subTest(reverse=reverse):
+                self.assertEqual(
+                    self.mod._pick_archive_member(members, {"language": "zho"}),
+                    ("Movie.chs.srt", "pin"),
+                )
+                self.assertEqual(
+                    self.mod._pick_archive_member(members, {"language": "zho-CN"}),
+                    ("Movie.chs.srt", "pin"),
+                )
+                self.assertEqual(
+                    self.mod._pick_archive_member(members, {"language": "zho-TW"}),
+                    ("Movie.cht.srt", "pin"),
+                )
+
+    def test_chinese_variant_never_substitutes_known_opposite(self):
+        for name in ("Movie.chs.eng.srt", "Movie.简英.srt", "Movie.zh-Hans.srt", "Movie.sc.ass"):
+            with self.subTest(name=name):
+                self.assertEqual(
+                    self.mod._pick_archive_member([name], {"language": "zho-TW"}),
+                    (None, "reject"),
+                )
+        for name in ("Movie.cht.eng.srt", "Movie.繁英.srt", "Movie.zh-Hant.srt", "Movie.tc.ass"):
+            with self.subTest(name=name):
+                self.assertEqual(
+                    self.mod._pick_archive_member([name], {"language": "zho-CN"}),
+                    (None, "reject"),
+                )
+
+    def test_chinese_variant_requested_wins_over_bilingual_bonus(self):
+        members = ["Movie.简英.srt", "Movie.繁體.srt"]
+        self.assertEqual(
+            self.mod._pick_archive_member(members, {"language": "zho-TW"}),
+            ("Movie.繁體.srt", "pin"),
+        )
+
+    def test_chinese_variant_recognizes_traditional_and_simplified_labels(self):
+        trad_names = [
+            "Movie.CHT.srt",
+            "Movie.zh-Hant.srt",
+            "Movie.zh-TW.srt",
+            "Movie.BIG5.srt",
+            "Movie.繁體.srt",
+            "Movie.繁英.srt",
+            "Movie.tc.ass",
+            "繁中/Movie.srt",
+            "Movie." + "繁体".encode("gbk").decode("cp437") + ".srt",
+        ]
+        for name in trad_names:
+            with self.subTest(trad=name):
+                self.assertEqual(
+                    self.mod._pick_archive_member(["Movie.CHS.srt", name], {"language": "zho-TW"}),
+                    (name, "pin"),
+                )
+
+        simp_names = [
+            "Movie.CHS.srt",
+            "Movie.zh-Hans.srt",
+            "Movie.GB2312.srt",
+            "Movie.簡體.srt",
+            "Movie.sc.ass",
+            "简中/Movie.srt",
+        ]
+        for name in simp_names:
+            with self.subTest(simp=name):
+                self.assertEqual(
+                    self.mod._pick_archive_member(["Movie.CHT.srt", name], {"language": "zho-CN"}),
+                    (name, "pin"),
+                )
+
+    def test_chinese_variant_ambiguity_rules(self):
+        # Single-variant archive with unlabelled member keeps compatibility when mixed_chinese is False,
+        # and rejects when mixed_chinese is True.
+        self.assertEqual(
+            self.mod._pick_archive_member(["Movie.zh-en.srt"], {"language": "zho-TW", "mixed_chinese": False}),
+            ("Movie.zh-en.srt", "pin"),
+        )
+        self.assertEqual(
+            self.mod._pick_archive_member(["Movie.zh-en.srt"], {"language": "zho-TW", "mixed_chinese": True}),
+            (None, "reject"),
+        )
+        # Unlabelled member next to an explicit opposite is ambiguous.
+        self.assertEqual(
+            self.mod._pick_archive_member(["Movie.chs.srt", "Movie.zh-en.srt"], {"language": "zho-TW"}),
+            (None, "reject"),
+        )
+        # Conflicting labels on a single member are ambiguous.
+        self.assertEqual(
+            self.mod._pick_archive_member(["Movie.chs.cht.srt"], {"language": "zho-TW"}),
+            (None, "reject"),
+        )
+        # Word boundary prevents matching "cht" inside "Licht".
+        self.assertEqual(
+            self.mod._pick_archive_member(["Movie.Licht.srt", "Movie.cht.srt"], {"language": "zho-TW"}),
+            ("Movie.cht.srt", "pin"),
+        )
+
+    def test_archive_excludes_txt_instruction_files(self):
+        members = [
+            "ass为特效字幕.txt",
+            "srt无特效.txt",
+            "Test.Movie.2026.2160p.zh-en.srt",
+            "Test.Movie.2026.2160p.typeset.ass",
+        ]
+        self.assertEqual(
+            self.mod._pick_archive_member(members, {"language": "zho-CN"}),
+            ("Test.Movie.2026.2160p.zh-en.srt", "pin"),
+        )
+        # Archive with only .txt instruction files must be rejected, never deferred.
+        self.assertEqual(
+            self.mod._pick_archive_member(["ass为特效字幕.txt", "readme.txt"], {"language": "zho-CN"}),
+            (None, "reject"),
+        )
+        # A .txt file with a matching language tag must still be excluded in favor of real subtitles.
+        self.assertEqual(
+            self.mod._pick_archive_member(["readme.chs.txt", "Movie.chs.srt"], {"language": "zho-CN"}),
+            ("Movie.chs.srt", "pin"),
+        )
+
+    def test_base_url_and_protocol_relative_download_links(self):
+        self.assertEqual(self.mod.BASE_URL, "https://zimuku.org")
+        self.assertEqual(self.mod.SEARCH_URL, "https://zimuku.org/search")
+
+        provider = self.mod.ZimukuProvider()
+        srt_body = b"1\n00:00:01,000 --> 00:00:03,000\nHello\n"
+        detail_html = b'<html><a id="down1" href="//zimuku.org/dld/99.html">Download</a></html>'
+        down_html = b'<html><a rel="nofollow" href="//dld.zimuku.org/file/99.srt">Direct</a></html>'
+        calls = []
+        responses = {
+            "https://zimuku.org/detail/99.html": self.mod.HttpResponse(200, detail_html, {}, "https://zimuku.org/detail/99.html"),
+            "https://zimuku.org/dld/99.html": self.mod.HttpResponse(200, down_html, {}, "https://zimuku.org/dld/99.html"),
+            "https://dld.zimuku.org/file/99.srt": self.mod.HttpResponse(
+                200, srt_body, {"Content-Disposition": 'attachment; filename="movie.srt"'}, "https://dld.zimuku.org/file/99.srt"
+            ),
+        }
+
+        def response_stub(url, timeout=30, referer=None, allow_redirects=True):
+            del timeout, referer, allow_redirects
+            calls.append(url)
+            if url not in responses:
+                raise AssertionError(f"unexpected URL: {url}")
+            return responses[url]
+
+        provider._http_get_response = response_stub
+        result = provider.download(
+            {"detail_url": "//zimuku.org/detail/99.html", "language": "zho-CN"},
+            {"alpha3": "zho", "country": "CN"},
+            {"request_delay_ms": 0},
+        )
+
+        self.assertEqual(
+            calls,
+            [
+                "https://zimuku.org/detail/99.html",
+                "https://zimuku.org/dld/99.html",
+                "https://dld.zimuku.org/file/99.srt",
+            ],
+        )
+        self.assertEqual(base64.b64decode(result["content_b64"]), srt_body)
+
+    def test_sup_only_rows_are_skipped_and_pgs_payloads_rejected(self):
+        episode_html = (
+            "<table><tbody>"
+            '<tr><td><a href="/detail/1.html">Movie.2026.BluRay.zip</a>'
+            '<span class="label label-info">SUP</span></td>'
+            '<td class="tac lang"><img src="/china.png"></td></tr>'
+            '<tr><td><a href="/detail/2.html">Movie.2026.BluRay.sup.zip</a></td>'
+            '<td class="tac lang"><img src="/china.png"></td></tr>'
+            '<tr><td><a href="/detail/3.html">Movie.2026.BluRay.srt.sup.zip</a></td>'
+            '<td class="tac lang"><img src="/china.png"></td></tr>'
+            '<tr><td><a href="/detail/4.html">Movie.2026.Super.BluRay.srt</a>'
+            '<span class="label label-info">SRT</span></td>'
+            '<td class="tac lang"><img src="/china.png"></td></tr>'
+            "</tbody></table>"
+        ).encode("utf-8")
+        rows = self.mod.parse_episode_page(episode_html, 2026)
+        self.assertEqual(
+            [row["detail_url"] for row in rows],
+            ["https://zimuku.org/detail/3.html", "https://zimuku.org/detail/4.html"],
+        )
+
+        # Inline search rows also skip SUP-only listings.
+        inline_html = (
+            '<div class="item"><p class="tt clearfix"><a href="/subs/1.html"><b>Dune (2021)</b></a></p>'
+            '<div class="sublist"><table><tbody>'
+            '<tr><td><img src="/china.png"><a href="/detail/10.html" title="Dune.2021.BluRay.zip">'
+            '<b>Dune.2021.BluRay.zip</b></a><span class="label label-info">SUP</span></td></tr>'
+            '<tr><td><img src="/china.png"><a href="/detail/11.html" title="Dune.2021.BluRay.srt">'
+            '<b>Dune.2021.BluRay.srt</b></a><span class="label label-info">SRT</span></td></tr>'
+            "</tbody></table></div></div>"
+        ).encode("utf-8")
+        inline_rows = self.mod.parse_search_subtitle_rows(inline_html, {"kind": "movie", "title": "Dune", "year": 2021})
+        self.assertEqual([row["detail_url"] for row in inline_rows], ["https://zimuku.org/detail/11.html"])
+
+        # Direct PGS/SUP binary responses and SUP-only archives are rejected.
+        with self.assertRaises(ValueError):
+            self.mod.extract_download(b"PG\x00\x01\x02\x03", {"filename": "movie.srt"})
+        with self.assertRaises(ValueError):
+            self.mod.extract_download(b"raw bitmap", {"filename": "movie.sup"})
+        self.assertEqual(
+            self.mod._pick_archive_member(["Movie.2026.chs.sup", "Movie.2026.cht.sup"], {"language": "zho-CN"}),
+            (None, "reject"),
+        )
+
+    def test_cp437_gbk_archive_member_names_and_parent_directories(self):
+        gbk_simp_dir = "简体".encode("gbk").decode("cp437") + "/Movie.2026.srt"
+        gbk_trad_dir = "繁体".encode("gbk").decode("cp437") + "/Movie.2026.srt"
+        self.assertEqual(
+            self.mod._pick_archive_member([gbk_simp_dir, gbk_trad_dir], {"language": "zho-CN"}),
+            (gbk_simp_dir, "pin"),
+        )
+        self.assertEqual(
+            self.mod._pick_archive_member([gbk_simp_dir, gbk_trad_dir], {"language": "zho-TW"}),
+            (gbk_trad_dir, "pin"),
+        )
+
+        # Parent directories using Unicode names ("简体/", "繁体/") also disambiguate.
+        self.assertEqual(
+            self.mod._pick_archive_member(["简体/Movie.srt", "繁体/Movie.srt"], {"language": "zho-CN"}),
+            ("简体/Movie.srt", "pin"),
+        )
+        self.assertEqual(
+            self.mod._pick_archive_member(["简体/Movie.srt", "繁体/Movie.srt"], {"language": "zho-TW"}),
+            ("繁体/Movie.srt", "pin"),
+        )
+
+        # CP437-GBK bilingual marker ("中英") outscores plain member within the same variant.
+        gbk_bilingual = "Movie." + "简英".encode("gbk").decode("cp437") + ".srt"
+        gbk_plain = "Movie." + "简体".encode("gbk").decode("cp437") + ".srt"
+        self.assertEqual(
+            self.mod._pick_archive_member([gbk_plain, gbk_bilingual], {"language": "zho-CN"}),
+            (gbk_bilingual, "pin"),
+        )
+
+    def test_host_country_alpha2_language_abi_in_search_and_archive_selection(self):
+        provider = self.mod.ZimukuProvider()
+        search_url = "https://zimuku.org/search?q=Dune+2021"
+
+        def response_stub(url, timeout=30, referer=None, allow_redirects=True):
+            del timeout, referer, allow_redirects
+            if url != search_url:
+                raise AssertionError(f"unexpected URL: {url}")
+            return self.mod.HttpResponse(200, CURRENT_SEARCH_HTML, {}, search_url)
+
+        provider._http_get_response = response_stub
+        movie = {"kind": "movie", "title": "Dune", "year": 2021}
+
+        # Traditional Chinese request via host country_alpha2="TW".
+        tw_req = [{"alpha3": "zho", "alpha2": "zh", "country_alpha2": "TW"}]
+        tw_results = provider.search(movie, tw_req, {"request_delay_ms": 0})
+        self.assertEqual(len(tw_results), 1)
+        self.assertEqual(tw_results[0]["language"].get("country_alpha2"), "TW")
+        self.assertEqual(tw_results[0]["provider_payload"]["language"], "zho-TW")
+
+        # Plain Simplified Chinese request via host country_alpha2=None: zho-CN row emits
+        # plain {"alpha3": "zho", "alpha2": "zh"} (no country_alpha2) while keeping
+        # provider_payload["language"] == "zho-CN" for strict archive selection.
+        plain_req = [{"alpha3": "zho", "alpha2": "zh", "country_alpha2": None}]
+        plain_results = provider.search(movie, plain_req, {"request_delay_ms": 0})
+        by_payload_lang = {item["provider_payload"]["language"]: item for item in plain_results}
+        self.assertIn("zho-CN", by_payload_lang)
+        self.assertIn("zho-TW", by_payload_lang)
+        self.assertIsNone(by_payload_lang["zho-CN"]["language"].get("country_alpha2"))
+        self.assertEqual(by_payload_lang["zho-TW"]["language"].get("country_alpha2"), "TW")
+
+        # Explicit zho-CN request emits country_alpha2="CN".
+        cn_req = [{"alpha3": "zho", "alpha2": "zh", "country_alpha2": "CN"}]
+        cn_results = provider.search(movie, cn_req, {"request_delay_ms": 0})
+        self.assertEqual(len(cn_results), 1)
+        self.assertEqual(cn_results[0]["language"].get("country_alpha2"), "CN")
+        self.assertEqual(cn_results[0]["provider_payload"]["language"], "zho-CN")
+
+        # select_archive_member and _requested_chinese_variant respect country_alpha2.
+        members = ["Dune.2021.chs.srt", "Dune.2021.cht.srt"]
+        self.assertEqual(
+            self.mod._requested_chinese_variant({"alpha3": "zho", "alpha2": "zh", "country_alpha2": "TW"}),
+            "cht",
+        )
+        self.assertEqual(
+            self.mod._requested_chinese_variant({"alpha3": "zho", "alpha2": "zh", "country_alpha2": None}),
+            "chs",
+        )
+        self.assertEqual(
+            provider.select_archive_member({}, {"alpha3": "zho", "alpha2": "zh", "country_alpha2": "TW"}, members, {}),
+            {"member": "Dune.2021.cht.srt", "decision": "pin"},
+        )
+        self.assertEqual(
+            provider.select_archive_member({}, {"alpha3": "zho", "alpha2": "zh", "country_alpha2": None}, members, {}),
+            {"member": "Dune.2021.chs.srt", "decision": "pin"},
+        )
+        self.assertEqual(
+            provider.select_archive_member(
+                by_payload_lang["zho-CN"]["provider_payload"],
+                {"alpha3": "zho", "alpha2": "zh", "country_alpha2": None},
+                members,
+                {},
+            ),
+            {"member": "Dune.2021.chs.srt", "decision": "pin"},
+        )
+        self.assertEqual(
+            provider.select_archive_member(
+                tw_results[0]["provider_payload"],
+                {"alpha3": "zho", "alpha2": "zh", "country_alpha2": "TW"},
+                members,
+                {},
+            ),
+            {"member": "Dune.2021.cht.srt", "decision": "pin"},
+        )
+
+
+class ZimukuAntiCaptchaCooldownTests(unittest.TestCase):
+    def setUp(self):
+        self.mod = _load_provider_module()
+        self.mod._solve_cooldowns.clear()
+
+    def tearDown(self):
+        self.mod._solve_cooldowns.clear()
+
+    def _unsolvable_challenge_html(self):
+        # Valid HTML challenge with an image the local template solver cannot decode.
+        return CHALLENGE_HTML
+
+    def test_solve_cooldown_expires_and_clears_on_success(self):
+        now = [1000.0]
+        cooldown = self.mod.SolveCooldown(cooldown_seconds=100, clock=lambda: now[0])
+
+        self.assertTrue(cooldown.is_available())
+        cooldown.report_failure()
+        self.assertFalse(cooldown.is_available())
+        now[0] += 99
+        self.assertFalse(cooldown.is_available())
+        now[0] += 1
+        self.assertTrue(cooldown.is_available())
+
+        cooldown.report_failure()
+        self.assertFalse(cooldown.is_available())
+        cooldown.report_success()
+        self.assertTrue(cooldown.is_available())
+
+    def test_yunsuo_bypass_makes_at_most_one_paid_attempt_per_call(self):
+        provider = self.mod.ZimukuProvider()
+        url = "https://zimuku.org/search?q=Dune+2021"
+        solver_url = "https://solver.example/solve"
+        http_calls = []
+        solver_calls = []
+
+        def response_stub(req_url, timeout=30, referer=None, allow_redirects=True):
+            del timeout, referer, allow_redirects
+            if req_url == url:
+                http_calls.append(req_url)
+                return self.mod.HttpResponse(404, self._unsolvable_challenge_html(), {}, url)
+            return self.mod.HttpResponse(302, b"", {}, req_url)
+
+        def solver_stub(req_url, method="GET", data=None, headers=None, timeout=30):
+            del method, data, headers, timeout
+            solver_calls.append(req_url)
+            return json.dumps({"response": ""}).encode("utf-8")
+
+        provider._http_get_response = response_stub
+        provider._raw_request = solver_stub
+
+        with self.assertRaises(RuntimeError):
+            provider._bypass_get(url, {"captcha_solver_url": solver_url})
+
+        self.assertEqual(len(http_calls), self.mod.YUNSUO_MAX_VERIFY_ATTEMPTS)
+        self.assertEqual(len(solver_calls), 1)
+        self.assertFalse(self.mod.get_solve_cooldown(solver_url).is_available())
+
+    def test_rejected_paid_answer_pauses_shared_cooldown_across_instances(self):
+        url = "https://zimuku.org/search?q=Dune+2021"
+        solver_url = "https://solver.example/shared"
+        other_solver_url = "https://solver.example/other"
+        answers = ["11111", "22222"]
+        solver_calls = []
+
+        def make_provider():
+            provider = self.mod.ZimukuProvider()
+
+            def response_stub(req_url, timeout=30, referer=None, allow_redirects=True):
+                del timeout, referer, allow_redirects
+                if req_url == url:
+                    return self.mod.HttpResponse(404, self._unsolvable_challenge_html(), {}, url)
+                return self.mod.HttpResponse(302, b"", {}, req_url)
+
+            def solver_stub(req_url, method="GET", data=None, headers=None, timeout=30):
+                del method, data, headers, timeout
+                solver_calls.append(req_url)
+                token = answers.pop(0) if answers else ""
+                return json.dumps({"response": token}).encode("utf-8")
+
+            provider._http_get_response = response_stub
+            provider._raw_request = solver_stub
+            return provider
+
+        # First call gets a paid answer, server rejects it with another challenge -> cooldown starts.
+        with self.assertRaises(RuntimeError):
+            make_provider()._bypass_get(url, {"captcha_solver_url": solver_url})
+        self.assertEqual(solver_calls, [solver_url])
+        self.assertFalse(self.mod.get_solve_cooldown(solver_url).is_available())
+
+        # Second call on a fresh provider instance must not call the same paid solver during cooldown.
+        with self.assertRaises(RuntimeError):
+            make_provider()._bypass_get(url, {"captcha_solver_url": solver_url})
+        self.assertEqual(solver_calls, [solver_url])
+
+        # A distinct solver endpoint has its own independent cooldown.
+        self.assertTrue(self.mod.get_solve_cooldown(other_solver_url).is_available())
+
+    def test_accepted_paid_answer_does_not_pause_paid_solving(self):
+        provider = self.mod.ZimukuProvider()
+        url = "https://zimuku.org/search?q=Dune+2021"
+        solver_url = "https://solver.example/accept"
+        responses = [
+            self.mod.HttpResponse(404, self._unsolvable_challenge_html(), {}, url),
+            self.mod.HttpResponse(200, CURRENT_SEARCH_HTML, {}, url),
+        ]
+        solver_calls = []
+
+        def response_stub(req_url, timeout=30, referer=None, allow_redirects=True):
+            del timeout, referer, allow_redirects
+            if req_url == url:
+                return responses.pop(0)
+            return self.mod.HttpResponse(302, b"", {}, req_url)
+
+        def solver_stub(req_url, method="GET", data=None, headers=None, timeout=30):
+            del method, data, headers, timeout
+            solver_calls.append(req_url)
+            return json.dumps({"response": "11111"}).encode("utf-8")
+
+        provider._http_get_response = response_stub
+        provider._raw_request = solver_stub
+
+        result = provider._bypass_get(url, {"captcha_solver_url": solver_url})
+
+        self.assertEqual(result.status, 200)
+        self.assertEqual(solver_calls, [solver_url])
+        self.assertTrue(self.mod.get_solve_cooldown(solver_url).is_available())
+
+    def test_local_template_solver_still_bypasses_external_solver(self):
+        provider = self.mod.ZimukuProvider()
+        url = "https://zimuku.org/search?q=Dune+2021"
+        solver_url = "https://solver.example/unused"
+        live_bmp = zlib.decompress(base64.b64decode(YUNSUO_CAPTCHA_42168_ZLIB_B64))
+        live_b64 = base64.b64encode(live_bmp).decode("ascii").encode("ascii")
+        live_challenge = CHALLENGE_HTML.replace(b"Qk1GQUtFQk1Q", live_b64)
+        responses = [
+            self.mod.HttpResponse(404, live_challenge, {}, url),
+            self.mod.HttpResponse(200, CURRENT_SEARCH_HTML, {}, url),
+        ]
+        solver_calls = []
+        verified = []
+
+        def response_stub(req_url, timeout=30, referer=None, allow_redirects=True):
+            del timeout, referer, allow_redirects
+            if req_url == url:
+                return responses.pop(0)
+            verified.append(req_url)
+            return self.mod.HttpResponse(302, b"", {}, req_url)
+
+        def solver_stub(req_url, method="GET", data=None, headers=None, timeout=30):
+            del method, data, headers, timeout
+            solver_calls.append(req_url)
+            return json.dumps({"response": "99999"}).encode("utf-8")
+
+        provider._http_get_response = response_stub
+        provider._raw_request = solver_stub
+
+        result = provider._bypass_get(url, {"captcha_solver_url": solver_url})
+
+        self.assertEqual(result.status, 200)
+        self.assertEqual(solver_calls, [])
+        self.assertEqual(len(verified), 1)
+        self.assertTrue(verified[0].endswith(self.mod.string_to_hex("42168")))
 
 
 if __name__ == "__main__":

@@ -9829,7 +9829,7 @@
       "manifest": {
         "anti_captcha": true,
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "35ec06653336d078ada2cd4ffc87d23de429a1056787dce006ccdfc72cdec034",
+        "bundle_sha256": "50ba086e740d253d4a21f8ee102f81958f5f0bf3dcde8085e81fe0dc4f8694c2",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -9863,7 +9863,7 @@
             },
             "request_delay_ms": {
               "default": 0,
-              "description": "Optional politeness delay between HTTP calls to srtku.com.",
+              "description": "Optional politeness delay between HTTP calls to zimuku.org.",
               "maximum": 5000,
               "minimum": 0,
               "title": "Delay between requests (ms)",
@@ -9883,11 +9883,11 @@
             }
           ]
         },
-        "description": "Scrapes Zimuku / srtku.com for Chinese and English movie and episode subtitles. Includes native Yunsuo image verification, no-image coordinate fallback, optional helper fallback, and host-side extraction of ZIP archives or direct subtitle downloads. Multilingual RAR/7z archives are skipped, since they cannot be language-selected host-side.",
+        "description": "Scrapes Zimuku (zimuku.org) for Chinese and English movie and episode subtitles. Includes native Yunsuo image verification, no-image coordinate fallback, optional helper fallback, and host-side extraction of ZIP/RAR/7z archives or direct subtitle downloads.",
         "entry_class": "ZimukuProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "4f8756e8d44539a6f338c515003b92484a46cf6657091e9a4d2daec575edbb8a",
+          "provider.py": "0a606b68b81c20e84fc1a747804fbcd90f81d8598fedfa4cd21eb5339c4b8de8",
           "yunsuo_templates.py": "abad0d629bb24b28c40f7dc5a0257660266e6be449fbd8cda81a044d26c4959d"
         },
         "languages": [
@@ -9916,7 +9916,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.12"
+        "version": "0.1.13"
       }
     }
   ],
