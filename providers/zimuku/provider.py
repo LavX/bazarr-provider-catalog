@@ -554,7 +554,7 @@ class ZimukuProvider:
                     continue
                 seen.add(key)
                 title_rows.append(row)
-                results.append(self._result(video, row))
+                results.append(self._result(video, row, requested=requested))
             if not title_rows:
                 for result_page in parse_search_results(search_response.content, video):
                     _sleep(config)
@@ -574,7 +574,7 @@ class ZimukuProvider:
                             continue
                         seen.add(key)
                         title_rows.append(row)
-                        results.append(self._result(video, row))
+                        results.append(self._result(video, row, requested=requested))
             # Stop searching additional alternative titles once a valid match
             # under one of the video's titles is found.
             if any(_title_in_entry(row.get("entry_title"), titles) for row in title_rows):
@@ -607,11 +607,11 @@ class ZimukuProvider:
         member, decision = _pick_archive_member(members, payload)
         return {"member": member, "decision": decision}
 
-    def _result(self, video, item):
+    def _result(self, video, item, requested=None):
         video = video or {}
         matches = derive_matches(video, item)
         score = compute_score(video, item)
-        language_payload = _language_payload(item["language"])
+        language_payload = _language_payload(item["language"], requested=requested)
         filename = f"zimuku.{_slug(item.get('release_info'))}.{item['language']}.zip"
         # Store episode (and season) so download() can pass episode for host-side
         # member selection by the Provider Hub.
@@ -844,7 +844,7 @@ def _language_code(language):
                 return "zho-TW"
             if script == "hans":
                 return "zho-CN"
-            country = (language.get("country") or "").strip().upper()
+            country = (language.get("country_alpha2") or language.get("country") or "").strip().upper()
             if country in {"TW", "HK", "MO"}:
                 return "zho-TW"
             if country in {"CN", "SG"}:
@@ -853,11 +853,13 @@ def _language_code(language):
     return ""
 
 
-def _language_payload(language):
+def _language_payload(language, requested=None):
     if language == "zho-TW":
-        return {"alpha3": "zho", "alpha2": "zh", "country": "TW"}
+        return {"alpha3": "zho", "alpha2": "zh", "country_alpha2": "TW"}
     if language == "zho-CN":
-        return {"alpha3": "zho", "alpha2": "zh", "country": "CN"}
+        if requested and "zho-CN" not in requested and "zho" in requested:
+            return {"alpha3": "zho", "alpha2": "zh"}
+        return {"alpha3": "zho", "alpha2": "zh", "country_alpha2": "CN"}
     if language == "zho":
         return {"alpha3": "zho", "alpha2": "zh"}
     return {"alpha3": "eng", "alpha2": "en"}
@@ -1371,7 +1373,7 @@ def _requested_chinese_variant(language):
             return "cht"
         if script == "hans":
             return "chs"
-        country = (language.get("country") or "").strip().upper()
+        country = (language.get("country_alpha2") or language.get("country") or "").strip().upper()
         return "cht" if country in {"TW", "HK", "MO"} else "chs"
     code = _language_code(language)
     if code == "zho-TW":

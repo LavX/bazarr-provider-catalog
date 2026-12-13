@@ -9829,7 +9829,7 @@
       "manifest": {
         "anti_captcha": true,
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "4a1616b4b27fc005875c1e7ee8f4dfedb0d52458e79cae1c9ee5e372aaa59377",
+        "bundle_sha256": "50ba086e740d253d4a21f8ee102f81958f5f0bf3dcde8085e81fe0dc4f8694c2",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -9887,7 +9887,7 @@
         "entry_class": "ZimukuProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "a2be76a9fddbac43ab183d57ab49ee8e2ec2b89f9006dfaa42e606640243437c",
+          "provider.py": "0a606b68b81c20e84fc1a747804fbcd90f81d8598fedfa4cd21eb5339c4b8de8",
           "yunsuo_templates.py": "abad0d629bb24b28c40f7dc5a0257660266e6be449fbd8cda81a044d26c4959d"
         },
         "languages": [

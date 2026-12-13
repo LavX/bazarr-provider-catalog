@@ -1044,6 +1044,81 @@ class ZimukuAnimeAndArchiveTests(unittest.TestCase):
             (gbk_bilingual, "pin"),
         )
 
+    def test_host_country_alpha2_language_abi_in_search_and_archive_selection(self):
+        provider = self.mod.ZimukuProvider()
+        search_url = "https://zimuku.org/search?q=Dune+2021"
+
+        def response_stub(url, timeout=30, referer=None, allow_redirects=True):
+            del timeout, referer, allow_redirects
+            if url != search_url:
+                raise AssertionError(f"unexpected URL: {url}")
+            return self.mod.HttpResponse(200, CURRENT_SEARCH_HTML, {}, search_url)
+
+        provider._http_get_response = response_stub
+        movie = {"kind": "movie", "title": "Dune", "year": 2021}
+
+        # Traditional Chinese request via host country_alpha2="TW".
+        tw_req = [{"alpha3": "zho", "alpha2": "zh", "country_alpha2": "TW"}]
+        tw_results = provider.search(movie, tw_req, {"request_delay_ms": 0})
+        self.assertEqual(len(tw_results), 1)
+        self.assertEqual(tw_results[0]["language"].get("country_alpha2"), "TW")
+        self.assertEqual(tw_results[0]["provider_payload"]["language"], "zho-TW")
+
+        # Plain Simplified Chinese request via host country_alpha2=None: zho-CN row emits
+        # plain {"alpha3": "zho", "alpha2": "zh"} (no country_alpha2) while keeping
+        # provider_payload["language"] == "zho-CN" for strict archive selection.
+        plain_req = [{"alpha3": "zho", "alpha2": "zh", "country_alpha2": None}]
+        plain_results = provider.search(movie, plain_req, {"request_delay_ms": 0})
+        by_payload_lang = {item["provider_payload"]["language"]: item for item in plain_results}
+        self.assertIn("zho-CN", by_payload_lang)
+        self.assertIn("zho-TW", by_payload_lang)
+        self.assertIsNone(by_payload_lang["zho-CN"]["language"].get("country_alpha2"))
+        self.assertEqual(by_payload_lang["zho-TW"]["language"].get("country_alpha2"), "TW")
+
+        # Explicit zho-CN request emits country_alpha2="CN".
+        cn_req = [{"alpha3": "zho", "alpha2": "zh", "country_alpha2": "CN"}]
+        cn_results = provider.search(movie, cn_req, {"request_delay_ms": 0})
+        self.assertEqual(len(cn_results), 1)
+        self.assertEqual(cn_results[0]["language"].get("country_alpha2"), "CN")
+        self.assertEqual(cn_results[0]["provider_payload"]["language"], "zho-CN")
+
+        # select_archive_member and _requested_chinese_variant respect country_alpha2.
+        members = ["Dune.2021.chs.srt", "Dune.2021.cht.srt"]
+        self.assertEqual(
+            self.mod._requested_chinese_variant({"alpha3": "zho", "alpha2": "zh", "country_alpha2": "TW"}),
+            "cht",
+        )
+        self.assertEqual(
+            self.mod._requested_chinese_variant({"alpha3": "zho", "alpha2": "zh", "country_alpha2": None}),
+            "chs",
+        )
+        self.assertEqual(
+            provider.select_archive_member({}, {"alpha3": "zho", "alpha2": "zh", "country_alpha2": "TW"}, members, {}),
+            {"member": "Dune.2021.cht.srt", "decision": "pin"},
+        )
+        self.assertEqual(
+            provider.select_archive_member({}, {"alpha3": "zho", "alpha2": "zh", "country_alpha2": None}, members, {}),
+            {"member": "Dune.2021.chs.srt", "decision": "pin"},
+        )
+        self.assertEqual(
+            provider.select_archive_member(
+                by_payload_lang["zho-CN"]["provider_payload"],
+                {"alpha3": "zho", "alpha2": "zh", "country_alpha2": None},
+                members,
+                {},
+            ),
+            {"member": "Dune.2021.chs.srt", "decision": "pin"},
+        )
+        self.assertEqual(
+            provider.select_archive_member(
+                tw_results[0]["provider_payload"],
+                {"alpha3": "zho", "alpha2": "zh", "country_alpha2": "TW"},
+                members,
+                {},
+            ),
+            {"member": "Dune.2021.cht.srt", "decision": "pin"},
+        )
+
 
 class ZimukuAntiCaptchaCooldownTests(unittest.TestCase):
     def setUp(self):
