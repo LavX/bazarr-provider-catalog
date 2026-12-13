@@ -136,6 +136,96 @@ class TsukiHimeProviderTests(unittest.TestCase):
         )
         self.assertTrue({"series", "season", "episode", "year"}.issubset(result["matches"]))
 
+    def test_later_season_matches_year_of_the_series(self):
+        # AniDB release_year is per season (2026 for season 3), while the series year is 2023.
+        video = {
+            "kind": "episode",
+            "series": "The Apothecary Diaries",
+            "season": 3,
+            "episode": 5,
+            "year": 2023,
+            "series_anidb_id": 19444,
+            "series_anidb_episode_id": 99001,
+            "series_anidb_episode_no": 5,
+            "name": "The Apothecary Diaries (2023) - S03E05 - The White-Snake Immortal [WEBDL-1080p].mkv",
+        }
+        release = "[Erai-raws] Kusuriya no Hitorigoto 3rd Season - 05 [1080p CR WEB-DL AVC AAC][MultiSub]"
+        responses = {
+            f"{API}/animes/anidb/19444": _json({"id": 9779, "release_year": 2026}),
+            f"{API}/animes/9779/episodes/5": _json(
+                {
+                    "results": [
+                        {
+                            "id": 401,
+                            "name": release,
+                            "state": "completed",
+                            "sublangs": ["es-ES"],
+                            "source_date": 1,
+                        }
+                    ]
+                }
+            ),
+            f"{API}/torrents/401": _json(
+                {
+                    "files": [
+                        {
+                            "filename": f"{release}.mkv",
+                            "attachments": [_attachment(325935, "es-ES", "ass", name="Spanish (Spain)")],
+                        }
+                    ]
+                }
+            ),
+        }
+        provider, _ = self._provider(responses)
+
+        results = provider.search(video, [{"alpha3": "spa", "alpha2": "es"}], {})
+
+        self.assertEqual(len(results), 1)
+        self.assertTrue({"series", "season", "episode", "year"}.issubset(results[0]["matches"]))
+        self.assertEqual(results[0]["score"], 85)
+
+    def test_movie_with_other_release_year_does_not_match_year(self):
+        video = {
+            "kind": "movie",
+            "title": "Summer Pockets Omnibus",
+            "year": 2025,
+            "anilist_id": 195230,
+            "name": "Summer.Pockets.Omnibus.2025.mkv",
+        }
+        responses = {
+            f"{API}/animes/anilist/195230": _json({"id": 400, "release_year": 2024}),
+            f"{API}/animes/400": _json(
+                {
+                    "results": [
+                        {
+                            "id": 402,
+                            "name": "Summer Pockets Omnibus",
+                            "state": "completed",
+                            "sublangs": ["en"],
+                            "source_date": 1,
+                        }
+                    ]
+                }
+            ),
+            f"{API}/torrents/402": _json(
+                {
+                    "files": [
+                        {
+                            "filename": "Summer Pockets Omnibus.mkv",
+                            "attachments": [_attachment(1, "en", "ass")],
+                        }
+                    ]
+                }
+            ),
+        }
+        provider, _ = self._provider(responses)
+
+        results = provider.search(video, [{"alpha3": "eng", "alpha2": "en"}], {})
+
+        self.assertEqual(len(results), 1)
+        self.assertNotIn("year", results[0]["matches"])
+        self.assertEqual(results[0]["score"], 75)
+
     def test_movie_search_uses_anilist_id_and_selects_the_best_file(self):
         video = {
             "kind": "movie",

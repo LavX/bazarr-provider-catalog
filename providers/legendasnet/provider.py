@@ -167,23 +167,23 @@ class LegendasNetProvider:
     def _search_response(self, video, config):
         if video.get("kind") == "episode":
             url = f"{API_URL}/search/tv"
-            body = {
+            params = {
                 "page": 1,
                 "per_page": 25,
                 "tv_episode": _int_or_none(video.get("episode")),
                 "tv_season": _int_or_none(video.get("season")),
             }
-            imdb_id = _text(video.get("series_imdb_id"))
-            if imdb_id:
-                body["imdb_id"] = imdb_id
+            tmdb_id = _tmdb_id(video.get("series_tmdb_id"))
+            if tmdb_id:
+                params["tmdb_id"] = tmdb_id
             else:
-                body["name"] = _text(video.get("series"))
-            return self._api_search_response(url, body, config)
+                params["name"] = _text(video.get("series"))
+            return self._api_search_response(url, params, config)
         name = next(iter(_movie_search_names(video)), _text(video.get("title")))
         return self._movie_search_response(video, config, name)
 
     def _movie_search_responses(self, video, config):
-        if _text(video.get("imdb_id")):
+        if _tmdb_id(video.get("tmdb_id")):
             yield self._movie_search_response(video, config, None)
             return
         for name in _movie_search_names(video):
@@ -191,25 +191,27 @@ class LegendasNetProvider:
 
     def _movie_search_response(self, video, config, name):
         url = f"{API_URL}/search/movie"
-        body = {
+        params = {
             "page": 1,
             "per_page": 25,
         }
-        imdb_id = _text(video.get("imdb_id"))
-        if imdb_id:
-            body["imdb_id"] = imdb_id
+        tmdb_id = _tmdb_id(video.get("tmdb_id"))
+        if tmdb_id:
+            params["tmdb_id"] = tmdb_id
         elif name:
-            body["name"] = name
-        return self._api_search_response(url, body, config)
+            params["name"] = name
+        return self._api_search_response(url, params, config)
 
-    def _api_search_response(self, url, body, config):
+    def _api_search_response(self, url, params, config):
         _sleep(config)
+        query = urllib.parse.urlencode(
+            [(key, value) for key, value in (params or {}).items() if value is not None]
+        )
+        search_url = f"{url}?{query}" if query else url
         response = self._authenticated_request(
-            lambda: self._http_json(
-                "GET",
-                url,
+            lambda: self._http_get(
+                search_url,
                 headers=self._headers(config),
-                json_body=body,
                 timeout=HTTP_TIMEOUT_SECONDS,
             ),
             config,
@@ -609,6 +611,15 @@ def _text(value):
     if isinstance(value, str):
         return html.unescape(value).strip()
     return str(value).strip()
+
+
+def _tmdb_id(value):
+    if isinstance(value, bool):
+        return ""
+    text = _text(value)
+    if not text or text == "0":
+        return ""
+    return text
 
 
 def _int_or_none(value):

@@ -119,7 +119,24 @@ class WhisperAIProviderSearchTests(unittest.TestCase):
         self.assertEqual(candidate["provider_payload"]["task"], "translate")
         self.assertEqual(candidate["provider_payload"]["input_language"], "jpn")
         self.assertEqual(candidate["provider_payload"]["output_language"], "eng")
-        self.assertEqual(candidate["matches"], ["title"])
+        self.assertEqual(candidate["matches"], ["title", "year"])
+
+    def test_search_matches_movie_title_and_year_and_episode_series_season_episode(self):
+        provider = self.mod.WhisperAIProvider(path_exists=lambda path: True)
+
+        movie_results = provider.search(VIDEO, [{"alpha3": "eng", "alpha2": "en"}], CONFIG)
+        self.assertEqual(movie_results[0]["matches"], ["title", "year"])
+
+        episode = {
+            "kind": "episode",
+            "series": "Example Show",
+            "season": 1,
+            "episode": 2,
+            "audio_languages": ["jpn"],
+            "original_path": "/media/Example.Show.S01E02.mkv",
+        }
+        episode_results = provider.search(episode, [{"alpha3": "eng", "alpha2": "en"}], CONFIG)
+        self.assertEqual(episode_results[0]["matches"], ["series", "season", "episode"])
 
     def test_search_returns_normal_subtitle_variant_for_hi_or_forced_request(self):
         provider = self.mod.WhisperAIProvider(path_exists=lambda path: True)

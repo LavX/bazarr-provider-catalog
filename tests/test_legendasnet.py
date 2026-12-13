@@ -6,6 +6,7 @@ import json
 import socket
 import unittest
 import urllib.error
+import urllib.parse
 import zipfile
 from pathlib import Path
 
@@ -60,28 +61,34 @@ class LegendasNetSearchTests(unittest.TestCase):
         provider = self.mod.LegendasNetProvider()
         calls = []
 
-        def request(method, url, headers=None, json_body=None, timeout=30):
-            del timeout
-            calls.append((method, url, dict(headers or {}), dict(json_body or {})))
+        def post_login(method, url, headers=None, json_body=None, timeout=30):
+            del headers, timeout
+            calls.append((method, url, dict(json_body or {})))
             if url.endswith("/login"):
                 self.assertEqual(method, "POST")
                 self.assertEqual(json_body, {"email": "user", "password": "pass"})
                 return self.mod.HttpResponse(200, _fixture("legendasnet_login.json"), {})
-            if url.endswith("/search/movie"):
-                self.assertEqual(method, "GET")
-                self.assertEqual(headers["Authorization"], "Bearer unit-token")
-                self.assertEqual(
-                    json_body,
-                    {
-                        "page": 1,
-                        "per_page": 25,
-                        "imdb_id": "tt1160419",
-                    },
-                )
-                return self.mod.HttpResponse(200, _fixture("legendasnet_search_dune.json"), {})
             raise AssertionError(url)
 
-        provider._http_json = request
+        def get_search(url, headers=None, timeout=30):
+            del timeout
+            parts = urllib.parse.urlsplit(url)
+            qs = urllib.parse.parse_qs(parts.query)
+            calls.append(("GET", parts.path, qs))
+            self.assertEqual(parts.path, "/api/v1/search/movie")
+            self.assertEqual(headers["Authorization"], "Bearer unit-token")
+            self.assertEqual(
+                qs,
+                {
+                    "page": ["1"],
+                    "per_page": ["25"],
+                    "tmdb_id": ["438631"],
+                },
+            )
+            return self.mod.HttpResponse(200, _fixture("legendasnet_search_dune.json"), {})
+
+        provider._http_json = post_login
+        provider._http_get = get_search
         results = provider.search(
             _json_fixture("legendasnet_video_dune_2021.json"),
             [{"alpha3": "por", "alpha2": "pt", "country": "BR"}],
@@ -89,6 +96,7 @@ class LegendasNetSearchTests(unittest.TestCase):
         )
 
         self.assertEqual(calls[0][0], "POST")
+        self.assertEqual(calls[1][0], "GET")
         self.assertEqual(len(results), 2)
         self.assertEqual(results[0]["provider"], "legendasnet")
         self.assertEqual(results[0]["language"], {"alpha3": "por", "alpha2": "pt", "country_alpha2": "BR", "hi": False, "forced": False})
@@ -103,15 +111,20 @@ class LegendasNetSearchTests(unittest.TestCase):
     def test_movie_search_accepts_provider_hub_country_alpha2_language_payload(self):
         provider = self.mod.LegendasNetProvider()
 
-        def request(method, url, headers=None, json_body=None, timeout=30):
+        def post_login(method, url, headers=None, json_body=None, timeout=30):
             del method, headers, json_body, timeout
             if url.endswith("/login"):
                 return self.mod.HttpResponse(200, _fixture("legendasnet_login.json"), {})
-            if url.endswith("/search/movie"):
+            raise AssertionError(url)
+
+        def get_search(url, headers=None, timeout=30):
+            del headers, timeout
+            if "/search/movie?" in url:
                 return self.mod.HttpResponse(200, _fixture("legendasnet_search_dune.json"), {})
             raise AssertionError(url)
 
-        provider._http_json = request
+        provider._http_json = post_login
+        provider._http_get = get_search
         results = provider.search(
             _json_fixture("legendasnet_video_dune_2021.json"),
             [{"alpha3": "por", "alpha2": "pt", "country_alpha2": "BR"}],
@@ -120,57 +133,69 @@ class LegendasNetSearchTests(unittest.TestCase):
 
         self.assertEqual(len(results), 2)
 
-    def test_movie_search_falls_back_to_alternative_title_when_primary_is_empty(self):
+    def test_movie_search_falls_back_to_title_and_alternative_when_tmdb_id_missing(self):
         provider = self.mod.LegendasNetProvider()
-        searched_names = []
+        searched_queries = []
         video = _json_fixture("legendasnet_video_dune_2021.json")
-        video.pop("imdb_id")
+        # Keep imdb_id present to prove Legendas.net ignores imdb_id and falls back to title.
+        video.pop("tmdb_id")
 
-        def request(method, url, headers=None, json_body=None, timeout=30):
-            del method, headers, timeout
+        def post_login(method, url, headers=None, json_body=None, timeout=30):
+            del method, headers, json_body, timeout
             if url.endswith("/login"):
                 return self.mod.HttpResponse(200, _fixture("legendasnet_login.json"), {})
-            if url.endswith("/search/movie"):
-                searched_names.append(json_body["name"])
-                if json_body["name"] == "Dune: Part One":
-                    return self.mod.HttpResponse(200, b'{"success": true, "movies": []}', {})
-                if json_body["name"] == "Dune":
-                    return self.mod.HttpResponse(200, _fixture("legendasnet_search_dune.json"), {})
             raise AssertionError(url)
 
-        provider._http_json = request
+        def get_search(url, headers=None, timeout=30):
+            del headers, timeout
+            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+            self.assertNotIn("imdb_id", qs)
+            self.assertNotIn("tmdb_id", qs)
+            searched_queries.append(qs["name"][0])
+            if qs["name"][0] == "Dune: Part One":
+                return self.mod.HttpResponse(200, b'{"success": true, "movies": []}', {})
+            if qs["name"][0] == "Dune":
+                return self.mod.HttpResponse(200, _fixture("legendasnet_search_dune.json"), {})
+            raise AssertionError(url)
+
+        provider._http_json = post_login
+        provider._http_get = get_search
         results = provider.search(
             video,
             [{"alpha3": "por", "alpha2": "pt", "country_alpha2": "BR"}],
             {"username": "user", "password": "pass"},
         )
 
-        self.assertEqual(searched_names, ["Dune: Part One", "Dune"])
+        self.assertEqual(searched_queries, ["Dune: Part One", "Dune"])
         self.assertEqual(len(results), 2)
 
-    def test_episode_search_filters_requested_episode(self):
+    def test_episode_search_uses_series_tmdb_id_as_query_params_and_filters_episode(self):
         provider = self.mod.LegendasNetProvider()
 
-        def request(method, url, headers=None, json_body=None, timeout=30):
-            del headers, timeout
+        def post_login(method, url, headers=None, json_body=None, timeout=30):
+            del method, headers, json_body, timeout
             if url.endswith("/login"):
                 return self.mod.HttpResponse(200, _fixture("legendasnet_login.json"), {})
-            if url.endswith("/search/tv"):
-                self.assertEqual(method, "GET")
-                self.assertEqual(
-                    json_body,
-                    {
-                        "page": 1,
-                        "per_page": 25,
-                        "tv_episode": 1,
-                        "tv_season": 1,
-                        "imdb_id": "tt7366338",
-                    },
-                )
-                return self.mod.HttpResponse(200, _fixture("legendasnet_search_chernobyl.json"), {})
             raise AssertionError(url)
 
-        provider._http_json = request
+        def get_search(url, headers=None, timeout=30):
+            del headers, timeout
+            parts = urllib.parse.urlsplit(url)
+            self.assertEqual(parts.path, "/api/v1/search/tv")
+            self.assertEqual(
+                urllib.parse.parse_qs(parts.query),
+                {
+                    "page": ["1"],
+                    "per_page": ["25"],
+                    "tv_episode": ["1"],
+                    "tv_season": ["1"],
+                    "tmdb_id": ["87108"],
+                },
+            )
+            return self.mod.HttpResponse(200, _fixture("legendasnet_search_chernobyl.json"), {})
+
+        provider._http_json = post_login
+        provider._http_get = get_search
         results = provider.search(
             _json_fixture("legendasnet_video_chernobyl_s01e01.json"),
             [{"alpha3": "por-BR"}],
@@ -187,22 +212,28 @@ class LegendasNetSearchTests(unittest.TestCase):
         self.assertIn("season", results[0]["matches"])
         self.assertIn("episode", results[0]["matches"])
 
-    def test_episode_search_uses_series_name_when_imdb_id_is_missing(self):
+    def test_episode_search_falls_back_to_series_name_when_tmdb_id_is_missing(self):
         provider = self.mod.LegendasNetProvider()
         video = _json_fixture("legendasnet_video_chernobyl_s01e01.json")
-        video.pop("series_imdb_id")
-        search_bodies = []
+        # Keep series_imdb_id present to prove Legendas.net falls back to series name without series_tmdb_id.
+        video.pop("series_tmdb_id")
+        search_queries = []
 
-        def request(method, url, headers=None, json_body=None, timeout=30):
-            del method, headers, timeout
+        def post_login(method, url, headers=None, json_body=None, timeout=30):
+            del method, headers, json_body, timeout
             if url.endswith("/login"):
                 return self.mod.HttpResponse(200, _fixture("legendasnet_login.json"), {})
-            if url.endswith("/search/tv"):
-                search_bodies.append(dict(json_body or {}))
-                return self.mod.HttpResponse(200, _fixture("legendasnet_search_chernobyl.json"), {})
             raise AssertionError(url)
 
-        provider._http_json = request
+        def get_search(url, headers=None, timeout=30):
+            del headers, timeout
+            parts = urllib.parse.urlsplit(url)
+            self.assertEqual(parts.path, "/api/v1/search/tv")
+            search_queries.append(urllib.parse.parse_qs(parts.query))
+            return self.mod.HttpResponse(200, _fixture("legendasnet_search_chernobyl.json"), {})
+
+        provider._http_json = post_login
+        provider._http_get = get_search
         results = provider.search(
             video,
             [{"alpha3": "por-BR"}],
@@ -210,47 +241,53 @@ class LegendasNetSearchTests(unittest.TestCase):
         )
 
         self.assertEqual(
-            search_bodies,
-            [{"name": "Chernobyl", "page": 1, "per_page": 25, "tv_episode": 1, "tv_season": 1}],
+            search_queries,
+            [{"name": ["Chernobyl"], "page": ["1"], "per_page": ["25"], "tv_episode": ["1"], "tv_season": ["1"]}],
         )
         self.assertEqual([item["provider_payload"]["file_id"] for item in results], [201])
 
-    def test_search_uses_only_imdb_id_when_movie_id_is_available(self):
+    def test_search_uses_only_tmdb_id_when_movie_tmdb_id_is_available(self):
         provider = self.mod.LegendasNetProvider()
-        search_bodies = []
+        search_queries = []
 
-        def request(method, url, headers=None, json_body=None, timeout=30):
-            del method, headers, timeout
+        def post_login(method, url, headers=None, json_body=None, timeout=30):
+            del method, headers, json_body, timeout
             if url.endswith("/login"):
                 return self.mod.HttpResponse(200, _fixture("legendasnet_login.json"), {})
-            if url.endswith("/search/movie"):
-                search_bodies.append(dict(json_body or {}))
-                return self.mod.HttpResponse(200, _fixture("legendasnet_search_dune.json"), {})
             raise AssertionError(url)
 
-        provider._http_json = request
+        def get_search(url, headers=None, timeout=30):
+            del headers, timeout
+            search_queries.append(urllib.parse.parse_qs(urllib.parse.urlsplit(url).query))
+            return self.mod.HttpResponse(200, _fixture("legendasnet_search_dune.json"), {})
+
+        provider._http_json = post_login
+        provider._http_get = get_search
         provider.search(
             _json_fixture("legendasnet_video_dune_2021.json"),
             [{"alpha3": "por-BR"}],
             {"username": "user", "password": "pass"},
         )
 
-        self.assertEqual(search_bodies, [{"page": 1, "per_page": 25, "imdb_id": "tt1160419"}])
+        self.assertEqual(search_queries, [{"page": ["1"], "per_page": ["25"], "tmdb_id": ["438631"]}])
 
-    def test_search_uses_only_series_imdb_id_when_episode_id_is_available(self):
+    def test_search_uses_only_series_tmdb_id_when_episode_tmdb_id_is_available(self):
         provider = self.mod.LegendasNetProvider()
-        search_bodies = []
+        search_queries = []
 
-        def request(method, url, headers=None, json_body=None, timeout=30):
-            del method, headers, timeout
+        def post_login(method, url, headers=None, json_body=None, timeout=30):
+            del method, headers, json_body, timeout
             if url.endswith("/login"):
                 return self.mod.HttpResponse(200, _fixture("legendasnet_login.json"), {})
-            if url.endswith("/search/tv"):
-                search_bodies.append(dict(json_body or {}))
-                return self.mod.HttpResponse(200, _fixture("legendasnet_search_chernobyl.json"), {})
             raise AssertionError(url)
 
-        provider._http_json = request
+        def get_search(url, headers=None, timeout=30):
+            del headers, timeout
+            search_queries.append(urllib.parse.parse_qs(urllib.parse.urlsplit(url).query))
+            return self.mod.HttpResponse(200, _fixture("legendasnet_search_chernobyl.json"), {})
+
+        provider._http_json = post_login
+        provider._http_get = get_search
         provider.search(
             _json_fixture("legendasnet_video_chernobyl_s01e01.json"),
             [{"alpha3": "por-BR"}],
@@ -258,9 +295,45 @@ class LegendasNetSearchTests(unittest.TestCase):
         )
 
         self.assertEqual(
-            search_bodies,
-            [{"page": 1, "per_page": 25, "tv_episode": 1, "tv_season": 1, "imdb_id": "tt7366338"}],
+            search_queries,
+            [{"page": ["1"], "per_page": ["25"], "tv_episode": ["1"], "tv_season": ["1"], "tmdb_id": ["87108"]}],
         )
+
+    def test_search_handles_null_release_name_and_uses_item_tmdb_id_for_page_link(self):
+        provider = self.mod.LegendasNetProvider()
+        tv_payload = json.dumps(
+            {
+                "tv_shows": [
+                    {
+                        "id": 10,
+                        "path": "/api/v1/download/tv/21/10/show.srt?movie_id=21&legenda_id=10",
+                        "tmdb_id": 21,
+                        "name": "Show",
+                        "season": 1,
+                        "episode": 2,
+                        "release_name": None,
+                        "uploader": "someone",
+                    }
+                ],
+                "page": 1,
+                "per_page": 25,
+                "has_more": False,
+            }
+        ).encode("utf-8")
+        provider._http_json = lambda method, url, headers=None, json_body=None, timeout=30: self.mod.HttpResponse(
+            200, _fixture("legendasnet_login.json"), {}
+        )
+        provider._http_get = lambda url, headers=None, timeout=30: self.mod.HttpResponse(200, tv_payload, {})
+
+        results = provider.search(
+            {"kind": "episode", "series": "Show", "season": 1, "episode": 2, "series_tmdb_id": 21},
+            [{"alpha3": "por-BR"}],
+            {"username": "user", "password": "pass"},
+        )
+
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["page_link"], "https://legendas.net/tv_legenda?movie_id=21&legenda_id=10")
+        self.assertEqual(results[0]["release_info"], "Legendas.net subtitle")
 
     def test_search_reauthenticates_once_after_expired_access_token(self):
         provider = self.mod.LegendasNetProvider()
@@ -268,13 +341,17 @@ class LegendasNetSearchTests(unittest.TestCase):
         login_calls = []
         search_authorizations = []
 
-        def request(method, url, headers=None, json_body=None, timeout=30):
-            del method, timeout
+        def post_login(method, url, headers=None, json_body=None, timeout=30):
+            del method, headers, json_body, timeout
             if url.endswith("/login"):
                 login_calls.append(1)
                 token = login_tokens[len(login_calls) - 1]
                 return self.mod.HttpResponse(200, json.dumps({"access_token": token}).encode(), {})
-            if url.endswith("/search/movie"):
+            raise AssertionError(url)
+
+        def get_search(url, headers=None, timeout=30):
+            del timeout
+            if "/search/movie?" in url:
                 authorization = (headers or {}).get("Authorization")
                 search_authorizations.append(authorization)
                 if authorization == "Bearer old-token":
@@ -282,7 +359,8 @@ class LegendasNetSearchTests(unittest.TestCase):
                 return self.mod.HttpResponse(200, _fixture("legendasnet_search_dune.json"), {})
             raise AssertionError(url)
 
-        provider._http_json = request
+        provider._http_json = post_login
+        provider._http_get = get_search
         results = provider.search(
             _json_fixture("legendasnet_video_dune_2021.json"),
             [{"alpha3": "por-BR"}],
@@ -298,8 +376,8 @@ class LegendasNetSearchTests(unittest.TestCase):
         login_calls = []
         search_calls = []
 
-        def request(method, url, headers=None, json_body=None, timeout=30):
-            del method, headers, timeout
+        def post_login(method, url, headers=None, json_body=None, timeout=30):
+            del method, headers, json_body, timeout
             if url.endswith("/login"):
                 login_calls.append(1)
                 return self.mod.HttpResponse(
@@ -307,13 +385,18 @@ class LegendasNetSearchTests(unittest.TestCase):
                     json.dumps({"access_token": f"token-{len(login_calls)}"}).encode(),
                     {},
                 )
-            if url.endswith("/search/movie"):
+            raise AssertionError(url)
+
+        def get_search(url, headers=None, timeout=30):
+            del headers, timeout
+            if "/search/movie?" in url:
                 search_calls.append(1)
                 status = 401 if len(search_calls) == 1 else 403
                 return self.mod.HttpResponse(status, b"invalid token", {})
             raise AssertionError(url)
 
-        provider._http_json = request
+        provider._http_json = post_login
+        provider._http_get = get_search
         with self.assertRaisesRegex(PermissionError, "token"):
             provider.search(
                 _json_fixture("legendasnet_video_dune_2021.json"),
@@ -329,19 +412,24 @@ class LegendasNetSearchTests(unittest.TestCase):
         login_calls = []
         search_calls = []
 
-        def request(method, url, headers=None, json_body=None, timeout=30):
-            del method, headers, timeout
+        def post_login(method, url, headers=None, json_body=None, timeout=30):
+            del method, headers, json_body, timeout
             if url.endswith("/login"):
                 login_calls.append(1)
                 status = 200 if len(login_calls) == 1 else 401
                 body = json.dumps({"access_token": "old-token"}).encode() if status == 200 else b"invalid credentials"
                 return self.mod.HttpResponse(status, body, {})
-            if url.endswith("/search/movie"):
+            raise AssertionError(url)
+
+        def get_search(url, headers=None, timeout=30):
+            del headers, timeout
+            if "/search/movie?" in url:
                 search_calls.append(1)
                 return self.mod.HttpResponse(401, b"expired", {})
             raise AssertionError(url)
 
-        provider._http_json = request
+        provider._http_json = post_login
+        provider._http_get = get_search
         with self.assertRaisesRegex(PermissionError, "username or password"):
             provider.search(
                 _json_fixture("legendasnet_video_dune_2021.json"),
@@ -356,8 +444,9 @@ class LegendasNetSearchTests(unittest.TestCase):
         provider = self.mod.LegendasNetProvider()
         provider._http_json = lambda method, url, headers=None, json_body=None, timeout=30: (
             self.mod.HttpResponse(200, _fixture("legendasnet_login.json"), {})
-            if url.endswith("/login")
-            else self.mod.HttpResponse(200, b'{"success": false, "error": "not found"}', {})
+        )
+        provider._http_get = lambda url, headers=None, timeout=30: (
+            self.mod.HttpResponse(200, b'{"success": false, "error": "not found"}', {})
         )
 
         results = provider.search(
@@ -848,6 +937,38 @@ class LegendasNetTransportRetryTests(unittest.TestCase):
         self.assertEqual(response.body, b'{"access_token": "unit-token"}')
         self.assertEqual(calls["count"], 2)
         self.assertEqual(len(self.slept), 1)
+
+    def test_search_sends_get_query_string_without_json_body_or_content_type(self):
+        provider = self.mod.LegendasNetProvider()
+        captured = []
+
+        def fake_urlopen(request, timeout=None):
+            del timeout
+            captured.append(request)
+            if request.full_url.endswith("/login"):
+                return _FakeUrlopenResponse(200, _fixture("legendasnet_login.json"), {})
+            return _FakeUrlopenResponse(200, _fixture("legendasnet_search_dune.json"), {})
+
+        self.mod.urllib.request.urlopen = fake_urlopen
+        results = provider.search(
+            _json_fixture("legendasnet_video_dune_2021.json"),
+            [{"alpha3": "por-BR"}],
+            {"username": "user", "password": "pass"},
+        )
+
+        self.assertEqual(len(results), 2)
+        self.assertEqual(len(captured), 2)
+        search_req = captured[1]
+        self.assertEqual(search_req.get_method(), "GET")
+        self.assertIsNone(search_req.data)
+        self.assertNotIn("Content-type", search_req.headers)
+        self.assertNotIn("Content-Type", search_req.headers)
+        parts = urllib.parse.urlsplit(search_req.full_url)
+        self.assertEqual(parts.path, "/api/v1/search/movie")
+        self.assertEqual(
+            urllib.parse.parse_qs(parts.query),
+            {"page": ["1"], "per_page": ["25"], "tmdb_id": ["438631"]},
+        )
 
 
 if __name__ == "__main__":

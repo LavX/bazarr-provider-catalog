@@ -122,6 +122,64 @@ class SubsynchroParserTests(unittest.TestCase):
         self.assertIn("title", rows[0]["matches"])
         self.assertIn("year", rows[0]["matches"])
 
+    def test_title_matches_requires_exact_for_short_and_whole_word_phrase_otherwise(self):
+        cases = [
+            ("Up", "Up", True),
+            ("Up", "Upgrade", False),
+            ("Up", "Up in the Air", False),
+            ("It", "It", True),
+            ("It", "It Follows", False),
+            ("Her", "Her", True),
+            ("Her", "Herself", False),
+            ("Dune", "Dune", True),
+            ("Dune", "Dune Part Two", False),
+            ("Matrix", "The Matrix", True),
+            ("Matrix", "The Matrix Reloaded", True),
+            ("Matrix", "Matrixxx", False),
+            ("The Matrix", "Matrix The", False),
+            ("Terminator", "Terminator 2: Judgment Day", True),
+            ("Terminator", "Exterminator", False),
+            ("Spider-Man", "Spider Man", True),
+            ("Inception", "Inception", True),
+            ("", "Inception", False),
+            ("Inception", "", False),
+        ]
+        for video_title, candidate, expected in cases:
+            with self.subTest(video_title=video_title, candidate=candidate):
+                self.assertIs(self.mod._title_matches(video_title, candidate), expected)
+
+    def test_legacy_ajax_rejects_short_title_false_positives_and_matches_original_title(self):
+        body = json.dumps(
+            {
+                "status": 200,
+                "data": [
+                    {
+                        "titre": "Upgrade",
+                        "titre_original": "Upgrade",
+                        "release": "Upgrade.2009.1080p.BluRay-GRP",
+                        "filename": "Upgrade.2009.srt",
+                        "telechargement": "https://www.subsynchro.com/download.php?id=10",
+                    },
+                    {
+                        "titre": "La-haut",
+                        "titre_original": "Up",
+                        "release": "Up.2009.1080p.BluRay-SPARKS",
+                        "filename": "Up.2009.srt",
+                        "telechargement": "https://www.subsynchro.com/download.php?id=11",
+                    },
+                ],
+            }
+        ).encode("utf-8")
+        video = {"kind": "movie", "title": "Up", "year": 2009}
+
+        rows = self.mod.parse_legacy_ajax_results(body, video)
+        provider = self.mod.SubsynchroProvider()
+
+        self.assertEqual(rows[0]["matches"], [])
+        self.assertEqual(provider._result(video, rows[0])["matches"], [])
+        self.assertEqual(rows[1]["matches"], ["title", "year"])
+        self.assertEqual(provider._result(video, rows[1])["matches"], ["title", "year"])
+
 
 class SubsynchroProviderTests(unittest.TestCase):
     def setUp(self):
@@ -218,6 +276,61 @@ class SubsynchroProviderTests(unittest.TestCase):
         ranked = self.mod._rank_film_pages({"kind": "movie", "title": "Dune", "year": 1984}, pages)
 
         self.assertEqual(ranked, [])
+
+    def test_short_title_html_search_skips_unrelated_films_even_with_same_year(self):
+        list_page = b"""
+        <ul>
+          <li class="col2" title="Upgrade"><h2><a href="2009/9999-upgrade.html">Upgrade</a></h2></li>
+          <li class="col2" title="Up in the Air"><h2><a href="2009/9998-up-in-the-air.html">Up in the Air</a></h2></li>
+          <li class="col2" title="Up"><h2><a href="2009/1-up.html">Up</a></h2></li>
+        </ul>
+        """
+        up_film = b"""
+        <h1><strong>Up</strong> <a href="2009.html"><span>, realise en </span> 2009</a></h1>
+        <table class="liste_release">
+          <tr id="release_55" class="ligne fichier_1" data-format="bluray">
+            <td class="col3"><a href="2009/up/up-2009-1080p-sparks.html" title="Up.2009.1080p.BluRay-SPARKS">Up</a></td>
+          </tr>
+        </table>
+        """
+        up_release = b"""
+        <article id="fichier_77">
+          <h4><a href="#">Up.2009.1080p.BluRay-SPARKS.srt</a></h4>
+          <a class="telecharger" href="telecharger-le-fichier-77-up.html">Telecharger</a>
+        </article>
+        """
+        calls = []
+        responses = {
+            self.mod.SEARCH_URL: list_page,
+            "https://www.subsynchro.com/2009/1-up.html": up_film,
+            "https://www.subsynchro.com/2009/up/up-2009-1080p-sparks.html": up_release,
+        }
+        provider = self.mod.SubsynchroProvider()
+
+        def stub(url, data=None, timeout=15, referer=None):
+            del data, timeout, referer
+            calls.append(url)
+            if url not in responses:
+                raise AssertionError(f"unexpected URL: {url}")
+            return responses[url]
+
+        provider._http_request = stub
+        results = provider.search(
+            {"kind": "movie", "title": "Up", "year": 2009},
+            [{"alpha3": "fra", "alpha2": "fr"}],
+            {"request_delay_ms": 0},
+        )
+
+        self.assertEqual(
+            calls,
+            [
+                self.mod.SEARCH_URL,
+                "https://www.subsynchro.com/2009/1-up.html",
+                "https://www.subsynchro.com/2009/up/up-2009-1080p-sparks.html",
+            ],
+        )
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["matches"], ["title", "year"])
 
     def test_search_rejects_redirected_film_page_with_wrong_year(self):
         provider = self.mod.SubsynchroProvider()

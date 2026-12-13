@@ -26,6 +26,7 @@ MAX_RELEASE_PAGES = 8
 SUPPORTED_LANGUAGES = {"fra": "fr"}
 ALPHA2_TO_ALPHA3 = {value: key for key, value in SUPPORTED_LANGUAGES.items()}
 SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".vtt", ".sub")
+SHORT_TITLE_LENGTH = 5
 
 _ANCHOR_RE = re.compile(rb"<a\b(?P<attrs>[^>]*)>(?P<label>.*?)</a>", re.I | re.S)
 _ANCHOR_OPEN_RE = re.compile(rb"<a\b(?P<attrs>[^>]*)>", re.I | re.S)
@@ -146,20 +147,18 @@ def parse_legacy_ajax_results(body, video=None):
         download_url = _coerce_text(item.get("telechargement"))
         if not download_url:
             continue
-        title_text = " ".join(
-            _coerce_text(item.get(key)) or "" for key in ("titre", "titre_original")
-        )
+        titles = [_coerce_text(item.get("titre")), _coerce_text(item.get("titre_original"))]
         matches = []
         wanted_title = _coerce_text((video or {}).get("title"))
         wanted_year = _safe_int((video or {}).get("year"))
-        if wanted_title and _normalize(wanted_title) in _normalize(title_text):
+        if wanted_title and any(_title_matches(wanted_title, title) for title in titles):
             matches.append("title")
             if wanted_year is not None:
                 matches.append("year")
         rows.append(
             {
                 "file_id": _stable_id(download_url),
-                "movie_title": wanted_title or _coerce_text(item.get("titre")) or "",
+                "movie_title": _coerce_text(item.get("titre")) or _coerce_text(item.get("titre_original")) or "",
                 "movie_year": _safe_int((video or {}).get("year")),
                 "release_id": "",
                 "release_info": release_info,
@@ -175,13 +174,23 @@ def parse_legacy_ajax_results(body, video=None):
     return rows
 
 
-def derive_matches(video, candidate_title, candidate_year=None):
+def _title_matches(video_title, candidate):
+    wanted = _normalize(_coerce_text(video_title))
+    found = _normalize(_coerce_text(candidate))
+    if not wanted or not found:
+        return False
+    if len(wanted) < SHORT_TITLE_LENGTH:
+        return wanted == found
+    return f" {wanted} " in f" {found} "
+
+
+def derive_matches(video, candidate_title, candidate_year=None, movie_title=None):
     if not video:
         return []
     matches = []
     candidate_tokens = set(_tokens(candidate_title))
-    title_tokens = _tokens(video.get("title"))
-    if title_tokens and all(token in candidate_tokens for token in title_tokens):
+    title_target = movie_title if movie_title else candidate_title
+    if _title_matches(video.get("title"), title_target):
         matches.append("title")
     wanted_year = _safe_int(video.get("year"))
     if wanted_year is not None and (
@@ -253,8 +262,11 @@ class SubsynchroProvider:
     def _results_from_film_body(self, video, body, referer, config):
         results = []
         seen = set()
+        wanted_title = _coerce_text((video or {}).get("title"))
         wanted_year = _safe_int((video or {}).get("year"))
-        _film_title, film_year = _film_identity(body)
+        film_title, film_year = _film_identity(body)
+        if film_title and wanted_title and not _title_matches(wanted_title, film_title):
+            return results
         if wanted_year is not None and film_year is not None and film_year != wanted_year:
             return results
         releases = _rank_releases(video, parse_film_releases(body))
@@ -295,7 +307,17 @@ class SubsynchroProvider:
             ]
             if part
         )
-        matches = list(dict.fromkeys(item.get("matches") or derive_matches(video, candidate_title, item.get("movie_year"))))
+        raw_matches = (
+            item["matches"]
+            if "matches" in item
+            else derive_matches(
+                video,
+                candidate_title,
+                item.get("movie_year"),
+                movie_title=item.get("movie_title"),
+            )
+        )
+        matches = list(dict.fromkeys(raw_matches))
         score = 95 if {"title", "year"} <= set(matches) else 80 if "title" in matches else 60
         file_id = item.get("file_id") or _stable_id(item.get("download_url") or filename)
         return {
@@ -480,24 +502,21 @@ def _attr(attrs, name):
 
 def _rank_film_pages(video, pages):
     ranked = []
-    wanted_tokens = _tokens((video or {}).get("title"))
-    wanted_norm = _normalize((video or {}).get("title"))
+    wanted_title = _coerce_text((video or {}).get("title"))
+    wanted_norm = _normalize(wanted_title)
     wanted_year = _safe_int((video or {}).get("year"))
     for index, page in enumerate(pages):
-        title_norm = _normalize(page.get("title"))
-        title_tokens = set(_tokens(page.get("title")))
+        page_title = page.get("title")
+        if not _title_matches(wanted_title, page_title):
+            continue
         page_year = _safe_int(page.get("year"))
         if wanted_year is not None and page_year is not None and page_year != wanted_year:
             continue
-        score = 0
-        if wanted_tokens and all(token in title_tokens for token in wanted_tokens):
-            score = 80
-        if wanted_norm and title_norm == wanted_norm:
-            score = 110
+        title_norm = _normalize(page_title)
+        score = 110 if wanted_norm and title_norm == wanted_norm else 80
         if wanted_year is not None and page_year == wanted_year:
             score += 20
-        if score:
-            ranked.append((page, score, index))
+        ranked.append((page, score, index))
     ranked.sort(key=lambda item: (-item[1], item[2]))
     return [page for page, _score, _index in ranked]
 
@@ -509,6 +528,7 @@ def _rank_releases(video, releases):
             video,
             f"{release.get('movie_title', '')} {release.get('movie_year', '')} {release.get('release_info', '')}",
             release.get("movie_year"),
+            movie_title=release.get("movie_title"),
         )
         score = len(matches)
         ranked.append((release, score, index))

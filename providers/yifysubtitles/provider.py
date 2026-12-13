@@ -4,6 +4,7 @@ import base64
 import hashlib
 import html
 import io
+import logging
 import os
 import re
 import time
@@ -20,6 +21,8 @@ BASE_URL = "https://yifysubtitles.ch"
 HOME_URL = f"{BASE_URL}/"
 HTTP_TIMEOUT_SECONDS = 15
 SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".sub", ".vtt")
+
+logger = logging.getLogger(__name__)
 
 # Maps the YIFY language label to (alpha3, alpha2, country_alpha2). The country
 # marker keeps Brazilian Portuguese ("por" + "BR") distinct from plain
@@ -67,6 +70,17 @@ LANGUAGE_NAMES = {
     "Urdu": ("urd", "ur", None),
     "Vietnamese": ("vie", "vi", None),
 }
+
+
+def _normalize_language_name(name):
+    """Reduce a language label to lowercase ASCII letters for comparison."""
+    return re.sub(r"[^a-z]", "", (name or "").lower())
+
+
+NORMALIZED_LANGUAGE_NAMES = {
+    _normalize_language_name(label): value
+    for label, value in LANGUAGE_NAMES.items()
+}
 SUPPORTED_LANGUAGES = {alpha3: alpha2 for alpha3, alpha2, _country in LANGUAGE_NAMES.values()}
 ALPHA2_TO_ALPHA3 = {alpha2: alpha3 for alpha3, alpha2 in SUPPORTED_LANGUAGES.items()}
 
@@ -111,40 +125,49 @@ def _first_subtitle_link(row_html):
     return None
 
 
+def _parse_movie_row(match):
+    row_attrs = _attrs(match.group("attrs"))
+    row_html = match.group("body")
+    subtitle_id = row_attrs.get("data-id") or ""
+    link_entry = _first_subtitle_link(row_html)
+    lang_text = _first_sub_lang_text(row_html)
+    if not link_entry or lang_text is None:
+        return None
+    language_name = _strip_tags(lang_text)
+    language = NORMALIZED_LANGUAGE_NAMES.get(_normalize_language_name(language_name))
+    if not language:
+        logger.debug("Skipping YIFY subtitle with unsupported language %r", language_name)
+        return None
+    link_attrs, link_body = link_entry
+    page_url = _absolute_url(link_attrs.get("href"))
+    if not subtitle_id:
+        id_match = re.search(r"-(\d+)$", page_url)
+        subtitle_id = id_match.group(1) if id_match else hashlib.sha1(page_url.encode("utf-8")).hexdigest()[:12]
+    release = _release_text(link_body)
+    return {
+        "subtitle_id": subtitle_id,
+        "language": language[0],
+        "alpha2": language[1],
+        "country": language[2],
+        "release": release,
+        "page_url": page_url,
+        "rating": _rating(row_html),
+        "hi": "hi-subtitle" in row_html,
+        "uploader": _uploader(row_html),
+    }
+
+
 def parse_movie_page(body):
     text = _decode(body)
     rows = []
     for match in _TR_RE.finditer(text):
-        row_attrs = _attrs(match.group("attrs"))
-        row_html = match.group("body")
-        subtitle_id = row_attrs.get("data-id") or ""
-        link_entry = _first_subtitle_link(row_html)
-        lang_text = _first_sub_lang_text(row_html)
-        if not link_entry or lang_text is None:
+        try:
+            row = _parse_movie_row(match)
+        except Exception:
+            logger.debug("Failed to parse YIFY subtitle row", exc_info=True)
             continue
-        language_name = _strip_tags(lang_text)
-        language = LANGUAGE_NAMES.get(language_name)
-        if not language:
-            continue
-        link_attrs, link_body = link_entry
-        page_url = _absolute_url(link_attrs.get("href"))
-        if not subtitle_id:
-            id_match = re.search(r"-(\d+)$", page_url)
-            subtitle_id = id_match.group(1) if id_match else hashlib.sha1(page_url.encode("utf-8")).hexdigest()[:12]
-        release = _release_text(link_body)
-        rows.append(
-            {
-                "subtitle_id": subtitle_id,
-                "language": language[0],
-                "alpha2": language[1],
-                "country": language[2],
-                "release": release,
-                "page_url": page_url,
-                "rating": _rating(row_html),
-                "hi": "hi-subtitle" in row_html,
-                "uploader": _uploader(row_html),
-            }
-        )
+        if row is not None:
+            rows.append(row)
     return rows
 
 

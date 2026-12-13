@@ -471,11 +471,15 @@ def _subtitle_from_attachment(video, anime, entry, file_data, attachment, reques
     if difference:
         release_info = f"[{difference}] {release_info}"
 
-    matches = {"title"} if video.get("kind") == "movie" else {"series", "season", "episode"}
-    year = _int_or_none(video.get("year"))
-    release_year = _int_or_none(anime.get("release_year"))
-    if year is not None and release_year == year:
-        matches.add("year")
+    if video.get("kind") == "movie":
+        matches = {"title"}
+        year = _int_or_none(video.get("year"))
+        release_year = _int_or_none(anime.get("release_year"))
+        if year is not None and release_year == year:
+            matches.add("year")
+    else:
+        # Found by the AniDB series id; AniDB release years are per season, not per series.
+        matches = {"series", "season", "episode", "year"}
     key = (release_id, attachment_id, language["alpha3"], language.get("country_alpha2"), language["forced"], language["hi"])
     return {
         "entry_id": release_id,
