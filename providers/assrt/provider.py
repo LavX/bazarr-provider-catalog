@@ -1101,7 +1101,7 @@ def _match_archive_member_name(names, wanted_name):
         return None
     wanted_norm = str(wanted_name).replace("\\", "/")
     wanted_base = wanted_norm.rsplit("/", 1)[-1]
-    basename_match = None
+    basename_matches = []
     for name in names:
         if not isinstance(name, str) or name.endswith("/"):
             continue
@@ -1109,18 +1109,19 @@ def _match_archive_member_name(names, wanted_name):
         alt_norm = _decode_cp437_gbk(norm)
         if wanted_norm in (norm, alt_norm):
             return name
-        if basename_match is None:
-            base = norm.rsplit("/", 1)[-1]
-            alt_base = _decode_cp437_gbk(base)
-            if wanted_base in (base, alt_base):
-                basename_match = name
-    return basename_match
+        base = norm.rsplit("/", 1)[-1]
+        alt_base = _decode_cp437_gbk(base)
+        if wanted_base in (base, alt_base):
+            basename_matches.append(name)
+    return basename_matches[0] if len(basename_matches) == 1 else None
 
 
 def _find_zip_member(archive, wanted_name, payload):
     names = [name for name in archive.namelist() if not name.endswith("/")]
     if wanted_name:
-        return _match_archive_member_name(names, wanted_name)
+        matched = _match_archive_member_name(names, wanted_name)
+        if matched is not None:
+            return matched
     subtitle_names = [name for name in names if _subtitle_extension(name)]
     if not subtitle_names:
         return None

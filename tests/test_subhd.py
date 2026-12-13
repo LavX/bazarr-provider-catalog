@@ -657,6 +657,35 @@ class SubHDProviderDownloadTests(unittest.TestCase):
                 season=2,
             )
 
+    def test_archive_member_selection_matches_glued_sxe_names(self):
+        glued_buf = io.BytesIO()
+        with zipfile.ZipFile(glued_buf, "w") as archive:
+            archive.writestr("GoodOmensS01E02.srt", b"wrong episode")
+            archive.writestr("GoodOmensS01E01.srt", b"right episode")
+        self.assertEqual(
+            self.mod._select_archive_member(
+                glued_buf.getvalue(),
+                language={"alpha3": "zho"},
+                episode=1,
+                season=1,
+            ),
+            "GoodOmensS01E01.srt",
+        )
+
+        glued_season_buf = io.BytesIO()
+        with zipfile.ZipFile(glued_season_buf, "w") as archive:
+            archive.writestr("GoodOmensS01E01.chs.ass", b"wrong season with language bonus")
+            archive.writestr("GoodOmensS02E01.srt", b"right season")
+        self.assertEqual(
+            self.mod._select_archive_member(
+                glued_season_buf.getvalue(),
+                language={"alpha3": "zho"},
+                episode=1,
+                season=2,
+            ),
+            "GoodOmensS02E01.srt",
+        )
+
     def test_has_keyword_enforces_token_boundaries_for_ascii_tokens(self):
         self.assertFalse(self.mod._has_keyword("show.s03e07.escape.srt", ["sc"]))
         self.assertFalse(self.mod._has_keyword("scrubs.s01e01.srt", ["sc"]))

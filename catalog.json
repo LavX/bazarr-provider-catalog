@@ -473,7 +473,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "bfb880a079e2feb5e94111f2777026a44c3c88de100cb2e7729255721d8fe78b",
+        "bundle_sha256": "318190bd46a418a402c5ec51c4fd8b6109261f54a5aacb5006fa9c7145bcb67f",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -495,7 +495,7 @@
         "entry_class": "AssrtProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "5992254e886e5ff09d59d07f45511620a58719d8fab185a7d5a6d34112f06172"
+          "provider.py": "7074c5776232136a19ffb0b83f77ccc86385a4a97154493313eb352a9e806476"
         },
         "languages": [
           "eng",
@@ -6169,7 +6169,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "c08fae240e2425843c9206d8fa8a56f526f66066ab60d86351c1281e03f24ce6",
+        "bundle_sha256": "9cdbb4ab9f7ba7ba43ee9a4b2bc60f3e1e405d72cce3a1cb262d75d575320f6b",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -6205,7 +6205,7 @@
         "entry_class": "SubHDProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "70a38635e5ea0bca90ed57cade31c423dac9430576cffc687482e8ae2b2c955e"
+          "provider.py": "b30737108cc76d930c1b946a733ad650834c1efedcc798f0d15a6b98770c216c"
         },
         "languages": [
           "zho",

@@ -2139,6 +2139,42 @@ class AssrtProviderTests(unittest.TestCase):
             {"member": None, "decision": "reject"},
         )
 
+    def test_ambiguous_basename_falls_back_to_season_aware_member_selection(self):
+        members = [
+            "Season 1/Show.E01.chs.srt",
+            "Season 2/Show.E01.chs.srt",
+        ]
+        # Direct helper must reject ambiguous bare basenames instead of pinning Season 1.
+        self.assertIsNone(self.mod._match_archive_member_name(members, "Show.E01.chs.srt"))
+        self.assertEqual(
+            self.mod._match_archive_member_name(members, "Season 2/Show.E01.chs.srt"),
+            "Season 2/Show.E01.chs.srt",
+        )
+        self.assertEqual(
+            self.mod._match_archive_member_name(["Season 2/Show.E01.chs.srt"], "Show.E01.chs.srt"),
+            "Season 2/Show.E01.chs.srt",
+        )
+
+        # select_archive_member with a remembered bare basename resolves Season 2 via season-aware filtering.
+        provider = self.mod.AssrtProvider()
+        payload = {"subtitle_id": "77", "language_code": "chs", "season": 2, "episode": 1}
+        provider._remember_selected_file(payload, "Show.E01.chs.srt")
+        self.assertEqual(
+            provider.select_archive_member(payload, {"alpha3": "zho"}, members, {"token": "secret-token"}),
+            {"member": "Season 2/Show.E01.chs.srt", "decision": "pin"},
+        )
+
+        # ZIP extraction also falls back to season-aware selection when wanted_name basename is ambiguous.
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as archive:
+            archive.writestr("Season 1/Show.E01.chs.srt", "1\n00:00:01,000 --> 00:00:02,000\nSeason 1\n")
+            archive.writestr("Season 2/Show.E01.chs.srt", "1\n00:00:01,000 --> 00:00:02,000\nSeason 2\n")
+        with zipfile.ZipFile(io.BytesIO(buf.getvalue())) as archive:
+            self.assertEqual(
+                self.mod._find_zip_member(archive, "Show.E01.chs.srt", payload),
+                "Season 2/Show.E01.chs.srt",
+            )
+
     def test_per_file_493_rejects_archive_url_outside_assrt_hosts(self):
         detail = {
             "status": 0,
