@@ -1952,13 +1952,13 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "54464e25fb76a6d5fb5a71fd94ce6d5274d56876091ac2e7227997cd9fccdf80",
+        "bundle_sha256": "e340caf07180b8ea007116c9e58425b8b6eefc86bff89f155d6ac36c1f043cfe",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
             "locked_retry_delay_ms": {
               "default": 30000,
-              "description": "Delay before retrying when Gestdown returns HTTP 423.",
+              "description": "Delay before retrying when Subvault returns HTTP 423.",
               "maximum": 30000,
               "minimum": 0,
               "title": "Locked retry delay (ms)",
@@ -1966,7 +1966,7 @@
             },
             "request_timeout_seconds": {
               "default": 30,
-              "description": "HTTP request timeout for Gestdown API calls.",
+              "description": "HTTP request timeout for Subvault API calls.",
               "maximum": 120,
               "minimum": 1,
               "title": "Request timeout (seconds)",
@@ -1978,11 +1978,11 @@
         "dependencies": {
           "requirements": []
         },
-        "description": "Uses the public Gestdown API for episode subtitles by TVDB show id, season, episode, and language. No login or API key required.",
-        "entry_class": "GestdownProvider",
+        "description": "Uses the public Subvault (formerly Gestdown) API at subvault.tv for episode subtitles by TVDB show id, season, episode, and language. No login or API key required.",
+        "entry_class": "SubvaultProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "1b86904ececbe38e6fa122178a0cc8beb3be31267344ccd4839842bd476aa1c4"
+          "provider.py": "d65da721de90eba1ab2b396e17eb8110d2b6a4859d71cda3e97eb06df43381d2"
         },
         "languages": [
           "ara",
@@ -2032,7 +2032,7 @@
           "vie",
           "zho"
         ],
-        "name": "Gestdown",
+        "name": "Subvault",
         "provider_id": "gestdown",
         "schema_version": 1,
         "secret_fields": [],
@@ -2048,7 +2048,7 @@
         "supported_media": [
           "episode"
         ],
-        "version": "0.1.4"
+        "version": "0.2.0"
       }
     },
     {
