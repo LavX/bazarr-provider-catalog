@@ -137,6 +137,69 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
+        "bundle_sha256": "950df353e14fa9adad9b6f1db7b9c83279175006471fcf7c7ed83e43b92a13b0",
+        "config_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "api_key": {
+              "description": "AltyaziDB API key from your AltyaziDB account at https://altyazidb.com/.",
+              "minLength": 1,
+              "secret": true,
+              "title": "API key",
+              "type": "string"
+            },
+            "request_delay_ms": {
+              "default": 0,
+              "description": "Optional politeness delay between AltyaziDB API calls.",
+              "maximum": 5000,
+              "minimum": 0,
+              "title": "Delay between requests (ms)",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "api_key"
+          ],
+          "type": "object"
+        },
+        "dependencies": {
+          "requirements": []
+        },
+        "description": "Uses the AltyaziDB API for Turkish and English movie and episode subtitles, including partial and full season packs. API key required.",
+        "entry_class": "AltyaziDBProvider",
+        "entry_module": "provider",
+        "files": {
+          "provider.py": "77ff2ee7869eacd0b4699b59cb80a6251ec6d84c64014a6f898ccc868f09e6af"
+        },
+        "languages": [
+          "eng",
+          "tur"
+        ],
+        "name": "AltyaziDB",
+        "provider_id": "altyazidb",
+        "schema_version": 1,
+        "secret_fields": [
+          "api_key"
+        ],
+        "source": {
+          "catalog_url": "https://github.com/LavX/bazarr-provider-catalog/blob/main/catalog.json",
+          "commit": "0000000000000000000000000000000000000000",
+          "path": "providers/altyazidb",
+          "ref": "main",
+          "repo": "LavX/bazarr-provider-catalog",
+          "trusted": true,
+          "type": "github"
+        },
+        "supported_media": [
+          "movie",
+          "episode"
+        ],
+        "version": "0.1.0"
+      }
+    },
+    {
+      "manifest": {
+        "api_version": "bazarr.provider-hub.v1",
         "bundle_sha256": "1ddadff0b837b32daf961b310cd636c87f07c3b7b557ef38b9609115e5d31a3c",
         "config_schema": {
           "additionalProperties": false,
