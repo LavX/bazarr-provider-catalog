@@ -7,10 +7,15 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+# Keep PROVIDER_ID stable as "gestdown" so existing Provider Hub installations,
+# enabled_providers, provider_priorities, plugin settings, blacklists, history,
+# and built-in shadowing stay intact across all Bazarr+ host versions.
 PROVIDER_ID = "gestdown"
-BASE_URL = "https://api.gestdown.info"
+_API_HOST = "api.subvault.tv"
+BASE_URL = f"https://{_API_HOST}"
 DEFAULT_TIMEOUT_SECONDS = 30
 LOCKED_RETRY_ATTEMPTS = 3
+MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 
 SUPPORTED_LANGUAGES = [
     "ara",
@@ -104,7 +109,7 @@ _ALPHA2 = {
     "zho": "zh",
 }
 
-_GESTDOWN_LANGUAGE_NAMES = {
+_SUBVAULT_LANGUAGE_NAMES = {
     "ara": "Arabic",
     "aze": "Azerbaijani",
     "ben": "Bengali",
@@ -150,9 +155,9 @@ _GESTDOWN_LANGUAGE_NAMES = {
     "zho": "Chinese (Simplified)",
 }
 
-# Region/script variants that Gestdown advertises under their own Addic7ed
+# Region/script variants that Subvault advertises under their own Addic7ed
 # labels. Keyed by (alpha3, country_alpha2, script); any unset part is None.
-_GESTDOWN_VARIANT_NAMES = {
+_SUBVAULT_VARIANT_NAMES = {
     ("por", "BR", None): "Portuguese (Brazilian)",
     ("srp", None, "Cyrl"): "Serbian (Cyrillic)",
     ("srp", None, "Latn"): "Serbian (Latin)",
@@ -230,7 +235,7 @@ def _season_pack_for(lowered, season_num):
 
     Only the requested season counts: "S03.COMPLETE" says nothing about a
     season 1 episode and still deserves the marker. Both spellings of the number
-    are accepted, since Gestdown returns "S01", "Season 1" and "Season 01".
+    are accepted, since Subvault returns "S01", "Season 1" and "Season 01".
     """
     if _SERIES_PACK.search(lowered):
         return True
@@ -325,6 +330,40 @@ def _format_release(version_item, series, season, episode):
     return f"{show}.{marker}.{tag}" if show else f"{marker}.{tag}"
 
 
+def _url_origin(url):
+    if not isinstance(url, str) or not url:
+        return None
+    try:
+        parts = urllib.parse.urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return None
+    if (
+        parts.scheme.lower() != "https"
+        or not parts.hostname
+        or parts.username
+        or parts.password
+        or parts.fragment
+    ):
+        return None
+    return parts.scheme.lower(), parts.hostname.lower(), 443 if port is None else port
+
+
+def _validate_url(url):
+    if _url_origin(url) != ("https", _API_HOST, 443):
+        raise ValueError("Subvault URL is outside the provider endpoints")
+    return url
+
+
+class _SameOriginRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follow HTTPS redirects only when the destination stays on the same origin."""
+
+    def redirect_request(self, request, response, code, message, headers, new_url):
+        if _url_origin(request.full_url) != _url_origin(new_url):
+            return None
+        return super().redirect_request(request, response, code, message, headers, new_url)
+
+
 def _absolute_url(uri):
     return urllib.parse.urljoin(BASE_URL, str(uri or ""))
 
@@ -391,6 +430,9 @@ def parse_subtitle_results(body, series=None, season=None, episode=None):
         download_uri = item.get("downloadUri")
         if not subtitle_id or not download_uri:
             continue
+        download_url = _absolute_url(download_uri)
+        if _url_origin(download_url) != ("https", _API_HOST, 443):
+            continue
         # `releases` stays RAW. derive_matches searches it for the video's
         # release group, and injecting the series title there would let a group
         # name occurring in the show's own title score a false match.
@@ -405,26 +447,29 @@ def parse_subtitle_results(body, series=None, season=None, episode=None):
                 "version": item.get("version") or "",
                 "releases": releases,
                 "release_info": release_info,
-                "download_url": _absolute_url(download_uri),
+                "download_url": download_url,
                 "language_name": item.get("language") or "",
                 "hearing_impaired": bool(item.get("hearingImpaired")),
                 "corrected": bool(item.get("corrected")),
                 "hd": bool(item.get("hd")),
                 "qualities": list(item.get("qualities") or []),
                 "download_count": int(item.get("downloadCount") or 0),
-                "source": item.get("source") or "Gestdown",
+                "source": item.get("source") or "Subvault",
                 "discovered": item.get("discovered") or "",
             }
         )
     return entries
 
 
-def gestdown_language_name(language):
+def subvault_language_name(language):
     payload = _language_payload(language)
-    variant = _GESTDOWN_VARIANT_NAMES.get(_language_key(payload))
+    variant = _SUBVAULT_VARIANT_NAMES.get(_language_key(payload))
     if variant:
         return variant
-    return _GESTDOWN_LANGUAGE_NAMES.get(payload.get("alpha3"))
+    return _SUBVAULT_LANGUAGE_NAMES.get(payload.get("alpha3"))
+
+
+gestdown_language_name = subvault_language_name
 
 
 def show_lookup_url(tvdb_id):
@@ -432,8 +477,9 @@ def show_lookup_url(tvdb_id):
 
 
 def subtitles_url(show_id, season, episode, language_name):
+    encoded_show_id = urllib.parse.quote(str(show_id), safe="")
     encoded_language = urllib.parse.quote(str(language_name), safe="")
-    return f"{BASE_URL}/subtitles/get/{show_id}/{int(season)}/{int(episode)}/{encoded_language}"
+    return f"{BASE_URL}/subtitles/get/{encoded_show_id}/{int(season)}/{int(episode)}/{encoded_language}"
 
 
 def derive_matches(video, entry):
@@ -478,11 +524,21 @@ def _video_series_tvdb_id(video):
     return None
 
 
-class GestdownProvider:
-    def _http_get(self, url, timeout=DEFAULT_TIMEOUT_SECONDS):
+class SubvaultProvider:
+    def _http_get(self, url, timeout=DEFAULT_TIMEOUT_SECONDS, max_bytes=MAX_RESPONSE_BYTES):
+        _validate_url(url)
+        try:
+            max_bytes = int(max_bytes)
+        except (TypeError, ValueError):
+            max_bytes = MAX_RESPONSE_BYTES
+        max_bytes = max(1, min(max_bytes, MAX_RESPONSE_BYTES))
         request = urllib.request.Request(url, headers={"User-Agent": "Bazarr"})
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            return response.read()
+        opener = urllib.request.build_opener(_SameOriginRedirectHandler())
+        with opener.open(request, timeout=timeout) as response:
+            body = response.read(max_bytes + 1)
+        if len(body) > max_bytes:
+            raise ValueError("Subvault response exceeded the size limit")
+        return body
 
     def _get_with_locked_retry(self, url, config):
         timeout = _timeout_seconds(config)
@@ -524,7 +580,7 @@ class GestdownProvider:
         seen = set()
         for language in languages or []:
             language_payload = _language_payload(language)
-            language_name = gestdown_language_name(language_payload)
+            language_name = subvault_language_name(language_payload)
             if not language_name:
                 continue
             for show in shows:
@@ -572,7 +628,7 @@ class GestdownProvider:
             "hearing_impaired": bool(entry.get("hearing_impaired")),
             "page_link": entry.get("download_url"),
             "display": {
-                "source": entry.get("source") or "Gestdown",
+                "source": entry.get("source") or "Subvault",
                 "release": entry.get("release_info"),
                 "downloads": entry.get("download_count", 0),
                 "corrected": bool(entry.get("corrected")),
@@ -593,10 +649,11 @@ class GestdownProvider:
         payload = provider_payload or {}
         download_url = payload.get("download_url")
         if not download_url:
-            raise ValueError("gestdown download requires download_url")
+            raise ValueError("subvault download requires download_url")
+        _validate_url(download_url)
         content = self._get_with_locked_retry(download_url, config or {})
         if not content:
-            raise ValueError("gestdown download returned an empty subtitle")
+            raise ValueError("subvault download returned an empty subtitle")
         return {
             "content_b64": base64.b64encode(content).decode("ascii"),
             "content_sha256": hashlib.sha256(content).hexdigest(),
@@ -605,3 +662,6 @@ class GestdownProvider:
             "encoding": "utf-8",
             "empty": False,
         }
+
+
+GestdownProvider = SubvaultProvider
