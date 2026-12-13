@@ -184,6 +184,7 @@ class AnimeKalesiProviderSearchTests(unittest.TestCase):
         self.assertEqual(first["provider_payload"]["season"], 2)
         self.assertEqual(first["provider_payload"]["episode"], 1)
         self.assertEqual(first["provider_payload"]["absolute_episode"], 62)
+        self.assertEqual(first["provider_payload"]["numbering_mode"], "absolute")
         self.assertTrue({"series", "season", "episode"}.issubset(first["matches"]))
 
     def test_search_does_not_match_seasonless_entry_for_later_season_without_absolute_episode(self):
@@ -228,6 +229,7 @@ class AnimeKalesiProviderSearchTests(unittest.TestCase):
         self.assertEqual(results[0]["release_info"], "Jujutsu Kaisen 2 - S02E12 by AnimeKalesi Ekibi")
         self.assertEqual(results[0]["provider_payload"]["season"], 2)
         self.assertEqual(results[0]["provider_payload"]["episode"], 12)
+        self.assertEqual(results[0]["provider_payload"]["numbering_mode"], "seasonal")
 
     def test_search_rejects_unsupported_media_language_or_missing_episode(self):
         provider = self.mod.AnimeKalesiProvider()
@@ -338,6 +340,74 @@ class AnimeKalesiProviderDownloadTests(unittest.TestCase):
         )
 
         self.assertEqual(result["member"], "Jujutsu.Kaisen.E62.ass")
+
+    def test_download_zip_absolute_mode_prefers_absolute_episode_over_seasonal_extension_tie(self):
+        archive_body = io.BytesIO()
+        with zipfile.ZipFile(archive_body, "w") as archive:
+            archive.writestr("Show.E01.srt", "wrong seasonal episode")
+            archive.writestr("Show.E62.ass", "[Script Info]\r\nTitle: ok\r\n")
+        body = archive_body.getvalue()
+
+        provider = self.mod.AnimeKalesiProvider()
+        listing_html = b"""
+        <html><body><table>
+          <tr><td id="ayazi_indir">
+            <a href="indir_bolum-9062-jujutsu-kaisen-2-62-bolum.html"
+               title="Jujutsu Kaisen 2 62. B\xc3\xb6l\xc3\xbcm T\xc3\xbcrk\xc3\xa7e Altyaz\xc4\xb1s\xc4\xb1">62. bolum</a>
+          </td></tr>
+        </table></body></html>
+        """
+        responses = {
+            "https://www.animekalesi.com/tum-anime-serileri.html": SERIES_HTML,
+            "https://www.animekalesi.com/altyazib-347-jujutsu-kaisen-2.html": listing_html,
+            "https://www.animekalesi.com/indir_bolum-9062-jujutsu-kaisen-2-62-bolum.html": EPISODE_HTML,
+            "https://www.animekalesi.com/sa-8993-test-token": body,
+        }
+        provider._http_get = lambda url, timeout=15, referer=None: responses[url]
+
+        results = provider.search(
+            {
+                "kind": "episode",
+                "series": "Jujutsu Kaisen 2",
+                "season": 2,
+                "episode": 1,
+                "absolute_episode": 62,
+            },
+            [{"alpha3": "tur", "alpha2": "tr"}],
+            {"request_delay_ms": 0},
+        )
+        self.assertEqual(len(results), 1)
+        payload = results[0]["provider_payload"]
+        self.assertEqual(payload["numbering_mode"], "absolute")
+
+        downloaded = provider.download(payload, {"alpha3": "tur", "alpha2": "tr"}, {})
+        self.assertEqual(downloaded["member"], "Show.E62.ass")
+
+    def test_download_zip_seasonal_mode_ignores_absolute_episode_number(self):
+        archive_body = io.BytesIO()
+        with zipfile.ZipFile(archive_body, "w") as archive:
+            archive.writestr("Show.E62.srt", "wrong absolute episode")
+            archive.writestr("Show.E01.ass", "[Script Info]\r\nTitle: ok\r\n")
+        body = archive_body.getvalue()
+
+        provider = self.mod.AnimeKalesiProvider()
+        provider._http_get = lambda url, timeout=15, referer=None: body
+        downloaded = provider.download(
+            {
+                "provider": "animekalesi",
+                "schema": 1,
+                "download_url": "https://www.animekalesi.com/sa-9001-test-token",
+                "filename": "animekalesi.jujutsu-kaisen-2.s02e01.tr.srt",
+                "season": 2,
+                "episode": 1,
+                "absolute_episode": 62,
+                "numbering_mode": "seasonal",
+                "release_info": "Jujutsu Kaisen 2 - S02E01",
+            },
+            {"alpha3": "tur", "alpha2": "tr"},
+            {},
+        )
+        self.assertEqual(downloaded["member"], "Show.E01.ass")
 
     def test_download_rejects_zip_with_only_other_episode_files(self):
         archive_body = io.BytesIO()

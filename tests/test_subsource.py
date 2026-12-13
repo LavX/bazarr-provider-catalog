@@ -1380,16 +1380,37 @@ class SubSourceTransportRetryTests(unittest.TestCase):
         self.assertGreater(ctx.exception.retry_after, 60)
         ctx.exception.__cause__.close()
 
-    def test_429_without_delay_throttles_immediately(self):
+    def test_429_without_delay_retries_with_exponential_backoff_and_succeeds(self):
         provider = self.mod.SubSourceProvider()
-        calls = self._install_urlopen([_http_error(429, b"<html>too many requests</html>")])
+        success = json.dumps({"data": []}).encode("utf-8")
+        err1 = _http_error(429, b"<html>too many requests</html>")
+        err2 = _http_error(429, b"<html>too many requests</html>")
+        calls = self._install_urlopen([err1, err2, success])
+
+        result = provider._http_get_json("subtitles", {"movieId": 1}, {"api_key": "k"})
+
+        self.assertEqual(result, {"data": []})
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(self.sleeps, [0.5, 1.0])
+        err1.close()
+        err2.close()
+
+    def test_429_without_delay_raises_after_retry_attempts_exhausted(self):
+        provider = self.mod.SubSourceProvider()
+        err1 = _http_error(429, b"<html>too many requests</html>")
+        err2 = _http_error(429, b"<html>too many requests</html>")
+        err3 = _http_error(429, b"<html>too many requests</html>")
+        calls = self._install_urlopen([err1, err2, err3])
 
         with self.assertRaisesRegex(self.mod.TooManyRequests, "rate limit exceeded") as ctx:
             provider._http_get_json("subtitles", {"movieId": 1}, {"api_key": "k"})
 
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(self.sleeps, [])
-        ctx.exception.__cause__.close()
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(self.sleeps, [0.5, 1.0])
+        self.assertIsNone(ctx.exception.retry_after)
+        err1.close()
+        err2.close()
+        err3.close()
 
     def test_429_retries_only_once_when_server_keeps_throttling(self):
         provider = self.mod.SubSourceProvider()
