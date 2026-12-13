@@ -2306,7 +2306,8 @@ class SubDLProvider:
                 _merge_items(all_items, seen, fallback_data, include_ai_translated)
 
         if (
-            not all_items
+            runtime_policy["title_fallback_enabled"]
+            and not all_items
             and video.get("kind") == "episode"
             and primary_params.get("tmdb_id") is not None
             and not primary_params.get("imdb_id")

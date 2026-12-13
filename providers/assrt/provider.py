@@ -592,17 +592,30 @@ def search_query(text):
     return " ".join(_QUERY_STRIP_RE.sub(" ", str(text or "")).split())
 
 
+def _parse_season_digits(raw):
+    digits = "".join(_CN_DIGITS.get(char, char) for char in raw)
+    return int(digits)
+
+
 def pack_season(name):
     """Return the season number of a whole-season pack title, or None if multi-season."""
-    cleaned = unicodedata.normalize("NFKC", str(name or ""))
-    cleaned = _PACK_BRACKETS_RE.sub(" ", cleaned).strip()
+    normalized = unicodedata.normalize("NFKC", str(name or ""))
+    cleaned = _PACK_BRACKETS_RE.sub(" ", normalized).strip()
     if _PACK_MULTI_SEASON_RE.search(cleaned):
         return None
-    for pattern in _PACK_SEASON_PATTERNS:
-        match = pattern.search(cleaned)
-        if match:
-            digits = "".join(_CN_DIGITS.get(char, char) for char in match.group("season"))
-            return int(digits)
+    explicit_seasons = []
+    for pattern in _PACK_SEASON_PATTERNS[:-1]:
+        for match in pattern.finditer(normalized):
+            season = _parse_season_digits(match.group("season"))
+            if season not in explicit_seasons:
+                explicit_seasons.append(season)
+    if len(explicit_seasons) > 1:
+        return None
+    if len(explicit_seasons) == 1:
+        return explicit_seasons[0]
+    match = _PACK_SEASON_PATTERNS[-1].search(cleaned)
+    if match:
+        return _parse_season_digits(match.group("season"))
     return 1
 
 

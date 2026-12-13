@@ -806,6 +806,44 @@ class ZimukuAnimeAndArchiveTests(unittest.TestCase):
             ("Example.Show.chs.srt", "pin"),
         )
 
+    def test_archive_member_preserves_parent_directory_season_for_seasonless_filenames(self):
+        members = [
+            "Season 1/Show - 01.chs.srt",
+            "Season 1/Show - 01.cht.srt",
+            "Season 2/Show - 01.chs.srt",
+            "Season 2/Show - 01.cht.srt",
+        ]
+        self.assertEqual(
+            self.mod._pick_archive_member(members, {"language": "zho-CN", "season": 2, "episode": 1}),
+            ("Season 2/Show - 01.chs.srt", "pin"),
+        )
+        self.assertEqual(
+            self.mod._pick_archive_member(members, {"language": "zho-TW", "season": 2, "episode": 1}),
+            ("Season 2/Show - 01.cht.srt", "pin"),
+        )
+        self.assertEqual(
+            self.mod._pick_archive_member(members, {"language": "zho-CN", "season": 3, "episode": 1}),
+            (None, "reject"),
+        )
+
+        cn_members = [
+            "第一季/第01集.chs.srt",
+            "第二季/第01集.chs.srt",
+        ]
+        self.assertEqual(
+            self.mod._pick_archive_member(cn_members, {"language": "zho-CN", "season": 2, "episode": 1}),
+            ("第二季/第01集.chs.srt", "pin"),
+        )
+
+        nested_members = [
+            "Show S01-S02/Season 1/Show - 01.chs.srt",
+            "Show S01-S02/Season 2/Show - 01.chs.srt",
+        ]
+        self.assertEqual(
+            self.mod._pick_archive_member(nested_members, {"language": "zho-CN", "season": 2, "episode": 1}),
+            ("Show S01-S02/Season 2/Show - 01.chs.srt", "pin"),
+        )
+
     def test_chinese_variant_selection_respects_requested_variant_regardless_of_order(self):
         for reverse in (False, True):
             members = ["Movie.chs.srt", "Movie.cht.srt"]

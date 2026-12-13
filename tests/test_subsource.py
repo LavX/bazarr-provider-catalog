@@ -1508,6 +1508,41 @@ class SubSourceTransportRetryTests(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(sorted(self.sleeps), [1.0, 2.0, 3.0, 4.0])
 
+    def test_pacing_interval_exceeding_inline_limit_raises_without_sleeping_or_advancing_last_sent(self):
+        provider = self.mod.SubSourceProvider()
+        body = json.dumps({"data": []}).encode("utf-8")
+        calls = self._install_urlopen(
+            [
+                _FakeResponse(body, headers=_ratelimit_headers(1, 1200)),
+                _FakeResponse(body),
+            ]
+        )
+
+        provider._http_get_json("subtitles", {"movieId": 1}, {"api_key": "k"})
+        last_sent_after_first = self.mod._rate_state["last_sent"]
+
+        with self.assertRaisesRegex(self.mod.TooManyRequests, "rate limit exceeded") as ctx:
+            provider._http_get_json("subtitles", {"movieId": 2}, {"api_key": "k"})
+
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(self.sleeps, [])
+        self.assertGreater(ctx.exception.retry_after, self.mod.MAX_INLINE_RATE_LIMIT_WAIT_SECONDS)
+        self.assertEqual(self.mod._rate_state["last_sent"], last_sent_after_first)
+
+    def test_pacing_reservations_exceeding_inline_limit_do_not_mutate_last_sent(self):
+        now = 1_700_000_000.0
+        self.mod._rate_state.update({"blocked_until": 0.0, "last_sent": now, "interval": 25.0})
+
+        with mock.patch.object(self.mod.time, "time", return_value=now):
+            self.mod._throttle()
+            self.mod._throttle()
+            with self.assertRaises(self.mod.TooManyRequests) as ctx:
+                self.mod._throttle()
+
+        self.assertEqual(self.sleeps, [25.0, 50.0])
+        self.assertEqual(ctx.exception.retry_after, 75)
+        self.assertEqual(self.mod._rate_state["last_sent"], now + 50.0)
+
     def test_401_is_not_retried(self):
         provider = self.mod.SubSourceProvider()
         calls = self._install_urlopen([_http_error(401, b"invalid key")])
