@@ -802,13 +802,19 @@ _SUBHD_MULTI_SEASON_RE = re.compile(
 )
 
 
+_SUBHD_SXE_RE = re.compile(
+    r"(?:(?<![a-z0-9])s|(?<=[a-z])(?-i:S))0*(\d{1,2})[\s._-]*e(\d{1,3})(?!\d)",
+    re.IGNORECASE,
+)
+
+
 def _explicit_member_season(name):
     """Return an explicit season number from a filename or enclosing directory, or None."""
     parts = [part for part in (name or "").replace("\\", "/").split("/") if part]
     for segment in reversed(parts):
         if _SUBHD_MULTI_SEASON_RE.search(segment):
             continue
-        sxe = re.search(r"(?<!\d)s0*(\d{1,2})[\s._-]*e\d{1,3}(?!\d)", segment, re.IGNORECASE)
+        sxe = _SUBHD_SXE_RE.search(segment)
         if sxe:
             return int(sxe.group(1))
         season_match = re.search(
@@ -827,9 +833,7 @@ def _score_archive_member(name, alpha3=None, country=None, target_episode=None, 
     score = 0
 
     if target_episode is not None:
-        sxe_matches = list(
-            re.finditer(r"(?<!\d)s(\d{1,2})[\s._-]*e(\d{1,3})(?!\d)", basename, re.IGNORECASE)
-        )
+        sxe_matches = list(_SUBHD_SXE_RE.finditer(basename))
         explicit_season = _explicit_member_season(name)
         if sxe_matches:
             if any(
