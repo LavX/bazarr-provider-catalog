@@ -619,6 +619,44 @@ class SubHDProviderDownloadTests(unittest.TestCase):
                 season=3,
             )
 
+    def test_archive_member_selection_rejects_explicit_season_mismatch_before_episode_bonus(self):
+        archive_buf = io.BytesIO()
+        with zipfile.ZipFile(archive_buf, "w") as archive:
+            archive.writestr("Show.S01.E01.chs.ass", b"wrong season with language bonus")
+            archive.writestr("Show.S02.E01.srt", b"right season plain")
+        zip_body = archive_buf.getvalue()
+
+        selected = self.mod._select_archive_member(
+            zip_body,
+            language={"alpha3": "zho"},
+            episode=1,
+            season=2,
+        )
+        self.assertEqual(selected, "Show.S02.E01.srt")
+
+        dir_buf = io.BytesIO()
+        with zipfile.ZipFile(dir_buf, "w") as archive:
+            archive.writestr("Season 1/Show.E01.chs.ass", b"wrong season dir with language bonus")
+            archive.writestr("Season 2/Show.E01.srt", b"right season dir")
+        dir_selected = self.mod._select_archive_member(
+            dir_buf.getvalue(),
+            language={"alpha3": "zho"},
+            episode=1,
+            season=2,
+        )
+        self.assertEqual(dir_selected, "Season 2/Show.E01.srt")
+
+        wrong_only_buf = io.BytesIO()
+        with zipfile.ZipFile(wrong_only_buf, "w") as archive:
+            archive.writestr("Show.S01.E01.chs.ass", b"wrong season only")
+        with self.assertRaisesRegex(ValueError, "matching requested episode"):
+            self.mod._select_archive_member(
+                wrong_only_buf.getvalue(),
+                language={"alpha3": "zho"},
+                episode=1,
+                season=2,
+            )
+
     def test_has_keyword_enforces_token_boundaries_for_ascii_tokens(self):
         self.assertFalse(self.mod._has_keyword("show.s03e07.escape.srt", ["sc"]))
         self.assertFalse(self.mod._has_keyword("scrubs.s01e01.srt", ["sc"]))

@@ -796,35 +796,67 @@ def _safe_int(value):
         return None
 
 
+_SUBHD_MULTI_SEASON_RE = re.compile(
+    r"(?<![a-z0-9])(?:season[\s._-]{0,4}|s)0*\d{1,2}\s{0,4}[-~+]\s{0,4}(?:(?:season[\s._-]{0,4}|s)0*)?\d{1,2}(?![a-z0-9])",
+    re.IGNORECASE,
+)
+
+
+def _explicit_member_season(name):
+    """Return an explicit season number from a filename or enclosing directory, or None."""
+    parts = [part for part in (name or "").replace("\\", "/").split("/") if part]
+    for segment in reversed(parts):
+        if _SUBHD_MULTI_SEASON_RE.search(segment):
+            continue
+        sxe = re.search(r"(?<![a-z0-9])s0*(\d{1,2})[\s._-]*e\d{1,3}(?!\d)", segment, re.IGNORECASE)
+        if sxe:
+            return int(sxe.group(1))
+        season_match = re.search(
+            r"(?<![a-z0-9])(?:season[\s._-]{0,4}|s)0*(\d{1,2})(?![a-z0-9])",
+            segment,
+            re.IGNORECASE,
+        )
+        if season_match:
+            return int(season_match.group(1))
+    return None
+
+
 def _score_archive_member(name, alpha3=None, country=None, target_episode=None, target_season=None):
     basename = os.path.basename(name)
     lower_name = name.lower()
     score = 0
 
     if target_episode is not None:
-        ep_patterns = [
-            rf"s0*{target_season}[\s._-]*e0*{target_episode}(?!\d)"
-            if target_season is not None
-            else rf"s\d+[\s._-]*e0*{target_episode}(?!\d)",
-            rf"(?<![a-z0-9])ep?0*{target_episode}(?!\d)",
-            rf"\u7b2c0*{target_episode}[\u96c6\u8bdd\u8a71\u671f]",
-            rf"\[0*{target_episode}(?:v\d+)?\]",
-        ]
-        if any(re.search(pat, basename, re.IGNORECASE) for pat in ep_patterns):
-            score += 50
-        else:
-            other_sxe = re.search(r"s(\d{1,2})[\s._-]*e(\d{1,3})(?!\d)", basename, re.IGNORECASE)
-            other_ep = re.search(r"(?<![a-z0-9])ep?(\d{1,3})(?!\d)", basename, re.IGNORECASE)
-            other_cn = re.search(r"\u7b2c(\d{1,3})[\u96c6\u8bdd\u8a71\u671f]", basename)
-            if other_sxe and (
-                int(other_sxe.group(2)) != target_episode
-                or (target_season is not None and int(other_sxe.group(1)) != target_season)
+        sxe_matches = list(
+            re.finditer(r"(?<![a-z0-9])s(\d{1,2})[\s._-]*e(\d{1,3})(?!\d)", basename, re.IGNORECASE)
+        )
+        explicit_season = _explicit_member_season(name)
+        if sxe_matches:
+            if any(
+                int(match.group(2)) == target_episode
+                and (target_season is None or int(match.group(1)) == target_season)
+                for match in sxe_matches
             ):
+                score += 50
+            else:
                 score -= 100
-            elif other_ep and int(other_ep.group(1)) != target_episode:
-                score -= 100
-            elif other_cn and int(other_cn.group(1)) != target_episode:
-                score -= 100
+        elif target_season is not None and explicit_season is not None and explicit_season != target_season:
+            score -= 100
+        else:
+            ep_only_patterns = (
+                rf"(?<![a-z0-9])ep?0*{target_episode}(?!\d)",
+                rf"\u7b2c0*{target_episode}[\u96c6\u8bdd\u8a71\u671f]",
+                rf"\[0*{target_episode}(?:v\d+)?\]",
+            )
+            if any(re.search(pat, basename, re.IGNORECASE) for pat in ep_only_patterns):
+                score += 50
+            else:
+                other_ep = re.search(r"(?<![a-z0-9])ep?(\d{1,3})(?!\d)", basename, re.IGNORECASE)
+                other_cn = re.search(r"\u7b2c(\d{1,3})[\u96c6\u8bdd\u8a71\u671f]", basename)
+                if other_ep and int(other_ep.group(1)) != target_episode:
+                    score -= 100
+                elif other_cn and int(other_cn.group(1)) != target_episode:
+                    score -= 100
 
     chs_keywords = ["\u7b80", "\u7c21", "chs", "chn", "gb", "gbk", "gb2312", "gb18030", "sc", "zh-cn", "zh-hans", "hans"]
     cht_keywords = ["\u7e41", "cht", "twn", "big5", "tc", "zh-tw", "zh-hk", "zh-hant", "hant"]
