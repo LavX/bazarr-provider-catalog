@@ -18,11 +18,12 @@ If you run **Bazarr+ alongside Sonarr / Radarr / Plex / Jellyfin / Emby**, insta
 | Provider | Version | Notes |
 | --- | --- | --- |
 | [`addic7ed`](providers/addic7ed/) | 0.1.6 | Uses [Addic7ed](https://www.addic7ed.com) for movie and episode subtitles. Requires username and password or valid cookies. |
-| [`animekalesi`](providers/animekalesi/) | 0.1.6 | Scrapes [AnimeKalesi](https://www.animekalesi.com) for Turkish anime episode subtitles. Direct subtitle files and ZIP packages are supported. |
+| [`altyazidb`](providers/altyazidb/) | 0.1.0 | Uses the [AltyaziDB](https://altyazidb.com) API for Turkish and English movie and episode subtitles, including partial and full season packs. Requires an API key. |
+| [`animekalesi`](providers/animekalesi/) | 0.1.7 | Scrapes [AnimeKalesi](https://www.animekalesi.com) for Turkish anime episode subtitles. Direct subtitle files and ZIP packages are supported. |
 | [`animesubinfo`](providers/animesubinfo/) | 0.1.4 | Scrapes [AnimeSub.info](http://animesub.info) for Polish anime movie and episode subtitles. Direct subtitle files and ZIP packages are supported. |
 | [`animetosho`](providers/animetosho/) | 0.1.7 | Archive-only provider using [AnimeTosho](https://animetosho.org) JSON feeds to find embedded subtitle attachments for older anime episodes by AniDB episode id. New torrent ingestion stopped on May 9, 2026. No login or API key. |
-| [`animetosho_xyz`](providers/animetosho_xyz/) | 0.1.3 | Searches the separate AnimeTosho JSON feeds for embedded anime episode subtitles. No login or API key. |
-| [`assrt`](providers/assrt/) | 0.1.8 | Searches the [Assrt](https://assrt.net) API for Chinese and English movie and episode subtitles. Requires an API token. |
+| [`animetosho_xyz`](providers/animetosho_xyz/) | 0.1.4 | Searches the separate AnimeTosho JSON feeds for embedded anime episode subtitles. No login or API key. |
+| [`assrt`](providers/assrt/) | 0.1.9 | Searches the [Assrt](https://assrt.net) API for Chinese and English movie and episode subtitles. Requires an API token. |
 | [`autotranslate`](providers/autotranslate/) | 0.1.0 | Translates an available local subtitle file or embedded subtitle track using Bazarr+'s active Translation engine over the host translation bridge. |
 | [`avistaz`](providers/avistaz/) | 0.1.6 | Uses [AvistaZ](https://avistaz.to) release pages from Sonarr or Radarr history to download attached subtitles. Requires session cookies. |
 | [`bazarr_peer`](providers/bazarr_peer/) | 0.1.5 | Searches other Bazarr+ instances through their Distribution Hub compat API, with each instance's own API key. Requires the endpoint address and API key for each instance ([notes](docs/provider-notes/bazarr_peer.md)). |
@@ -30,9 +31,9 @@ If you run **Bazarr+ alongside Sonarr / Radarr / Plex / Jellyfin / Emby**, insta
 | [`bollynook`](providers/bollynook/) | 0.1.5 | Scrapes [BollyNook](https://www.bollynook.com) for movie subtitles across Indian and international languages. No login or API key. |
 | [`bsplayer`](providers/bsplayer/) | 0.1.1 | Uses the BSPlayer subtitles SOAP API for hash and size based movie and episode subtitle lookup. No login or API key. |
 | [`cinemaz`](providers/cinemaz/) | 0.1.7 | Uses [CinemaZ](https://cinemaz.to) release pages from Sonarr or Radarr history to download attached subtitles. Requires session cookies. |
-| [`embeddedsubtitles`](providers/embeddedsubtitles/) | 0.1.5 | Extracts subtitle streams embedded in local movie and episode media files with ffprobe and ffmpeg, suppressing duplicate unknown-language fallbacks by language and disposition, and exposing regional variants (Brazilian Portuguese, Latin American Spanish, Traditional Chinese) from language tags and track titles. No login or API key. |
+| [`embeddedsubtitles`](providers/embeddedsubtitles/) | 0.1.6 | Extracts subtitle streams embedded in local movie and episode media files with ffprobe and ffmpeg, suppressing duplicate unknown-language fallbacks by language and disposition, and exposing regional variants (Brazilian Portuguese, Latin American Spanish, Traditional Chinese, Cantonese) from language tags and track titles. No login or API key. |
 | [`fansubs`](providers/fansubs/) | 0.1.8 | Scrapes [fansubs.ru](http://fansubs.ru) for Russian anime and Asian cinema subtitles. No login or API key. |
-| [`gestdown`](providers/gestdown/) | 0.1.4 | Uses the public Gestdown API for episode subtitles by TVDB show id, season, episode, and language. No login or API key. |
+| [`gestdown`](providers/gestdown/) | 0.2.0 | Uses the public [Subvault](https://subvault.tv) (formerly Gestdown) API for episode subtitles by TVDB show id, season, episode, and language. No login or API key. |
 | [`greeksubs`](providers/greeksubs/) | 0.2.1 | Scrapes [GreekSubs.net](https://greeksubs.net) for Greek movie and episode subtitles by IMDb id. No login or API key. |
 | [`greeksubtitles`](providers/greeksubtitles/) | 0.1.8 | Scrapes [GreekSubtitles](https://gr.greek-subtitles.com) for Greek and English movie and episode subtitles. ZIP and RAR downloads are supported. |
 | [`hdbits`](providers/hdbits/) | 0.1.8 | Uses authenticated [HDBits](https://hdbits.org) JSON APIs for movie and episode subtitles. Requires username and passkey. |
@@ -42,7 +43,7 @@ If you run **Bazarr+ alongside Sonarr / Radarr / Plex / Jellyfin / Emby**, insta
 | [`kitsunekko`](providers/kitsunekko/) | 0.1.4 | Scrapes [Kitsunekko](https://kitsunekko.net) for anime subtitle directories and ZIP packs. No login or API key. |
 | [`ktuvit`](providers/ktuvit/) | 0.1.4 | Uses [Ktuvit.me](https://www.ktuvit.me) services for Hebrew movie and episode subtitles. Requires email and hashed password. |
 | [`legendasdivx`](providers/legendasdivx/) | 0.2.5 | Scrapes [LegendasDivx](https://www.legendasdivx.pt) for European and Brazilian Portuguese movie and episode subtitles. Requires username and password. Uses ai-cloudscraper, with optional FlareSolverr and captcha solver fallbacks. |
-| [`legendasnet`](providers/legendasnet/) | 0.1.5 | Uses the [Legendas.net](https://legendas.net) API for Brazilian Portuguese movie and episode subtitles. Requires username and password. |
+| [`legendasnet`](providers/legendasnet/) | 0.1.6 | Uses the [Legendas.net](https://legendas.net) API for Brazilian Portuguese movie and episode subtitles. Requires username and password. |
 | [`moviesubtitles`](providers/moviesubtitles/) | 0.1.5 | Scrapes [Moviesubtitles.org](https://www.moviesubtitles.org) for movie subtitles, including multipart archives. No login or API key. |
 | [`napisy24`](providers/napisy24/) | 0.1.3 | Uses the [Napisy24](https://napisy24.pl) hash API for Polish movie and episode subtitles. Optional username and password. |
 | [`my_subs`](providers/my_subs/) | 0.1.5 | Scrapes [My-Subs.co](https://my-subs.co) for movie and episode subtitles in many languages. No login or API key. |
@@ -57,15 +58,15 @@ If you run **Bazarr+ alongside Sonarr / Radarr / Plex / Jellyfin / Emby**, insta
 | [`soustitreseu`](providers/soustitreseu/) | 0.1.13 | Scrapes [Sous-Titres.eu](https://www.sous-titres.eu) for French and English movie and episode subtitles. No login or API key. |
 | [`subcentral`](providers/subcentral/) | 0.1.3 | Scrapes [SubCentral.de](https://www.subcentral.de) forum subtitle threads for German and English episode releases with a stable desktop Firefox identity. No login or API key. |
 | [`subclub`](providers/subclub/) | 0.1.6 | Scrapes [Subclub.eu](https://www.subclub.eu) for Estonian movie and episode subtitles. No login or API key. |
-| [`subdl`](providers/subdl/) | 0.2.6 | Uses the official [SubDL](https://subdl.com) API for movie and episode subtitles, including season packs and optional anime search fallbacks. With a SubDL Plus or Pro account it can also offer SubDL AI translations for missing languages, off by default. API key required. |
+| [`subdl`](providers/subdl/) | 0.2.7 | Uses the official [SubDL](https://subdl.com) API for movie and episode subtitles, including season packs and optional anime search fallbacks. With a SubDL Plus or Pro account it can also offer SubDL AI translations for missing languages, off by default. API key required. |
 | [`subf2m`](providers/subf2m/) | 0.1.8 | Scrapes [SubF2M](https://subf2m.co) for movie and episode subtitle ZIP files in 30+ languages. Configurable User-Agent and SSL verification. Resolves titles through their slug when the site's search endpoint is unavailable, and answers empty for titles the site carries without subtitles in the wanted languages. |
 | [`subs4free`](providers/subs4free/) | 0.2.1 | Scrapes [Subs4Free](https://www.subs4free.info) for Greek and English movie subtitles. No login or API key. |
-| [`subs4series`](providers/subs4series/) | 0.3.1 | Scrapes [Subs4Series](https://www.subs4series.com) for Greek and English episode subtitles, season packs included. Uses ai-cloudscraper with inline Anubis solving, optional FlareSolverr fallback, and optional captcha helper settings for download gates. |
-| [`subhd`](providers/subhd/) | 0.1.8 | Scrapes [SubHD.tv](https://subhd.tv) for Chinese-first movie and episode subtitles with multilingual releases. No login or API key. |
+| [`subs4series`](providers/subs4series/) | 0.3.3 | Scrapes [Subs4Series](https://www.subs4series.com) for Greek and English episode subtitles, season packs included. Uses ai-cloudscraper with inline Anubis solving, optional FlareSolverr fallback, and download gates solved through the Bazarr+ captcha service or optional captcha helper settings. |
+| [`subhd`](providers/subhd/) | 0.1.9 | Scrapes [SubHD.tv](https://subhd.tv) for Chinese-first movie and episode subtitles with multilingual releases. No login or API key. |
 | [`subsarr`](providers/subsarr/) | 0.1.2 | Connects to a self-hosted [Subsarr](https://github.com/slimcdk/subsarr) API for Subscene-style movie and episode subtitles. Requires a Base URL. |
 | [`subsdump`](providers/subsdump/) | 0.1.1 | Uses a self-hosted [SubsDump](https://github.com/D3lphi3r/SubsDump) JSON API for movie and episode subtitles in 70+ languages, including Brazilian Portuguese. Requires a base URL; an optional API key is sent when the instance uses one. |
-| [`subsource`](providers/subsource/) | 0.1.6 | Uses the official [SubSource](https://subsource.net) API for movie and episode subtitles, with bounded retries for short rate-limit resets. API key required. |
-| [`subsynchro`](providers/subsynchro/) | 0.1.6 | Scrapes [SubSynchro](https://www.subsynchro.com) for French movie release subtitle ZIP files. No login or API key. |
+| [`subsource`](providers/subsource/) | 0.1.7 | Uses the official [SubSource](https://subsource.net) API for movie and episode subtitles, with bounded retries for short rate-limit resets. API key required. |
+| [`subsynchro`](providers/subsynchro/) | 0.1.7 | Scrapes [SubSynchro](https://www.subsynchro.com) for French movie release subtitle ZIP files. No login or API key. |
 | [`subtis`](providers/subtis/) | 0.1.0 | Queries [api.subt.is](https://api.subt.is) for Spanish movie subtitles using hash, size, filename, and alternative lookups. No login or API key. |
 | [`subtitrarinoi`](providers/subtitrarinoi/) | 0.1.7 | Scrapes [subtitrari-noi.ro](https://www.subtitrari-noi.ro) for Romanian movie and episode subtitles. No login or API key. |
 | [`subtitlestar`](providers/subtitlestar/) | 0.1.14 | Scrapes [subtitlestar.com](https://subtitlestar.com) for Persian/Farsi movie and episode subtitles. No login or API key. |
@@ -79,17 +80,17 @@ If you run **Bazarr+ alongside Sonarr / Radarr / Plex / Jellyfin / Emby**, insta
 | [`subtitlecat`](providers/subtitlecat/) | 0.1.10 | Scrapes [subtitlecat.com](https://www.subtitlecat.com) (no login, no API key). Worked example for the [scraper authoring guide](docs/writing-a-scraper-provider.md). |
 | [`yavkanet`](providers/yavkanet/) | 0.1.14 | Scrapes [Yavka.net](https://yavka.net) for Bulgarian, English, Russian, Spanish, and Italian subtitles by IMDb id. Uses ai-cloudscraper with inline Anubis solving and optional FlareSolverr fallback. |
 | [`supersubtitles`](providers/supersubtitles/) | 0.1.7 | Scrapes [feliratok.eu](https://feliratok.eu) for Hungarian and English movie and episode subtitles. No login or API key. |
-| [`titrari`](providers/titrari/) | 0.1.7 | Scrapes [Titrari.ro](https://www.titrari.ro) for Romanian and English movie and episode subtitles. No login or API key. |
+| [`titrari`](providers/titrari/) | 0.1.8 | Scrapes [Titrari.ro](https://www.titrari.ro) for Romanian and English movie and episode subtitles. No login or API key. |
 | [`titlovi`](providers/titlovi/) | 0.1.10 | Uses the [Titlovi](https://kodi.titlovi.com/api/subtitles) Kodi API for movie and episode subtitles. Login required. |
 | [`turkcealtyaziorg`](providers/turkcealtyaziorg/) | 0.1.11 | Scrapes [TurkceAltyazi.org](https://turkcealtyazi.org) by IMDb id for Turkish and English movie and episode subtitles. Uses ai-cloudscraper by default with inline Anubis solving and optional FlareSolverr fallback for Cloudflare challenges. |
-| [`tvsubtitles`](providers/tvsubtitles/) | 0.1.5 | Searches the official [tvsubtitles.net](https://www.tvsubtitles.net) show index for multilingual episode subtitles, with a stable generated desktop browser identity. No login or API key. |
-| [`tsukihime`](providers/tsukihime/) | 0.1.3 | Uses the [TsukiHime](https://tsukihime.org) API with AniList movie ids, the AniDB series id and the AniDB episode number. XZ downloads are size-bounded. |
+| [`tvsubtitles`](providers/tvsubtitles/) | 0.1.6 | Searches the official [tvsubtitles.net](https://www.tvsubtitles.net) show index for multilingual episode subtitles, with a stable generated desktop browser identity. No login or API key. |
+| [`tsukihime`](providers/tsukihime/) | 0.1.4 | Uses the [TsukiHime](https://tsukihime.org) API with AniList movie ids, the AniDB series id and the AniDB episode number. XZ downloads are size-bounded. |
 | [`unit3d`](providers/unit3d/) | 0.1.5 | Searches the UNIT3D subtitle API of one or more trackers, each with its own API key, inside one shared time budget. Requires tracker endpoints and API keys. |
 | [`vladoon`](providers/vladoon/) | 0.1.3 | Searches the [Vladoon](https://vladoon.com) JSON API for Bulgarian movie and episode subtitles, including season packs, and hands its ZIP downloads to Bazarr for member extraction. No login or API key. |
 | [`wizdom`](providers/wizdom/) | 0.1.7 | Uses [wizdom.xyz](https://wizdom.xyz) for Hebrew movie and episode subtitles, with TMDB lookup when an IMDb id is not supplied. Uses ai-cloudscraper with inline Anubis solving and optional FlareSolverr fallback for Cloudflare browser challenges. |
-| [`whisperai`](providers/whisperai/) | 0.1.2 | Generates subtitles through a user-supplied Whisper web service by extracting local audio with ffmpeg. Requires endpoint configuration. |
-| [`yifysubtitles`](providers/yifysubtitles/) | 0.1.5 | Scrapes [YIFYSubtitles](https://yifysubtitles.ch) for movie subtitles in broad multilingual coverage. No login or API key. |
-| [`zimuku`](providers/zimuku/) | 0.1.12 | Scrapes [Zimuku / srtku.com](https://srtku.com) for Chinese and English movie and episode subtitles. Includes native Yunsuo image verification with optional helper fallback. |
+| [`whisperai`](providers/whisperai/) | 0.1.3 | Generates subtitles through a user-supplied Whisper web service by extracting local audio with ffmpeg. Requires endpoint configuration. |
+| [`yifysubtitles`](providers/yifysubtitles/) | 0.1.6 | Scrapes [YIFYSubtitles](https://yifysubtitles.ch) for movie subtitles in broad multilingual coverage. No login or API key. |
+| [`zimuku`](providers/zimuku/) | 0.1.13 | Scrapes [Zimuku](https://zimuku.org) for Chinese and English movie and episode subtitles. Includes native Yunsuo image verification with optional helper fallback. |
 | [`smoke`](providers/smoke/) | 0.2.0 | Deterministic no-network fixture for install / worker sanity checks. Not a real subtitle source. |
 | [`titulky`](providers/titulky/) | 0.1.8 | Scrapes [Titulky.com](https://premium.titulky.com) for Czech and Slovak movie and episode subtitles. VIP login required. |
 
@@ -114,6 +115,7 @@ Browser-style providers generate a current desktop User-Agent once per provider 
 - `catalog.json`: embedded Provider Hub V1 catalog manifest. This is the file Bazarr+ fetches.
 - `revocations.json`: optional list of plugins and releases to withdraw from hosts, copied into the signed feed as `revocations`. Each branch has its own. See [sdk/README.md](sdk/README.md#revocations).
 - `providers/addic7ed/`: uses Addic7ed movie and episode subtitle listings with login or cookie authentication.
+- `providers/altyazidb/`: uses the AltyaziDB JSON API for Turkish and English movie and episode subtitles with X-API-Key authentication.
 - `providers/animekalesi/`: scrapes AnimeKalesi Turkish anime episode subtitle pages.
 - `providers/animesubinfo/`: scrapes AnimeSub.info Polish anime movie and episode subtitles.
 - `providers/animetosho/`: archive-only AnimeTosho JSON feed provider for embedded subtitle attachments on older anime episodes by AniDB episode id.
@@ -124,7 +126,7 @@ Browser-style providers generate a current desktop User-Agent once per provider 
 - `providers/bsplayer/`: uses the BSPlayer subtitles SOAP API for hash and size based movie and episode subtitle lookup.
 - `providers/embeddedsubtitles/`: extracts subtitle streams embedded in local movie and episode media files with ffprobe and ffmpeg, exposing regional variants from language tags and track titles.
 - `providers/fansubs/`: production community provider, scrapes fansubs.ru for Russian anime and Asian cinema subtitle releases.
-- `providers/gestdown/`: uses the public Gestdown API for episode subtitles by TVDB id, season, episode, and language.
+- `providers/gestdown/`: uses the public Subvault (formerly Gestdown) API at `api.subvault.tv` for episode subtitles by TVDB id, season, episode, and language.
 - `providers/greeksubs/`: scrapes GreekSubs.net movie and episode subtitle listings by IMDb id.
 - `providers/greeksubtitles/`: scrapes GreekSubtitles movie and episode search results.
 - `providers/isubtitles/`: scrapes iSubtitles movie and episode subtitle pages.
@@ -150,7 +152,7 @@ Browser-style providers generate a current desktop User-Agent once per provider 
 - `providers/subdl/`: uses the official SubDL API for movie and episode subtitles with optional anime pack handling, and can offer SubDL AI translations for missing languages with a Plus or Pro account, off by default.
 - `providers/subf2m/`: scrapes SubF2M movie and episode subtitle pages and ZIP downloads.
 - `providers/subs4free/`: scrapes Subs4Free movie subtitle listings and downloads, solving the site's Anubis challenge inline.
-- `providers/subs4series/`: scrapes Subs4Series episode subtitles with ai-cloudscraper, inline Anubis solving, optional FlareSolverr fallback, anti-block requests, optional captcha helper settings, and archive extraction.
+- `providers/subs4series/`: scrapes Subs4Series episode subtitles with ai-cloudscraper, inline Anubis solving, optional FlareSolverr fallback, anti-block requests, download captchas solved through the Bazarr+ captcha service or optional captcha helper settings, and archive extraction.
 - `providers/subhd/`: scrapes SubHD.tv Chinese-first movie and episode subtitle pages.
 - `providers/subsarr/`: connects to a configured self-hosted Subsarr API.
 - `providers/subsdump/`: uses a self-hosted SubsDump JSON API for movie and episode subtitles, with an optional API key.
@@ -178,7 +180,7 @@ Browser-style providers generate a current desktop User-Agent once per provider 
 - `providers/wizdom/`: uses wizdom.xyz for Hebrew movie and episode subtitles, with TMDB lookup when an IMDb id is missing. Uses ai-cloudscraper with inline Anubis solving and optional FlareSolverr fallback for Cloudflare browser challenges.
 - `providers/whisperai/`: generates subtitles through a configured Whisper web service after extracting local audio with ffmpeg.
 - `providers/yifysubtitles/`: scrapes YIFYSubtitles movie subtitle pages and ZIP downloads.
-- `providers/zimuku/`: scrapes Zimuku / srtku.com for Chinese and English movie and episode subtitles, with native Yunsuo image verification and optional helper settings.
+- `providers/zimuku/`: scrapes Zimuku (zimuku.org) for Chinese and English movie and episode subtitles, with native Yunsuo image verification and optional helper settings.
 - Non-provider plugins (translators and managed services) now live in [LavX/bazarr-plugin-catalog](https://github.com/LavX/bazarr-plugin-catalog). This repository publishes subtitle providers only.
 - `sdk/`: standalone authoring tools and templates, see the [SDK reference](sdk/README.md).
 - `providers/titulky/`: scrapes Titulky.com Czech and Slovak movie and episode subtitle listings and archive downloads.

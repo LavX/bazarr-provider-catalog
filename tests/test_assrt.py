@@ -1,11 +1,15 @@
 import base64
 import hashlib
 import importlib.util
+import io
 import json
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import unittest
+from unittest import mock
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1580,6 +1584,1013 @@ class AssrtProviderTests(unittest.TestCase):
         self.assertEqual(_query(calls[2])["id"], "73005")
         self.assertIn(b"Current schema", base64.b64decode(result["content_b64"]))
         self.assertEqual(result["format"], "srt")
+
+    def test_episode_falls_back_to_alternative_series(self):
+        provider = self.mod.AssrtProvider()
+        queries = []
+        responses = iter([
+            {"status": 0, "sub": {"subs": {}}},
+            {"status": 0, "sub": {"subs": {}}},
+            {
+                "status": 0,
+                "sub": {
+                    "subs": [
+                        {
+                            "fileid": 81001,
+                            "sub_name": "Other.Alt.Title.S02E09.1080p.WEB",
+                            "m_langn": ["langchs"],
+                        }
+                    ]
+                },
+            },
+        ])
+
+        def stub(url, timeout=15, config=None):
+            del timeout, config
+            if "/user/quota" in url:
+                return QUOTA
+            queries.append(_query(url)["q"])
+            return next(responses)
+
+        provider._http_get_json = stub
+        provider._sleep = lambda seconds: None
+        results = provider.search(
+            {
+                "kind": "episode",
+                "series": "The Eminence in Shadow",
+                "season": 2,
+                "episode": 9,
+                "alternative_series": ["Kage no Jitsuryokusha ni Naritakute!", "Other Alt Title"],
+            },
+            [{"alpha3": "zho", "country_alpha2": "CN"}],
+            {"token": "secret-token"},
+        )
+
+        self.assertEqual(
+            queries,
+            [
+                "The Eminence in Shadow S02E09",
+                "Kage no Jitsuryokusha ni Naritakute S02E09",
+                "Other Alt Title S02E09",
+            ],
+        )
+        self.assertEqual([item["provider_payload"]["subtitle_id"] for item in results], ["81001"])
+        self.assertIn("series", results[0]["matches"])
+
+    def test_episode_stops_at_first_alternative_with_results(self):
+        provider = self.mod.AssrtProvider()
+        queries = []
+        responses = iter([
+            {"status": 0, "sub": {"subs": {}}},
+            {
+                "status": 0,
+                "sub": {
+                    "subs": [
+                        {
+                            "fileid": 81002,
+                            "sub_name": "Kage.no.Jitsuryokusha.ni.Naritakute.S02E09.1080p",
+                            "m_langn": ["langchs"],
+                        }
+                    ]
+                },
+            },
+            {"status": 0, "sub": {"subs": {}}},
+        ])
+
+        def stub(url, timeout=15, config=None):
+            del timeout, config
+            if "/user/quota" in url:
+                return QUOTA
+            queries.append(_query(url)["q"])
+            return next(responses)
+
+        provider._http_get_json = stub
+        provider._sleep = lambda seconds: None
+        results = provider.search(
+            {
+                "kind": "episode",
+                "series": "The Eminence in Shadow",
+                "season": 2,
+                "episode": 9,
+                "alternative_series": ["Kage no Jitsuryokusha ni Naritakute!", "Other Alt Title"],
+            },
+            [{"alpha3": "zho", "country_alpha2": "CN"}],
+            {"token": "secret-token"},
+        )
+
+        self.assertEqual(
+            queries,
+            [
+                "The Eminence in Shadow S02E09",
+                "Kage no Jitsuryokusha ni Naritakute S02E09",
+            ],
+        )
+        self.assertEqual(len(results), 1)
+
+    def test_movie_falls_back_to_alternative_titles_and_dedupes(self):
+        provider = self.mod.AssrtProvider()
+        queries = []
+        responses = iter([
+            {"status": 0, "sub": {"subs": {}}},
+            {
+                "status": 0,
+                "sub": {
+                    "subs": [
+                        {
+                            "fileid": 81003,
+                            "sub_name": "Hou.Shi.2026.1080p.WEB-DL",
+                            "m_langn": ["langchs"],
+                        }
+                    ]
+                },
+            },
+        ])
+
+        def stub(url, timeout=15, config=None):
+            del timeout, config
+            if "/user/quota" in url:
+                return QUOTA
+            queries.append(_query(url)["q"])
+            return next(responses)
+
+        provider._http_get_json = stub
+        provider._sleep = lambda seconds: None
+        results = provider.search(
+            {
+                "kind": "movie",
+                "title": "Backrooms",
+                "year": 2026,
+                "alternative_titles": ["Hou Shi", "Backrooms"],
+            },
+            [{"alpha3": "zho", "country_alpha2": "CN"}],
+            {"token": "secret-token"},
+        )
+
+        self.assertEqual(queries, ["Backrooms 2026", "Hou Shi 2026"])
+        self.assertEqual(len(results), 1)
+        self.assertIn("title", results[0]["matches"])
+        self.assertIn("year", results[0]["matches"])
+
+    def test_absent_alternative_titles_and_series_degrade_gracefully(self):
+        # Older hosts omit alternative_titles and alternative_series from video payloads.
+        for video, expected_queries in (
+            (
+                {"kind": "movie", "title": "Backrooms", "year": 2026},
+                ["Backrooms 2026"],
+            ),
+            (
+                {"kind": "movie", "title": "Backrooms", "year": 2026, "alternative_titles": None},
+                ["Backrooms 2026"],
+            ),
+            (
+                {"kind": "episode", "series": "Solo Show", "season": 1, "episode": 2},
+                ["Solo Show S01E02", "Solo Show"],
+            ),
+            (
+                {"kind": "episode", "series": "Solo Show", "season": 1, "episode": 2, "alternative_series": []},
+                ["Solo Show S01E02", "Solo Show"],
+            ),
+        ):
+            with self.subTest(video=video):
+                provider = self.mod.AssrtProvider()
+                queries = []
+
+                def stub(url, timeout=15, config=None, qlist=queries):
+                    del timeout, config
+                    if "/user/quota" in url:
+                        return QUOTA
+                    qlist.append(_query(url)["q"])
+                    return {"status": 0, "sub": {"subs": {}}}
+
+                provider._http_get_json = stub
+                provider._sleep = lambda seconds: None
+                results = provider.search(video, [{"alpha3": "zho"}], {"token": "secret-token"})
+                self.assertEqual(results, [])
+                self.assertEqual(queries, expected_queries)
+
+    def test_query_strips_punctuation_that_causes_30002(self):
+        provider = self.mod.AssrtProvider()
+        queries = []
+
+        def stub(url, timeout=15, config=None):
+            del timeout, config
+            if "/user/quota" in url:
+                return QUOTA
+            queries.append(_query(url)["q"])
+            return {
+                "status": 0,
+                "sub": {
+                    "subs": [
+                        {
+                            "fileid": 81004,
+                            "sub_name": "KonoSuba.S02E03.1080p",
+                            "m_langn": ["langchs"],
+                        }
+                    ]
+                },
+            }
+
+        provider._http_get_json = stub
+        provider._sleep = lambda seconds: None
+        provider.search(
+            {
+                "kind": "episode",
+                "series": "KonoSuba \u2013 God\u2019s blessing on this wonderful world!!",
+                "season": 2,
+                "episode": 3,
+            },
+            [{"alpha3": "zho"}],
+            {"token": "secret-token"},
+        )
+
+        self.assertEqual(queries, ["KonoSuba God s blessing on this wonderful world S02E03"])
+
+    def test_search_30002_error_falls_back_to_next_title_without_raising(self):
+        provider = self.mod.AssrtProvider()
+        queries = []
+        responses = iter([
+            {"status": 30002, "errmsg": "search engine is unavailable"},
+            {
+                "status": 0,
+                "sub": {
+                    "subs": [
+                        {
+                            "fileid": 81005,
+                            "sub_name": "Kono.Subarashii.S02E03.1080p",
+                            "m_langn": ["langchs"],
+                        }
+                    ]
+                },
+            },
+        ])
+
+        def stub(url, timeout=15, config=None):
+            del timeout, config
+            if "/user/quota" in url:
+                return QUOTA
+            queries.append(_query(url)["q"])
+            return next(responses)
+
+        provider._http_get_json = stub
+        provider._sleep = lambda seconds: None
+        results = provider.search(
+            {
+                "kind": "episode",
+                "series": "KonoSuba",
+                "season": 2,
+                "episode": 3,
+                "alternative_series": ["Kono Subarashii"],
+            },
+            [{"alpha3": "zho"}],
+            {"token": "secret-token"},
+        )
+
+        self.assertEqual(queries, ["KonoSuba S02E03", "Kono Subarashii S02E03"])
+        self.assertEqual([item["provider_payload"]["subtitle_id"] for item in results], ["81005"])
+
+    def test_search_30002_on_all_queries_returns_empty_and_is_not_cached(self):
+        provider = self.mod.AssrtProvider()
+        calls = []
+
+        def stub(url, timeout=15, config=None):
+            del timeout, config
+            if "/user/quota" in url:
+                return QUOTA
+            calls.append(_query(url)["q"])
+            return {"status": 30002, "errmsg": "search engine is unavailable"}
+
+        provider._http_get_json = stub
+        provider._sleep = lambda seconds: None
+        video = {"kind": "episode", "series": "Show", "season": 1, "episode": 1}
+
+        self.assertEqual(provider.search(video, [{"alpha3": "zho"}], {"token": "secret-token"}), [])
+        self.assertEqual(calls, ["Show S01E01", "Show"])
+        # A transient 30002 bare-title response must not be cached.
+        self.assertEqual(provider._title_cache, {})
+
+    def test_traditional_does_not_satisfy_plain_chinese(self):
+        provider = self.mod.AssrtProvider()
+        search_cht = {
+            "status": 0,
+            "sub": {
+                "subs": [
+                    {
+                        "id": 82001,
+                        "videoname": "Some.Movie.2024.1080p.WEB-DL",
+                        "lang": {"langlist": {"langcht": True}},
+                    }
+                ]
+            },
+        }
+        provider._http_get_json = lambda url, timeout=15, config=None: QUOTA if "/user/quota" in url else search_cht
+        provider._sleep = lambda seconds: None
+        video = {"kind": "movie", "title": "Some Movie", "year": 2024}
+
+        # Bazarr requests Simplified Chinese as plain "zho"; Traditional ("langcht" / zho-TW)
+        # must not satisfy plain "zho".
+        self.assertEqual(provider.search(video, [{"alpha3": "zho"}], {"token": "secret-token"}), [])
+
+        results = provider.search(
+            video,
+            [{"alpha3": "zho"}, {"alpha3": "zho", "country_alpha2": "TW"}],
+            {"token": "secret-token"},
+        )
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["language"]["alpha3"], "zho")
+        self.assertEqual(results[0]["language"].get("country_alpha2"), "TW")
+
+    def test_detail_picks_script_keyword_and_prefers_single_language(self):
+        names = (
+            "CHS-ENG.Some.Movie.2024.srt",
+            "CHT.Some.Movie.2024.srt",
+            "CHT-ENG.Some.Movie.2024.srt",
+            "CHS.Some.Movie.2024.srt",
+        )
+        detail = {
+            "status": 0,
+            "sub": {
+                "subs": [
+                    {
+                        "url": "https://file0.assrt.net/download/7/pack.zip",
+                        "filelist": [
+                            {"f": name, "url": f"https://file0.assrt.net/onthefly/7/-/{idx}/{name}"}
+                            for idx, name in enumerate(names)
+                        ],
+                    }
+                ]
+            },
+        }
+
+        picked_chs = self.mod.select_download_file(detail, {"language_code": "chs"})
+        picked_cht = self.mod.select_download_file(detail, {"language_code": "cht"})
+        self.assertEqual(picked_chs["f"], "CHS.Some.Movie.2024.srt")
+        self.assertEqual(picked_cht["f"], "CHT.Some.Movie.2024.srt")
+
+    def test_detail_picks_cjk_script_keywords_and_sc_tc_fansub_markers(self):
+        cjk_detail = {
+            "status": 0,
+            "sub": {
+                "subs": [
+                    {
+                        "filelist": [
+                            {"f": "\u7e41\u4f53.Some.Movie.2024.srt", "url": "https://file0.assrt.net/cht"},
+                            {"f": "\u7b80\u4f53.Some.Movie.2024.srt", "url": "https://file0.assrt.net/chs"},
+                        ]
+                    }
+                ]
+            },
+        }
+        self.assertEqual(
+            self.mod.select_download_file(cjk_detail, {"language_code": "chs"})["url"],
+            "https://file0.assrt.net/chs",
+        )
+        self.assertEqual(
+            self.mod.select_download_file(cjk_detail, {"language_code": "cht"})["url"],
+            "https://file0.assrt.net/cht",
+        )
+
+        fansub_detail = {
+            "status": 0,
+            "sub": {
+                "subs": [
+                    {
+                        "filelist": [
+                            {
+                                "f": "[VCB-Studio] Foo [03][Ma10p_1080p][x265_flac_aac].KissSub&FZSD-TC.ass",
+                                "url": "https://file0.assrt.net/tc",
+                            },
+                            {
+                                "f": "[VCB-Studio] Foo [03][Ma10p_1080p][x265_flac_aac].KissSub&FZSD-SC.ass",
+                                "url": "https://file0.assrt.net/sc",
+                            },
+                        ]
+                    }
+                ]
+            },
+        }
+        self.assertEqual(
+            self.mod.select_download_file(fansub_detail, {"language_code": "chs"})["url"],
+            "https://file0.assrt.net/sc",
+        )
+        self.assertEqual(
+            self.mod.select_download_file(fansub_detail, {"language_code": "cht"})["url"],
+            "https://file0.assrt.net/tc",
+        )
+
+        # A TC-only fansub pack must not satisfy a Simplified Chinese request.
+        tc_only_detail = {
+            "status": 0,
+            "sub": {
+                "subs": [
+                    {
+                        "filelist": [
+                            {
+                                "f": "[VCB-Studio] Foo [03].KissSub-TC.ass",
+                                "url": "https://file0.assrt.net/tc",
+                            }
+                        ]
+                    }
+                ]
+            },
+        }
+        self.assertIsNone(self.mod.select_download_file(tc_only_detail, {"language_code": "chs"}))
+
+    def test_per_file_493_falls_back_to_zip_archive_with_gbk_member(self):
+        member = "\u7b80\u4f53.Some.Movie.2024.srt"
+        srt_bytes = b"1\r\n00:00:01,000 --> 00:00:02,000\r\nHello subtitle\r\n\r\n"
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as archive:
+            # Zip entry without the UTF-8 flag stores GBK bytes decoded as cp437.
+            archive.writestr(zipfile.ZipInfo(member.encode("gbk").decode("cp437")), srt_bytes)
+
+        detail = {
+            "status": 0,
+            "sub": {
+                "subs": [
+                    {
+                        "id": 83001,
+                        "url": "http://file0.assrt.net/download/83001/pack.zip",
+                        "filelist": [
+                            {"f": member, "url": f"https://file0.assrt.net/onthefly/83001/-/0/{member}"}
+                        ],
+                    }
+                ]
+            },
+        }
+        provider = self.mod.AssrtProvider()
+        fetched = []
+        provider._http_get_json = lambda url, timeout=15, config=None: QUOTA if "/user/quota" in url else detail
+
+        def bytes_stub(url, timeout=15, config=None):
+            del timeout, config
+            fetched.append(url)
+            if "/onthefly/" in url:
+                raise urllib.error.HTTPError(url, 493, "Blocked", {}, io.BytesIO(b""))
+            return buf.getvalue()
+
+        provider._http_get_bytes = bytes_stub
+        provider._sleep = lambda seconds: None
+
+        result = provider.download(
+            {"subtitle_id": "83001", "language_code": "chs", "filename": "movie.srt"},
+            {"alpha3": "zho"},
+            {"token": "secret-token"},
+        )
+
+        self.assertEqual(
+            fetched,
+            [
+                f"https://file0.assrt.net/onthefly/83001/-/0/{member}",
+                "https://file0.assrt.net/download/83001/pack.zip",
+            ],
+        )
+        decoded = base64.b64decode(result["content_b64"])
+        self.assertIn(b"Hello subtitle", decoded)
+        self.assertNotIn(b"\r\n", decoded)
+        self.assertEqual(result["format"], "srt")
+
+    def test_per_file_493_falls_back_to_host_archive_payload_for_rar_and_7z(self):
+        member = "Show.S02E03.chs.ass"
+        detail = {
+            "status": 0,
+            "sub": {
+                "subs": [
+                    {
+                        "id": 83002,
+                        "url": "https://file0.assrt.net/download/83002/pack.rar",
+                        "filelist": [
+                            {"f": member, "url": f"https://file0.assrt.net/onthefly/83002/-/0/{member}"}
+                        ],
+                    }
+                ]
+            },
+        }
+        for magic in (b"Rar!\x1a\x07\x00fake-rar-body", b"7z\xbc\xaf\x27\x1cfake-7z-body"):
+            with self.subTest(magic=magic[:4]):
+                provider = self.mod.AssrtProvider()
+                provider._http_get_json = lambda url, timeout=15, config=None: QUOTA if "/user/quota" in url else detail
+
+                def bytes_stub(url, timeout=15, config=None, body=magic):
+                    del timeout, config
+                    if "/onthefly/" in url:
+                        raise urllib.error.HTTPError(url, 493, "Blocked", {}, None)
+                    return body
+
+                provider._http_get_bytes = bytes_stub
+                provider._sleep = lambda seconds: None
+                payload = {
+                    "subtitle_id": "83002",
+                    "language_code": "chs",
+                    "season": 2,
+                    "episode": 3,
+                    "filename": "show.ass",
+                }
+                result = provider.download(payload, {"alpha3": "zho"}, {"token": "secret-token"})
+
+                self.assertEqual(base64.b64decode(result["archive_b64"]), magic)
+                self.assertEqual(result["archive_sha256"], hashlib.sha256(magic).hexdigest())
+                self.assertTrue(result["select_member"])
+                self.assertEqual(result["season"], 2)
+                self.assertEqual(result["episode"], 3)
+
+                decision = provider.select_archive_member(
+                    payload,
+                    {"alpha3": "zho"},
+                    ["Show.S02E02.chs.ass", "Show.S02E03.cht.ass", "folder/Show.S02E03.chs.ass"],
+                    {"token": "secret-token"},
+                )
+                self.assertEqual(
+                    decision,
+                    {"member": "folder/Show.S02E03.chs.ass", "decision": "pin"},
+                )
+
+    def test_select_archive_member_cold_pins_matching_episode_and_rejects_mismatch(self):
+        provider = self.mod.AssrtProvider()
+        members = [
+            "[VCB-Studio] Foo 2 [03][1080p].KissSub-TC.ass",
+            "[VCB-Studio] Foo 2 [03][1080p].KissSub-SC.ass",
+            "[VCB-Studio] Foo 2 [04][1080p].KissSub-SC.ass",
+        ]
+        self.assertEqual(
+            provider.select_archive_member(
+                {"subtitle_id": "12", "language_code": "chs", "season": 2, "episode": 3, "title_only": True},
+                {"alpha3": "zho"},
+                members,
+                {"token": "secret-token"},
+            ),
+            {"member": "[VCB-Studio] Foo 2 [03][1080p].KissSub-SC.ass", "decision": "pin"},
+        )
+        self.assertEqual(
+            provider.select_archive_member(
+                {"subtitle_id": "12", "language_code": "cht", "season": 2, "episode": 3, "title_only": True},
+                {"alpha3": "zho", "country_alpha2": "TW"},
+                members,
+                {"token": "secret-token"},
+            ),
+            {"member": "[VCB-Studio] Foo 2 [03][1080p].KissSub-TC.ass", "decision": "pin"},
+        )
+        self.assertEqual(
+            provider.select_archive_member(
+                {"subtitle_id": "12", "language_code": "chs", "season": 2, "episode": 9, "title_only": True},
+                {"alpha3": "zho"},
+                members,
+                {"token": "secret-token"},
+            ),
+            {"member": None, "decision": "reject"},
+        )
+
+    def test_ambiguous_basename_falls_back_to_season_aware_member_selection(self):
+        members = [
+            "Season 1/Show.E01.chs.srt",
+            "Season 2/Show.E01.chs.srt",
+        ]
+        # Direct helper must reject ambiguous bare basenames instead of pinning Season 1.
+        self.assertIsNone(self.mod._match_archive_member_name(members, "Show.E01.chs.srt"))
+        self.assertEqual(
+            self.mod._match_archive_member_name(members, "Season 2/Show.E01.chs.srt"),
+            "Season 2/Show.E01.chs.srt",
+        )
+        self.assertEqual(
+            self.mod._match_archive_member_name(["Season 2/Show.E01.chs.srt"], "Show.E01.chs.srt"),
+            "Season 2/Show.E01.chs.srt",
+        )
+
+        # select_archive_member with a remembered bare basename resolves Season 2 via season-aware filtering.
+        provider = self.mod.AssrtProvider()
+        payload = {"subtitle_id": "77", "language_code": "chs", "season": 2, "episode": 1}
+        provider._remember_selected_file(payload, "Show.E01.chs.srt")
+        self.assertEqual(
+            provider.select_archive_member(payload, {"alpha3": "zho"}, members, {"token": "secret-token"}),
+            {"member": "Season 2/Show.E01.chs.srt", "decision": "pin"},
+        )
+
+        # ZIP extraction also falls back to season-aware selection when wanted_name basename is ambiguous.
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as archive:
+            archive.writestr("Season 1/Show.E01.chs.srt", "1\n00:00:01,000 --> 00:00:02,000\nSeason 1\n")
+            archive.writestr("Season 2/Show.E01.chs.srt", "1\n00:00:01,000 --> 00:00:02,000\nSeason 2\n")
+        with zipfile.ZipFile(io.BytesIO(buf.getvalue())) as archive:
+            self.assertEqual(
+                self.mod._find_zip_member(archive, "Show.E01.chs.srt", payload),
+                "Season 2/Show.E01.chs.srt",
+            )
+
+    def test_per_file_493_rejects_archive_url_outside_assrt_hosts(self):
+        detail = {
+            "status": 0,
+            "sub": {
+                "subs": [
+                    {
+                        "id": 83003,
+                        "url": "https://evil.example/pack.zip",
+                        "filelist": [
+                            {"f": "x.srt", "url": "https://file0.assrt.net/onthefly/83003/-/0/x.srt"}
+                        ],
+                    }
+                ]
+            },
+        }
+        provider = self.mod.AssrtProvider()
+        provider._http_get_json = lambda url, timeout=15, config=None: QUOTA if "/user/quota" in url else detail
+        provider._http_get_bytes = lambda url, timeout=15, config=None: (_ for _ in ()).throw(
+            urllib.error.HTTPError(url, 493, "Blocked", {}, io.BytesIO(b""))
+        )
+        provider._sleep = lambda seconds: None
+
+        with self.assertRaisesRegex(ValueError, "outside the Assrt file hosts"):
+            provider.download(
+                {"subtitle_id": "83003", "language_code": "chs", "filename": "x.srt"},
+                {"alpha3": "zho"},
+                {"token": "secret-token"},
+            )
+
+    def test_shared_rate_limit_paces_separate_provider_instances(self):
+        sleeps = []
+        with mock.patch.object(self.mod.time, "monotonic", return_value=1000.0):
+            with mock.patch.object(self.mod, "_last_request", [995.0]):
+                self.mod.throttle(5, sleep_fn=sleeps.append)
+        self.assertEqual(sleeps, [7.0])
+
+        # Two distinct AssrtProvider instances share one process-wide clock.
+        p1 = self.mod.AssrtProvider()
+        p2 = self.mod.AssrtProvider()
+        p1_sleeps = []
+        p2_sleeps = []
+        p1._sleep = p1_sleeps.append
+        p2._sleep = p2_sleeps.append
+        search_ok = {
+            "status": 0,
+            "sub": {"subs": [{"id": 84001, "videoname": "Show.S01E01.WEB", "lang": {"langlist": {"langeng": 1}}}]},
+        }
+        quota_5 = {"status": 0, "user": {"quota": 5}}
+        p1._http_get_json = lambda url, timeout=15, config=None: quota_5 if "/user/quota" in url else search_ok
+        p2._http_get_json = lambda url, timeout=15, config=None: quota_5 if "/user/quota" in url else search_ok
+        video = {"kind": "episode", "series": "Show", "season": 1, "episode": 1}
+
+        now = [1000.0]
+
+        def advance_p1(seconds):
+            p1_sleeps.append(seconds)
+            now[0] += seconds
+
+        def advance_p2(seconds):
+            p2_sleeps.append(seconds)
+            now[0] += seconds
+
+        p1._sleep = advance_p1
+        p2._sleep = advance_p2
+
+        with mock.patch.object(self.mod.time, "monotonic", side_effect=lambda: now[0]):
+            with mock.patch.object(self.mod, "_last_request", [None]):
+                p1.search(video, [{"alpha3": "eng"}], {"token": "secret-token"})
+                now[0] = 1005.0
+                p2.search(video, [{"alpha3": "eng"}], {"token": "secret-token"})
+
+        self.assertEqual(p1_sleeps, [])
+        self.assertEqual(p2_sleeps, [7.0])
+
+    def test_pack_season_from_title(self):
+        self.assertEqual(
+            self.mod.pack_season("[VCB-Studio] Kono Subarashii Sekai ni Shukufuku wo! 2 [Ma10p_1080p]"),
+            2,
+        )
+        self.assertEqual(
+            self.mod.pack_season("[VCB-Studio] Kono Subarashii Sekai ni Shukufuku wo! [Ma10p_1080p]"),
+            1,
+        )
+        self.assertEqual(self.mod.pack_season("\u3053\u306e\u7d20\u6674\u3089\u3057\u3044\u4e16\u754c\u306b\u795d\u798f\u3092\uff01\uff13"), 3)
+        self.assertEqual(self.mod.pack_season("Spy x Family S2"), 2)
+        self.assertEqual(self.mod.pack_season("Foo Season 03"), 3)
+        self.assertEqual(self.mod.pack_season("Re:Zero 2nd Season"), 2)
+        self.assertEqual(self.mod.pack_season("\u76fe\u4e4b\u52c7\u8005\u6210\u540d\u5f55 \u7b2c\u4e8c\u5b63"), 2)
+        self.assertEqual(self.mod.pack_season("Show \u7b2c\u5341\u5b63"), 10)
+        self.assertEqual(self.mod.pack_season("Show \u7b2c\u5341\u4e00\u5b63"), 11)
+        self.assertEqual(self.mod.pack_season("Show \u7b2c\u4e8c\u5341\u5b63"), 20)
+        self.assertEqual(self.mod.pack_season("Show \u3010\u7b2c\u4e8c\u5341\u4e09\u5b63\u3011 [1080p]"), 23)
+        self.assertEqual(self.mod.pack_season("Show \u7b2c12\u5b63"), 12)
+        self.assertEqual(self.mod.pack_season("Show [S02] [1080p]"), 2)
+        self.assertEqual(self.mod.pack_season("Show (Season 2)"), 2)
+        self.assertEqual(self.mod.pack_season("Show [2nd Season] [HEVC]"), 2)
+        self.assertEqual(self.mod.pack_season("Show \u3010\u7b2c\u4e8c\u5b63\u3011 [1080p]"), 2)
+        self.assertEqual(self.mod.pack_season("Show [5.1+2.0] [S02]"), 2)
+        self.assertIsNone(self.mod.pack_season("Show [S01+S02] [1080p]"))
+        self.assertIsNone(
+            self.mod.pack_season("\u4e3a\u7f8e\u597d\u7684\u4e16\u754c\u732e\u4e0a\u795d\u798f\uff011+2+\u5267\u573a\u7248 [BDRip]")
+        )
+
+    def test_bare_title_pack_with_bracketed_season_matches_only_that_season(self):
+        pack_s2 = "Example [S02] [1080p]"
+
+        def json_stub(url, timeout=15, config=None):
+            del timeout, config
+            if "/user/quota" in url:
+                return QUOTA
+            q = _query(url)["q"]
+            if "S0" in q:
+                return {"status": 0, "sub": {"subs": {}}}
+            return {
+                "status": 0,
+                "sub": {
+                    "subs": [
+                        {"id": 301, "videoname": pack_s2, "lang": {"langlist": {"langchs": True}}},
+                    ]
+                },
+            }
+
+        provider = self.mod.AssrtProvider()
+        provider._http_get_json = json_stub
+        provider._sleep = lambda seconds: None
+
+        s1_video = {"kind": "episode", "series": "Example", "season": 1, "episode": 1}
+        s2_video = {"kind": "episode", "series": "Example", "season": 2, "episode": 1}
+
+        self.assertEqual(provider.search(s1_video, [{"alpha3": "zho"}], {"token": "secret-token"}), [])
+        s2_results = provider.search(s2_video, [{"alpha3": "zho"}], {"token": "secret-token"})
+        self.assertEqual([item["release_info"] for item in s2_results], [pack_s2])
+        self.assertTrue(s2_results[0]["provider_payload"].get("title_only"))
+
+    def _konosuba_video(self, season, episode):
+        return {
+            "kind": "episode",
+            "series": "KonoSuba \u2013 God\u2019s blessing on this wonderful world!!",
+            "season": season,
+            "episode": episode,
+            "alternative_series": [
+                "Kono Subarashii Sekai ni Shukufuku wo! 2",
+                "Kono Subarashii Sekai ni Shukufuku wo!",
+            ],
+        }
+
+    def test_episode_falls_back_to_bare_title_season_pack_and_caches_per_show(self):
+        pack_s1 = "[VCB-Studio] Kono Subarashii Sekai ni Shukufuku wo! [Ma10p_1080p]"
+        pack_s2 = "[VCB-Studio] Kono Subarashii Sekai ni Shukufuku wo! 2 [Ma10p_1080p]"
+        pack_multi = "\u4e3a\u7f8e\u597d\u7684\u4e16\u754c\u732e\u4e0a\u795d\u798f\uff011+2+\u5267\u573a\u7248 [BDRip]"
+        search_queries = []
+
+        def json_stub(url, timeout=15, config=None):
+            del timeout, config
+            if "/user/quota" in url:
+                return QUOTA
+            q = _query(url)["q"]
+            search_queries.append(q)
+            if "S0" in q:
+                return {"status": 0, "sub": {"subs": {}}}
+            return {
+                "status": 0,
+                "sub": {
+                    "subs": [
+                        {"id": 11, "videoname": pack_s1, "lang": {"langlist": {"langchs": True}}},
+                        {"id": 12, "videoname": pack_s2, "lang": {"langlist": {"langchs": True}}},
+                        {"id": 13, "videoname": "\u4e0d\u77e5\u9053", "native_name": "", "lang": {"langlist": {"langchs": True}}},
+                        {"id": 14, "videoname": pack_multi, "lang": {"langlist": {"langchs": True}}},
+                    ]
+                },
+            }
+
+        provider = self.mod.AssrtProvider()
+        provider._http_get_json = json_stub
+        provider._sleep = lambda seconds: None
+
+        for season, wanted in ((2, pack_s2), (1, pack_s1)):
+            results = provider.search(self._konosuba_video(season, 3), [{"alpha3": "zho"}], {"token": "secret-token"})
+            self.assertEqual([item["release_info"] for item in results], [wanted])
+            self.assertTrue({"series", "season", "episode"} <= set(results[0]["matches"]))
+            self.assertTrue(results[0]["provider_payload"].get("title_only"))
+
+        # The bare-title search is shared across episodes and subsequent episodes
+        # skip the fruitless "<title> SxxEyy" queries.
+        bare_queries = [q for q in search_queries if "S0" not in q]
+        self.assertEqual(bare_queries, ["KonoSuba God s blessing on this wonderful world"])
+        self.assertFalse(any("S01E03" in q for q in search_queries))
+
+    def test_known_pack_show_falls_back_to_episode_search_when_cached_pack_does_not_match(self):
+        pack_s1 = "[SubGroup] Example S01 [1080p]"
+        ep_s2e01 = "Example.S02E01.1080p.WEB-DL"
+        search_queries = []
+
+        def json_stub(url, timeout=15, config=None):
+            del timeout, config
+            if "/user/quota" in url:
+                return QUOTA
+            q = _query(url)["q"]
+            search_queries.append(q)
+            if q == "Example S01E01":
+                return {"status": 0, "sub": {"subs": {}}}
+            if q == "Example":
+                return {
+                    "status": 0,
+                    "sub": {
+                        "subs": [
+                            {"id": 101, "videoname": pack_s1, "lang": {"langlist": {"langchs": True}}},
+                        ]
+                    },
+                }
+            if q == "Example S02E01":
+                return {
+                    "status": 0,
+                    "sub": {
+                        "subs": [
+                            {"id": 202, "videoname": ep_s2e01, "lang": {"langlist": {"langchs": True}}},
+                        ]
+                    },
+                }
+            return {"status": 0, "sub": {"subs": {}}}
+
+        provider = self.mod.AssrtProvider()
+        provider._http_get_json = json_stub
+        provider._sleep = lambda seconds: None
+
+        s1_video = {"kind": "episode", "series": "Example", "season": 1, "episode": 1}
+        s2_video = {"kind": "episode", "series": "Example", "season": 2, "episode": 1}
+
+        s1_results = provider.search(s1_video, [{"alpha3": "zho"}], {"token": "secret-token"})
+        self.assertEqual([item["release_info"] for item in s1_results], [pack_s1])
+        self.assertTrue(s1_results[0]["provider_payload"].get("title_only"))
+
+        s2_results = provider.search(s2_video, [{"alpha3": "zho"}], {"token": "secret-token"})
+        self.assertEqual([item["release_info"] for item in s2_results], [ep_s2e01])
+        self.assertFalse(s2_results[0]["provider_payload"].get("title_only"))
+        self.assertEqual(search_queries, ["Example S01E01", "Example", "Example S02E01"])
+
+    def test_season_pack_archive_and_detail_are_fetched_once_for_several_episodes(self):
+        pack_s2 = "[VCB-Studio] Kono Subarashii Sekai ni Shukufuku wo! 2 [Ma10p_1080p]"
+        pack_s2_file = "[VCB-Studio] Kono Subarashii Sekai ni Shukufuku wo! 2 [{:02d}][Ma10p_1080p][x265_flac_aac].ass"
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as archive:
+            for ep in (3, 4):
+                archive.writestr(pack_s2_file.format(ep), f"[Script Info]\r\nTitle: Episode {ep}\r\n".encode("utf-8"))
+
+        json_calls = []
+        byte_calls = []
+
+        def json_stub(url, timeout=15, config=None):
+            del timeout, config
+            json_calls.append(url)
+            if "/user/quota" in url:
+                return QUOTA
+            if "/sub/search" in url:
+                q = _query(url)["q"]
+                if "S0" in q:
+                    return {"status": 0, "sub": {"subs": {}}}
+                return {
+                    "status": 0,
+                    "sub": {"subs": [{"id": 12, "videoname": pack_s2, "lang": {"langlist": {"langchs": True}}}]},
+                }
+            return {
+                "status": 0,
+                "sub": {
+                    "subs": [
+                        {
+                            "id": 12,
+                            "url": "https://file0.assrt.net/download/12/pack.zip",
+                            "filelist": [
+                                {
+                                    "f": pack_s2_file.format(ep),
+                                    "url": f"https://file0.assrt.net/onthefly/12/-/{ep}/{pack_s2_file.format(ep)}",
+                                }
+                                for ep in (3, 4)
+                            ],
+                        }
+                    ]
+                },
+            }
+
+        def bytes_stub(url, timeout=15, config=None):
+            del timeout, config
+            byte_calls.append(url)
+            return buf.getvalue()
+
+        provider = self.mod.AssrtProvider()
+        provider._http_get_json = json_stub
+        provider._http_get_bytes = bytes_stub
+        provider._sleep = lambda seconds: None
+
+        for ep in (3, 4):
+            video = self._konosuba_video(2, ep)
+            results = provider.search(video, [{"alpha3": "zho"}], {"token": "secret-token"})
+            self.assertEqual(len(results), 1)
+            downloaded = provider.download(results[0]["provider_payload"], {"alpha3": "zho"}, {"token": "secret-token"})
+            decoded = base64.b64decode(downloaded["content_b64"])
+            self.assertIn(f"Episode {ep}".encode("utf-8"), decoded)
+            self.assertEqual(downloaded["format"], "ass")
+
+        self.assertEqual(sum("/sub/detail" in url for url in json_calls), 1)
+        self.assertEqual(byte_calls, ["https://file0.assrt.net/download/12/pack.zip"])
+        self.assertFalse(any("/onthefly/" in url for url in byte_calls))
+
+    def test_season_pack_without_requested_episode_is_not_downloaded(self):
+        pack_s2_file = "[VCB-Studio] Kono Subarashii Sekai ni Shukufuku wo! 2 [{:02d}][Ma10p_1080p][x265_flac_aac].ass"
+        detail = {
+            "status": 0,
+            "sub": {
+                "subs": [
+                    {
+                        "id": 12,
+                        "url": "https://file0.assrt.net/download/12/pack.zip",
+                        "filelist": [
+                            {
+                                "f": pack_s2_file.format(ep),
+                                "url": f"https://file0.assrt.net/onthefly/12/-/{ep}/{pack_s2_file.format(ep)}",
+                            }
+                            for ep in (3, 4)
+                        ],
+                    }
+                ]
+            },
+        }
+        provider = self.mod.AssrtProvider()
+        fetched = []
+        provider._http_get_json = lambda url, timeout=15, config=None: QUOTA if "/user/quota" in url else detail
+        provider._http_get_bytes = lambda url, timeout=15, config=None: fetched.append(url) or b"wrong"
+        provider._sleep = lambda seconds: None
+
+        with self.assertRaisesRegex(ValueError, "download URL"):
+            provider.download(
+                {
+                    "subtitle_id": "12",
+                    "language_code": "chs",
+                    "season": 2,
+                    "episode": 9,
+                    "title_only": True,
+                    "filename": "pack.ass",
+                },
+                {"alpha3": "zho"},
+                {"token": "secret-token"},
+            )
+        self.assertEqual(fetched, [])
+
+        # A bare-title pack with unnumbered files also must not fall through to an unrelated file.
+        unnumbered_detail = {
+            "status": 0,
+            "sub": {
+                "subs": [
+                    {
+                        "id": 15,
+                        "filelist": [
+                            {"f": "KonoSuba.Movie.chs.ass", "url": "https://file0.assrt.net/movie.ass"}
+                        ],
+                    }
+                ]
+            },
+        }
+        self.assertIsNone(
+            self.mod.select_download_file(
+                unnumbered_detail,
+                {"season": 2, "episode": 9, "language_code": "chs", "title_only": True},
+            )
+        )
+
+    def test_season_pack_falls_back_to_per_file_when_archive_extraction_fails(self):
+        pack_s2_file = "[VCB-Studio] Kono Subarashii Sekai ni Shukufuku wo! 2 [03][Ma10p_1080p].ass"
+        detail = {
+            "status": 0,
+            "sub": {
+                "subs": [
+                    {
+                        "id": 12,
+                        "url": "https://file0.assrt.net/download/12/pack.bin",
+                        "filelist": [
+                            {"f": pack_s2_file, "url": "https://file0.assrt.net/onthefly/12/-/3/ep03.ass"}
+                        ],
+                    }
+                ]
+            },
+        }
+        provider = self.mod.AssrtProvider()
+        fetched = []
+        provider._http_get_json = lambda url, timeout=15, config=None: QUOTA if "/user/quota" in url else detail
+
+        def bytes_stub(url, timeout=15, config=None):
+            del timeout, config
+            fetched.append(url)
+            if url.endswith("pack.bin"):
+                return b"not-a-supported-archive"
+            return b"[Script Info]\r\nTitle: Ep 3\r\n"
+
+        provider._http_get_bytes = bytes_stub
+        provider._sleep = lambda seconds: None
+
+        result = provider.download(
+            {
+                "subtitle_id": "12",
+                "language_code": "chs",
+                "season": 2,
+                "episode": 3,
+                "title_only": True,
+                "filename": "pack.ass",
+            },
+            {"alpha3": "zho"},
+            {"token": "secret-token"},
+        )
+
+        self.assertEqual(
+            fetched,
+            [
+                "https://file0.assrt.net/download/12/pack.bin",
+                "https://file0.assrt.net/onthefly/12/-/3/ep03.ass",
+            ],
+        )
+        self.assertIn(b"Ep 3", base64.b64decode(result["content_b64"]))
 
 
 if __name__ == "__main__":

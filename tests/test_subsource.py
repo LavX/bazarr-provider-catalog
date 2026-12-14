@@ -4,15 +4,22 @@ import hashlib
 import importlib.util
 import io
 import json
+import logging
+import math
 import socket
+import struct
+import threading
 import unittest
+from unittest import mock
 import urllib.error
 import zipfile
+import zlib
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
 PROVIDER_DIR = ROOT / "providers" / "subsource"
+FIXTURE_DIR = ROOT / "tests" / "fixtures"
 
 
 def _load_provider_module():
@@ -30,6 +37,99 @@ def _zip_bytes(files):
         for name, body in files.items():
             archive.writestr(name, body)
     return output.getvalue()
+
+
+def _rar4_bytes(filename, content, file_flags=0x8000, main_flags=0x0000):
+    main_body = struct.pack("<BHHHI", 0x73, main_flags, 13, 0, 0)
+    main_crc = zlib.crc32(main_body) & 0xFFFF
+    main_head = struct.pack("<H", main_crc) + main_body
+
+    name_bytes = filename.encode("utf-8")
+    file_crc = zlib.crc32(content) & 0xFFFFFFFF
+    head_size = 32 + len(name_bytes)
+    file_body = (
+        struct.pack(
+            "<BHHIIBIIBBHI",
+            0x74,
+            file_flags,
+            head_size,
+            len(content),
+            len(content),
+            2,
+            file_crc,
+            0x58210000,
+            20,
+            0x30,
+            len(name_bytes),
+            0,
+        )
+        + name_bytes
+    )
+    file_head_crc = zlib.crc32(file_body) & 0xFFFF
+    file_head = struct.pack("<H", file_head_crc) + file_body + content
+
+    end_body = struct.pack("<BHH", 0x7B, 0x4000, 7)
+    end_crc = zlib.crc32(end_body) & 0xFFFF
+    end_head = struct.pack("<H", end_crc) + end_body
+    return b"Rar!\x1a\x07\x00" + main_head + file_head + end_head
+
+
+def _encode_rar5_vint(value):
+    out = bytearray()
+    while True:
+        chunk = value & 0x7F
+        value >>= 7
+        if value:
+            out.append(chunk | 0x80)
+        else:
+            out.append(chunk)
+            break
+    return bytes(out)
+
+
+def _rar5_block(head_type, head_flags, body_fields, data=b"", extra=b""):
+    payload = _encode_rar5_vint(head_type) + _encode_rar5_vint(head_flags)
+    if head_flags & 0x0001:
+        payload += _encode_rar5_vint(len(extra))
+    if head_flags & 0x0002:
+        payload += _encode_rar5_vint(len(data))
+    payload += body_fields + extra
+    head_size_vint = _encode_rar5_vint(len(payload))
+    crc = zlib.crc32(head_size_vint + payload) & 0xFFFFFFFF
+    return struct.pack("<I", crc) + head_size_vint + payload + data
+
+
+def _rar5_bytes(filename, content, file_head_flags=0x0002, extra=b""):
+    name_bytes = filename.encode("utf-8")
+    file_crc = zlib.crc32(content) & 0xFFFFFFFF
+    main = _rar5_block(1, 0, _encode_rar5_vint(0))
+    file_fields = (
+        _encode_rar5_vint(0x0004)
+        + _encode_rar5_vint(len(content))
+        + _encode_rar5_vint(0)
+        + struct.pack("<I", file_crc)
+        + _encode_rar5_vint(0)
+        + _encode_rar5_vint(0)
+        + _encode_rar5_vint(len(name_bytes))
+        + name_bytes
+    )
+    file_block = _rar5_block(2, file_head_flags, file_fields, content, extra=extra)
+    end = _rar5_block(5, 0, _encode_rar5_vint(0))
+    return b"Rar!\x1a\x07\x01\x00" + main + file_block + end
+
+
+def _subtitle_item(subtitle_id, language, release, commentary="", forced=False, hi=False):
+    return {
+        "subtitleId": subtitle_id,
+        "language": language,
+        "link": f"/subtitles/title/{language}/{subtitle_id}",
+        "releaseInfo": [release],
+        "commentary": commentary,
+        "hearingImpaired": hi,
+        "foreignParts": forced,
+        "contributors": _contributors(),
+        "uploaderId": 20,
+    }
 
 
 def _contributors():
@@ -69,10 +169,11 @@ class SubSourceLanguageTests(unittest.TestCase):
 
     def test_brazilian_portuguese_result_carries_country_alpha2(self):
         # The country must survive into the result language so Bazarr keeps
-        # pt-BR distinct from generic Portuguese.
-        language = self.mod._language_dict("Brazillian Portuguese")
-        self.assertEqual(language["alpha3"], "por")
-        self.assertEqual(language.get("country_alpha2"), "BR")
+        # pt-BR distinct from generic Portuguese, regardless of API casing.
+        for label in ("Brazillian Portuguese", "brazillian portuguese"):
+            language = self.mod._language_dict(label)
+            self.assertEqual(language["alpha3"], "por")
+            self.assertEqual(language.get("country_alpha2"), "BR")
 
 
 class SubSourceSearchTests(unittest.TestCase):
@@ -414,6 +515,262 @@ class SubSourceSearchTests(unittest.TestCase):
         self.assertEqual(len(results), 1)
         self.assertIn("imdb_id", results[0]["matches"])
 
+    def test_search_requests_all_languages_in_single_call(self):
+        provider = self.mod.SubSourceProvider()
+        requested = []
+        items_by_lang = {
+            "english": [
+                _subtitle_item(1, "english", "Movie.2020.1080p.BluRay"),
+                _subtitle_item(2, "english", "Movie.2020.1080p.WEB", commentary="SDH"),
+            ],
+            "spanish": [
+                _subtitle_item(10, "spanish", "Movie.2020.1080p.BluRay"),
+            ],
+        }
+
+        def stub(path, params, config):
+            del config
+            if path == "movies/search":
+                return {"success": True, "data": [{"movieId": 99, "title": "Movie", "releaseYear": 2020}]}
+            if path == "subtitles":
+                requested.append((params["language"], params.get("page")))
+                items = [
+                    item
+                    for name in params["language"].split(",")
+                    for item in items_by_lang.get(name, [])
+                ]
+                return {"success": True, "data": items, "pagination": {"page": 1, "pages": 1}}
+            raise AssertionError(f"unexpected call: {path} {params}")
+
+        provider._http_get_json = stub
+        results = provider.search(
+            {"kind": "movie", "title": "Movie", "year": 2020, "imdb_id": "tt1234567"},
+            [{"alpha3": "spa"}, {"alpha3": "eng"}],
+            {"api_key": "test-key"},
+        )
+
+        self.assertEqual(requested, [("english,spanish", 1)])
+        self.assertEqual({item["id"] for item in results}, {1, 2, 10})
+        by_id = {item["id"]: item["language"]["alpha3"] for item in results}
+        self.assertEqual(by_id, {1: "eng", 2: "eng", 10: "spa"})
+
+    def test_search_deduplicates_language_variants_and_preserves_forced_only(self):
+        provider = self.mod.SubSourceProvider()
+        requested = []
+        items = [
+            _subtitle_item(1, "english", "Movie.2020.1080p.BluRay"),
+            _subtitle_item(2, "english", "Movie.2020.1080p.WEB", commentary="SDH"),
+            _subtitle_item(3, "english", "Movie.2020.1080p.WEB", forced=True, commentary="forced"),
+        ]
+
+        def stub(path, params, config):
+            del config
+            if path == "movies/search":
+                return {"success": True, "data": [{"movieId": 99, "title": "Movie", "releaseYear": 2020}]}
+            if path == "subtitles":
+                requested.append((params["language"], params.get("page")))
+                return {"success": True, "data": items, "pagination": {"page": 1, "pages": 1}}
+            raise AssertionError(f"unexpected call: {path} {params}")
+
+        provider._http_get_json = stub
+        results = provider.search(
+            {"kind": "movie", "title": "Movie", "year": 2020},
+            [{"alpha3": "eng"}, {"alpha3": "eng", "hi": True}],
+            {"api_key": "test-key"},
+        )
+
+        self.assertEqual(requested, [("english", 1)])
+        # Forced subtitle is excluded because no forced variant was requested, and each kept subtitle appears once.
+        self.assertEqual(sorted(item["id"] for item in results), [1, 2])
+
+    def test_search_keeps_portuguese_and_brazilian_portuguese_distinct(self):
+        provider = self.mod.SubSourceProvider()
+        requested = []
+        items = [
+            _subtitle_item(11, "brazillian portuguese", "Movie.2020.1080p.BluRay"),
+            _subtitle_item(12, "portuguese", "Movie.2020.1080p.BluRay"),
+        ]
+
+        def stub(path, params, config):
+            del config
+            if path == "movies/search":
+                return {"success": True, "data": [{"movieId": 99, "title": "Movie", "releaseYear": 2020}]}
+            if path == "subtitles":
+                requested.append(params["language"])
+                return {"success": True, "data": items, "pagination": {"page": 1, "pages": 1}}
+            raise AssertionError(f"unexpected call: {path} {params}")
+
+        provider._http_get_json = stub
+        results = provider.search(
+            {"kind": "movie", "title": "Movie", "year": 2020},
+            [{"alpha3": "por", "country": "BR"}],
+            {"api_key": "test-key"},
+        )
+
+        self.assertEqual(requested, ["brazillian portuguese"])
+        self.assertEqual([item["id"] for item in results], [11])
+        self.assertEqual(results[0]["language"].get("country_alpha2"), "BR")
+
+    def test_search_follows_pagination_until_last_page(self):
+        provider = self.mod.SubSourceProvider()
+        requested = []
+        all_items = [_subtitle_item(i, "english", "Movie.2020.1080p.BluRay") for i in range(1, 151)]
+
+        def stub(path, params, config):
+            del config
+            if path == "movies/search":
+                return {"success": True, "data": [{"movieId": 99, "title": "Movie", "releaseYear": 2020}]}
+            if path == "subtitles":
+                page = params["page"]
+                limit = params["limit"]
+                requested.append((params["language"], page))
+                chunk = all_items[(page - 1) * limit : page * limit]
+                pages = max(1, math.ceil(len(all_items) / limit))
+                return {
+                    "success": True,
+                    "data": chunk,
+                    "pagination": {"page": page, "limit": limit, "total": len(all_items), "pages": pages},
+                }
+            raise AssertionError(f"unexpected call: {path} {params}")
+
+        provider._http_get_json = stub
+        results = provider.search(
+            {"kind": "movie", "title": "Movie", "year": 2020},
+            [{"alpha3": "eng"}],
+            {"api_key": "test-key"},
+        )
+
+        self.assertEqual(requested, [("english", 1), ("english", 2)])
+        self.assertEqual(len(results), 150)
+
+    def test_unsuccessful_payload_raises_and_logs_message_at_debug(self):
+        with self.assertLogs(self.mod.logger, level=logging.DEBUG) as logs:
+            with self.assertRaisesRegex(RuntimeError, "unsuccessfully"):
+                self.mod._validate_payload(
+                    {"success": False, "message": "upstream busy"},
+                    "a subtitles search",
+                )
+        self.assertTrue(any("upstream busy" in message for message in logs.output))
+
+    def test_unsuccessful_query_is_not_cached(self):
+        provider = self.mod.SubSourceProvider()
+        subtitles_answers = [
+            {"success": False, "message": "busy"},
+            {"success": True, "data": [], "pagination": {"pages": 1}},
+        ]
+
+        def stub(path, params, config):
+            del params, config
+            if path == "movies/search":
+                return {"success": True, "data": [{"movieId": 99, "title": "Probe", "releaseYear": 2011}]}
+            if path == "subtitles":
+                return subtitles_answers.pop(0)
+            raise AssertionError(f"unexpected call: {path}")
+
+        provider._http_get_json = stub
+        video = {"kind": "movie", "title": "Probe", "year": 2011, "imdb_id": "tt0000001"}
+
+        with self.assertRaisesRegex(RuntimeError, "unsuccessfully"):
+            provider.search(video, [{"alpha3": "eng"}], {"api_key": "test-key"})
+
+        # Failure was not cached, so the next search queries the API again.
+        self.assertEqual(provider.search(video, [{"alpha3": "eng"}], {"api_key": "test-key"}), [])
+        self.assertEqual(subtitles_answers, [])
+
+    def test_empty_query_is_not_cached_while_non_empty_query_is_cached(self):
+        provider = self.mod.SubSourceProvider()
+        subtitles_calls = 0
+        subtitles_answers = [
+            {"success": True, "data": [], "pagination": {"pages": 1}},
+            {"success": True, "data": [_subtitle_item(5, "english", "Movie.2012.BluRay")], "pagination": {"pages": 1}},
+        ]
+
+        def stub(path, params, config):
+            nonlocal subtitles_calls
+            del params, config
+            if path == "movies/search":
+                return {"success": True, "data": [{"movieId": 99, "title": "Empty Probe", "releaseYear": 2012}]}
+            if path == "subtitles":
+                subtitles_calls += 1
+                return subtitles_answers.pop(0)
+            raise AssertionError(f"unexpected call: {path}")
+
+        provider._http_get_json = stub
+        video = {"kind": "movie", "title": "Empty Probe", "year": 2012, "imdb_id": "tt0000002"}
+
+        self.assertEqual(provider.search(video, [{"alpha3": "eng"}], {"api_key": "test-key"}), [])
+        found = provider.search(video, [{"alpha3": "eng"}], {"api_key": "test-key"})
+        self.assertEqual([item["id"] for item in found], [5])
+        self.assertEqual(subtitles_calls, 2)
+        self.assertEqual(subtitles_answers, [])
+
+        # Non-empty result is cached so an immediate repeat avoids another API call.
+        found[0]["id"] = 9999
+        cached = provider.search(video, [{"alpha3": "eng"}], {"api_key": "test-key"})
+        self.assertEqual([item["id"] for item in cached], [5])
+        self.assertEqual(subtitles_calls, 2)
+
+    def test_title_not_found_and_failed_title_search_are_not_cached(self):
+        provider = self.mod.SubSourceProvider()
+        title_calls = 0
+        answers = [
+            {"success": False, "message": "temporary failure"},
+            {"success": True, "data": []},
+            {"success": True, "data": []},
+            {"success": True, "data": [{"title": "Title Not Found Probe", "releaseYear": 2013, "movieId": 42}]},
+        ]
+
+        def stub(path, params, config):
+            nonlocal title_calls
+            del params, config
+            self.assertEqual(path, "movies/search")
+            title_calls += 1
+            return answers.pop(0)
+
+        provider._http_get_json = stub
+        video = {"kind": "movie", "title": "Title Not Found Probe", "year": 2013, "imdb_id": "tt0000003"}
+
+        with self.assertRaisesRegex(RuntimeError, "unsuccessfully"):
+            provider._search_title_id(video, {"api_key": "test-key"})
+
+        self.assertEqual(provider._search_title_id(video, {"api_key": "test-key"}), (None, False))
+        self.assertEqual(provider._search_title_id(video, {"api_key": "test-key"}), (42, True))
+        self.assertEqual(answers, [])
+        self.assertEqual(title_calls, 4)
+
+        # Found title id is cached for subsequent lookups.
+        self.assertEqual(provider._search_title_id(video, {"api_key": "test-key"}), (42, True))
+        self.assertEqual(title_calls, 4)
+
+    def test_search_page_two_failure_raises_and_does_not_cache_partial_results(self):
+        provider = self.mod.SubSourceProvider()
+        page_one_items = [_subtitle_item(i, "english", "Movie.2020.1080p.BluRay") for i in range(1, 101)]
+        page_two_items = [_subtitle_item(i, "english", "Movie.2020.1080p.BluRay") for i in range(101, 111)]
+        subtitles_answers = [
+            {"success": True, "data": page_one_items, "pagination": {"page": 1, "pages": 2}},
+            {"success": False, "message": "upstream hiccup"},
+            {"success": True, "data": page_one_items, "pagination": {"page": 1, "pages": 2}},
+            {"success": True, "data": page_two_items, "pagination": {"page": 2, "pages": 2}},
+        ]
+
+        def stub(path, params, config):
+            del params, config
+            if path == "movies/search":
+                return {"success": True, "data": [{"movieId": 99, "title": "Paged", "releaseYear": 2020}]}
+            if path == "subtitles":
+                return subtitles_answers.pop(0)
+            raise AssertionError(f"unexpected call: {path}")
+
+        provider._http_get_json = stub
+        video = {"kind": "movie", "title": "Paged", "year": 2020}
+
+        with self.assertRaisesRegex(RuntimeError, "page 2"):
+            provider.search(video, [{"alpha3": "eng"}], {"api_key": "test-key"})
+
+        results = provider.search(video, [{"alpha3": "eng"}], {"api_key": "test-key"})
+        self.assertEqual(len(results), 110)
+        self.assertEqual(subtitles_answers, [])
+
 
 class SubSourceDownloadTests(unittest.TestCase):
     def setUp(self):
@@ -678,7 +1035,7 @@ class SubSourceDownloadTests(unittest.TestCase):
 
     def test_download_returns_rar_archive_for_host_picking(self):
         provider = self.mod.SubSourceProvider()
-        body = b"Rar!\x1a\x07\x00rar-archive-bytes"
+        body = _rar4_bytes("Show.S02E04.srt", b"1\n00:00:01,000 --> 00:00:02,000\nHello\n")
 
         provider._http_get_bytes = lambda path, config: body
         result = provider.download(
@@ -694,11 +1051,100 @@ class SubSourceDownloadTests(unittest.TestCase):
             {"api_key": "test-key"},
         )
 
-        # stdlib cannot list a rar, so the worker hands the bytes to the host with episode.
+        # stdlib cannot list a rar, so the worker hands valid RAR bytes to the host with episode.
         self.assertEqual(base64.b64decode(result["archive_b64"]), body)
         self.assertEqual(result["archive_sha256"], hashlib.sha256(body).hexdigest())
         self.assertNotIn("member", result)
         self.assertEqual(result["episode"], 4)
+
+    def test_download_accepts_real_rar4_and_valid_rar5_archives(self):
+        provider = self.mod.SubSourceProvider()
+        real_rar4 = (FIXTURE_DIR / "subcentral_blue_lights_ion10.rar").read_bytes()
+        valid_rar5 = _rar5_bytes("Movie.2020.srt", b"1\n00:00:01,000 --> 00:00:02,000\nHi\n")
+
+        for subtitle_id, body in ((902, real_rar4), (903, valid_rar5)):
+            provider._http_get_bytes = lambda path, config, data=body: data
+            result = provider.download(
+                {
+                    "provider": "subsource",
+                    "schema": 1,
+                    "subtitle_id": subtitle_id,
+                    "kind": "movie",
+                },
+                {"alpha3": "eng"},
+                {"api_key": "test-key"},
+            )
+            self.assertIsNotNone(result)
+            self.assertEqual(base64.b64decode(result["archive_b64"]), body)
+            self.assertEqual(result["archive_sha256"], hashlib.sha256(body).hexdigest())
+
+    def test_download_corrupt_or_unreadable_rar_fails_per_subtitle_without_raising(self):
+        provider = self.mod.SubSourceProvider()
+        valid_rar4 = _rar4_bytes("Show.S02E04.srt", b"subtitle bytes")
+        corrupt_crc_rar4 = bytearray(valid_rar4)
+        corrupt_crc_rar4[7] ^= 0xFF
+        truncated_rar4 = valid_rar4[:-5]
+        encrypted_header_rar4 = _rar4_bytes("Show.S02E04.srt", b"subtitle bytes", main_flags=0x0080)
+        encrypted_file_rar4 = _rar4_bytes("Show.S02E04.srt", b"subtitle bytes", file_flags=0x8004)
+        split_volume_rar4 = _rar4_bytes("Show.S02E04.srt", b"subtitle bytes", file_flags=0x8001)
+
+        valid_rar5 = _rar5_bytes("Show.S02E04.srt", b"subtitle bytes")
+        corrupt_crc_rar5 = bytearray(valid_rar5)
+        corrupt_crc_rar5[8] ^= 0xFF
+        truncated_rar5 = valid_rar5[:-4]
+        crypt_extra_rec = _encode_rar5_vint(1) + _encode_rar5_vint(1)
+        encrypted_file_rar5 = _rar5_bytes(
+            "Show.S02E04.srt",
+            b"subtitle bytes",
+            file_head_flags=0x0003,
+            extra=crypt_extra_rec,
+        )
+
+        bad_payloads = [
+            b"Rar!\x1a\x07\x01\x00",
+            b"Rar!\x1a\x07\x00not-a-valid-rar",
+            bytes(corrupt_crc_rar4),
+            truncated_rar4,
+            encrypted_header_rar4,
+            encrypted_file_rar4,
+            split_volume_rar4,
+            bytes(corrupt_crc_rar5),
+            truncated_rar5,
+            encrypted_file_rar5,
+        ]
+
+        for idx, bad_body in enumerate(bad_payloads, start=1):
+            provider._http_get_bytes = lambda path, config, data=bad_body: data
+            with self.assertLogs(self.mod.logger, level=logging.ERROR) as logs:
+                result = provider.download(
+                    {
+                        "provider": "subsource",
+                        "schema": 1,
+                        "subtitle_id": 910 + idx,
+                        "kind": "movie",
+                    },
+                    {"alpha3": "eng"},
+                    {"api_key": "test-key"},
+                )
+            self.assertIsNone(result, f"corrupt RAR payload #{idx} should fail per subtitle")
+            self.assertTrue(any("Could not read RAR subtitle" in msg for msg in logs.output))
+
+    def test_download_corrupt_zip_and_unknown_binary_fail_per_subtitle(self):
+        provider = self.mod.SubSourceProvider()
+        for bad_body in (b"PK\x03\x04truncated-zip-bytes", b"\x00\x01\x02not-an-archive"):
+            provider._http_get_bytes = lambda path, config, data=bad_body: data
+            with self.assertLogs(self.mod.logger, level=logging.ERROR):
+                result = provider.download(
+                    {
+                        "provider": "subsource",
+                        "schema": 1,
+                        "subtitle_id": 950,
+                        "kind": "movie",
+                    },
+                    {"alpha3": "eng"},
+                    {"api_key": "test-key"},
+                )
+            self.assertIsNone(result)
 
     def test_download_rejects_empty_body(self):
         provider = self.mod.SubSourceProvider()
@@ -724,8 +1170,9 @@ class SubSourceDownloadTests(unittest.TestCase):
 
 
 class _FakeResponse:
-    def __init__(self, body):
+    def __init__(self, body, headers=None):
         self._body = body
+        self.headers = headers or {}
 
     def read(self):
         return self._body
@@ -747,13 +1194,25 @@ def _http_error(code, body=b"", headers=None):
     )
 
 
+def _ratelimit_headers(remaining, reset_in):
+    reset_at = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=reset_in)
+    return {
+        "X-RateLimit-Remaining": str(remaining),
+        "X-RateLimit-Reset": reset_at.isoformat().replace("+00:00", "Z"),
+    }
+
+
 class SubSourceTransportRetryTests(unittest.TestCase):
     def setUp(self):
         self.mod = _load_provider_module()
         self.sleeps = []
         self._http_errors = []
         # Make the backoff sleep mockable and a no-op so the test does not wait.
-        self.mod.time.sleep = lambda seconds: self.sleeps.append(seconds)
+        sleep_patcher = mock.patch.object(
+            self.mod.time, "sleep", side_effect=lambda seconds: self.sleeps.append(seconds)
+        )
+        sleep_patcher.start()
+        self.addCleanup(sleep_patcher.stop)
 
     def tearDown(self):
         # The fixture builds real HTTPError objects backed by a temp file; close
@@ -762,7 +1221,7 @@ class SubSourceTransportRetryTests(unittest.TestCase):
             error.close()
 
     def _install_urlopen(self, outcomes):
-        # Each entry is either an exception to raise or a response body to return.
+        # Each entry is either an exception, a _FakeResponse, or raw response bytes.
         for outcome in outcomes:
             if isinstance(outcome, urllib.error.HTTPError):
                 self._http_errors.append(outcome)
@@ -774,9 +1233,15 @@ class SubSourceTransportRetryTests(unittest.TestCase):
             outcome = outcomes[len(calls) - 1]
             if isinstance(outcome, Exception):
                 raise outcome
+            if isinstance(outcome, _FakeResponse):
+                return outcome
             return _FakeResponse(outcome)
 
-        self.mod.urllib.request.urlopen = fake_urlopen
+        urlopen_patcher = mock.patch.object(
+            self.mod.urllib.request, "urlopen", side_effect=fake_urlopen
+        )
+        urlopen_patcher.start()
+        self.addCleanup(urlopen_patcher.stop)
         return calls
 
     def test_json_get_retries_urlerror_then_succeeds(self):
@@ -865,7 +1330,8 @@ class SubSourceTransportRetryTests(unittest.TestCase):
 
         self.assertEqual(result, {"data": []})
         self.assertEqual(len(calls), 2)
-        self.assertEqual(self.sleeps, [2.0])
+        self.assertEqual(len(self.sleeps), 1)
+        self.assertAlmostEqual(self.sleeps[0], 2.0, delta=0.2)
 
     def test_429_prefers_short_rate_limit_reset_and_retries_once(self):
         provider = self.mod.SubSourceProvider()
@@ -895,7 +1361,8 @@ class SubSourceTransportRetryTests(unittest.TestCase):
 
         self.assertEqual(result, {"data": []})
         self.assertEqual(len(calls), 2)
-        self.assertEqual(self.sleeps, [7])
+        self.assertEqual(len(self.sleeps), 1)
+        self.assertAlmostEqual(self.sleeps[0], 7.0, delta=0.2)
 
     def test_429_with_long_reset_is_not_retried_or_shortened(self):
         provider = self.mod.SubSourceProvider()
@@ -905,12 +1372,45 @@ class SubSourceTransportRetryTests(unittest.TestCase):
             [_http_error(429, headers={"X-RateLimit-Reset": reset_value})]
         )
 
-        with self.assertRaisesRegex(RuntimeError, "rate limit exceeded") as ctx:
+        with self.assertRaisesRegex(self.mod.TooManyRequests, "rate limit exceeded") as ctx:
             provider._http_get_json("subtitles", {"movieId": 1}, {"api_key": "k"})
 
         self.assertEqual(len(calls), 1)
         self.assertEqual(self.sleeps, [])
+        self.assertGreater(ctx.exception.retry_after, 60)
         ctx.exception.__cause__.close()
+
+    def test_429_without_delay_retries_with_exponential_backoff_and_succeeds(self):
+        provider = self.mod.SubSourceProvider()
+        success = json.dumps({"data": []}).encode("utf-8")
+        err1 = _http_error(429, b"<html>too many requests</html>")
+        err2 = _http_error(429, b"<html>too many requests</html>")
+        calls = self._install_urlopen([err1, err2, success])
+
+        result = provider._http_get_json("subtitles", {"movieId": 1}, {"api_key": "k"})
+
+        self.assertEqual(result, {"data": []})
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(self.sleeps, [0.5, 1.0])
+        err1.close()
+        err2.close()
+
+    def test_429_without_delay_raises_after_retry_attempts_exhausted(self):
+        provider = self.mod.SubSourceProvider()
+        err1 = _http_error(429, b"<html>too many requests</html>")
+        err2 = _http_error(429, b"<html>too many requests</html>")
+        err3 = _http_error(429, b"<html>too many requests</html>")
+        calls = self._install_urlopen([err1, err2, err3])
+
+        with self.assertRaisesRegex(self.mod.TooManyRequests, "rate limit exceeded") as ctx:
+            provider._http_get_json("subtitles", {"movieId": 1}, {"api_key": "k"})
+
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(self.sleeps, [0.5, 1.0])
+        self.assertIsNone(ctx.exception.retry_after)
+        err1.close()
+        err2.close()
+        err3.close()
 
     def test_429_retries_only_once_when_server_keeps_throttling(self):
         provider = self.mod.SubSourceProvider()
@@ -921,12 +1421,127 @@ class SubSourceTransportRetryTests(unittest.TestCase):
             ]
         )
 
-        with self.assertRaisesRegex(RuntimeError, "rate limit exceeded") as ctx:
+        with self.assertRaisesRegex(self.mod.TooManyRequests, "rate limit exceeded") as ctx:
             provider._http_get_json("subtitles", {"movieId": 1}, {"api_key": "k"})
 
         self.assertEqual(len(calls), 2)
-        self.assertEqual(self.sleeps, [2.0])
+        self.assertEqual(len(self.sleeps), 1)
+        self.assertAlmostEqual(self.sleeps[0], 2.0, delta=0.2)
         ctx.exception.__cause__.close()
+
+    def test_shared_schedule_spreads_remaining_quota_across_provider_instances(self):
+        first = self.mod.SubSourceProvider()
+        second = self.mod.SubSourceProvider()
+        body = json.dumps({"data": []}).encode("utf-8")
+        calls = self._install_urlopen(
+            [
+                _FakeResponse(body, headers=_ratelimit_headers(30, 30)),
+                _FakeResponse(body),
+            ]
+        )
+
+        first._http_get_json("subtitles", {"movieId": 1}, {"api_key": "k"})
+        second._http_get_json("subtitles", {"movieId": 2}, {"api_key": "k"})
+
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(self.sleeps), 1)
+        self.assertAlmostEqual(self.sleeps[0], 1.0, delta=0.2)
+        # API key stays in header, never in the URL query string.
+        self.assertNotIn("api_key=", calls[0].full_url)
+        self.assertEqual(calls[0].get_header("X-api-key"), "k")
+
+    def test_refused_request_blocks_other_provider_instances(self):
+        refused = self.mod.SubSourceProvider()
+        other = self.mod.SubSourceProvider()
+        reset_at = (
+            datetime.datetime.now(datetime.timezone.utc)
+            + datetime.timedelta(seconds=self.mod.MAX_INLINE_RATE_LIMIT_WAIT_SECONDS + 15)
+        )
+        reset_value = reset_at.isoformat().replace("+00:00", "Z")
+        calls = self._install_urlopen(
+            [_http_error(429, headers={"X-RateLimit-Reset": reset_value})]
+        )
+
+        with self.assertRaises(self.mod.TooManyRequests) as first_ctx:
+            refused._http_get_json("subtitles", {"movieId": 1}, {"api_key": "k"})
+        first_ctx.exception.__cause__.close()
+
+        with self.assertRaises(self.mod.TooManyRequests) as second_ctx:
+            other._http_get_json("subtitles", {"movieId": 2}, {"api_key": "k"})
+
+        # Second provider is blocked before issuing any HTTP request.
+        self.assertEqual(len(calls), 1)
+        self.assertGreater(second_ctx.exception.retry_after, self.mod.MAX_INLINE_RATE_LIMIT_WAIT_SECONDS)
+
+    def test_short_block_waits_inline_on_other_provider_instances(self):
+        provider = self.mod.SubSourceProvider()
+        body = json.dumps({"data": []}).encode("utf-8")
+        self._install_urlopen([_FakeResponse(body)])
+
+        self.mod._block_for(20)
+        provider._http_get_json("subtitles", {"movieId": 1}, {"api_key": "k"})
+
+        self.assertEqual(len(self.sleeps), 1)
+        self.assertAlmostEqual(self.sleeps[0], 20.0, delta=0.5)
+
+    def test_shared_schedule_is_thread_safe(self):
+        now = 1_700_000_000.0
+        self.mod._rate_state.update({"blocked_until": 0.0, "last_sent": now, "interval": 1.0})
+
+        barrier = threading.Barrier(4)
+        errors = []
+
+        def worker():
+            try:
+                barrier.wait()
+                self.mod._throttle()
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        with mock.patch.object(self.mod.time, "time", return_value=now):
+            threads = [threading.Thread(target=worker) for _ in range(4)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+
+        self.assertEqual(errors, [])
+        self.assertEqual(sorted(self.sleeps), [1.0, 2.0, 3.0, 4.0])
+
+    def test_pacing_interval_exceeding_inline_limit_raises_without_sleeping_or_advancing_last_sent(self):
+        provider = self.mod.SubSourceProvider()
+        body = json.dumps({"data": []}).encode("utf-8")
+        calls = self._install_urlopen(
+            [
+                _FakeResponse(body, headers=_ratelimit_headers(1, 1200)),
+                _FakeResponse(body),
+            ]
+        )
+
+        provider._http_get_json("subtitles", {"movieId": 1}, {"api_key": "k"})
+        last_sent_after_first = self.mod._rate_state["last_sent"]
+
+        with self.assertRaisesRegex(self.mod.TooManyRequests, "rate limit exceeded") as ctx:
+            provider._http_get_json("subtitles", {"movieId": 2}, {"api_key": "k"})
+
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(self.sleeps, [])
+        self.assertGreater(ctx.exception.retry_after, self.mod.MAX_INLINE_RATE_LIMIT_WAIT_SECONDS)
+        self.assertEqual(self.mod._rate_state["last_sent"], last_sent_after_first)
+
+    def test_pacing_reservations_exceeding_inline_limit_do_not_mutate_last_sent(self):
+        now = 1_700_000_000.0
+        self.mod._rate_state.update({"blocked_until": 0.0, "last_sent": now, "interval": 25.0})
+
+        with mock.patch.object(self.mod.time, "time", return_value=now):
+            self.mod._throttle()
+            self.mod._throttle()
+            with self.assertRaises(self.mod.TooManyRequests) as ctx:
+                self.mod._throttle()
+
+        self.assertEqual(self.sleeps, [25.0, 50.0])
+        self.assertEqual(ctx.exception.retry_after, 75)
+        self.assertEqual(self.mod._rate_state["last_sent"], now + 50.0)
 
     def test_401_is_not_retried(self):
         provider = self.mod.SubSourceProvider()

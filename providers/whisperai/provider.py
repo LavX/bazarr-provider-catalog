@@ -554,7 +554,7 @@ def _video_path(video):
 def _matches(video):
     if (video or {}).get("kind") == "episode":
         return ["series", "season", "episode"]
-    return ["title"]
+    return ["title", "year"]
 
 
 def _filename(video, output_language):

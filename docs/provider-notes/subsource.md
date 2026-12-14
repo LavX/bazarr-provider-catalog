@@ -12,19 +12,21 @@ Clean-room target for `subsource`.
 - Title lookup endpoint: `GET /movies/search`.
 - Subtitle list endpoint: `GET /subtitles`.
 - Download endpoint: `GET /subtitles/{id}/download`.
-- Downloads are ZIP archives.
+- Downloads are ZIP or RAR archives. Corrupt or unreadable archives fail per subtitle without throttling the provider.
 
 ## Rate limits
 
-- A `429` response's absolute `X-RateLimit-Reset` value is preferred, followed by JSON `retryAfter` and the standard `Retry-After` header.
-- The provider retries one short reset of at most 60 seconds. A longer reset is surfaced immediately so the host can throttle the provider.
+- Every request passes through a shared process-wide rate-limit schedule paced by `X-RateLimit-Remaining` and `X-RateLimit-Reset` response headers across provider instances.
+- A `429` response's absolute `X-RateLimit-Reset` value is preferred, followed by JSON `retryAfter` and the standard `Retry-After` header, blocking all provider instances for the refusal duration.
+- The provider retries one short reset of at most 60 seconds through the shared schedule. A longer reset or a refusal without a delay is surfaced immediately as `TooManyRequests` so the host can throttle the provider.
 - Authentication failures remain immediate and are not retried.
 
 ## Compatibility quirks
 
 - Title lookup prefers IMDb id when available and falls back to text search when IMDb search returns no data.
 - Episode title lookup includes `season`.
-- Subtitle search uses one request per requested language and passes `movieId`, `limit=100`, and episode season and episode numbers when present.
+- Subtitle search requests all wanted languages in a single comma-separated API call (`limit=100`) and follows `pagination.pages` instead of only fetching the first language and page.
+- Successful title lookups and non-empty subtitle queries are cached with bounded TTLs; unsuccessful (`success: false`), missing-title, and empty responses are never cached.
 - Forced subtitles are only returned for forced language requests.
 - Hearing-impaired language requests require hearing-impaired metadata or commentary markers.
 - Episode results must parse the requested season from release names. A season result without a specific episode is treated as a pack.

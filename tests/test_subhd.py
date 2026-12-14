@@ -47,6 +47,55 @@ class BuildQueriesTests(unittest.TestCase):
         )
         self.assertEqual(queries, ["Project Hail Mary 2026", "Project Hail Mary"])
 
+    def test_alternative_titles_and_series_are_appended_and_degrade_when_absent(self):
+        movie_queries = self.mod.build_queries(
+            {
+                "kind": "movie",
+                "title": "Project Hail Mary",
+                "year": 2026,
+                "alternative_titles": ["Project Hail Mary", "挽救计划", "", None],
+            }
+        )
+        self.assertEqual(
+            movie_queries,
+            ["Project Hail Mary 2026", "Project Hail Mary", "挽救计划 2026", "挽救计划"],
+        )
+
+        episode_queries = self.mod.build_queries(
+            {
+                "kind": "episode",
+                "series": "Special Ops: Lioness",
+                "season": 3,
+                "episode": 7,
+                "alternative_series": ["Lioness", "母狮"],
+            }
+        )
+        self.assertEqual(
+            episode_queries,
+            [
+                "Special Ops: Lioness S03E07",
+                "Special Ops: Lioness",
+                "Lioness S03E07",
+                "Lioness",
+                "母狮 S03E07",
+                "母狮",
+            ],
+        )
+
+        # Older hosts omit alternative_titles / alternative_series or send None.
+        self.assertEqual(
+            self.mod.build_queries(
+                {"kind": "movie", "title": "Project Hail Mary", "year": 2026, "alternative_titles": None}
+            ),
+            ["Project Hail Mary 2026", "Project Hail Mary"],
+        )
+        self.assertEqual(
+            self.mod.build_queries(
+                {"kind": "episode", "series": "Chernobyl", "season": 1, "episode": 1, "alternative_series": []}
+            ),
+            ["Chernobyl S01E01", "Chernobyl"],
+        )
+
 
 class ParseSearchResultsTests(unittest.TestCase):
     def setUp(self):
@@ -84,6 +133,36 @@ class ParseSearchResultsTests(unittest.TestCase):
         block = '<span class="p-1 fw-bold">俄语</span>'.encode("utf-8")
 
         self.assertEqual(self.mod._languages_from_block(block), ["rus"])
+
+    def test_parse_search_results_skips_sup_only_cards_and_keeps_mixed_formats(self):
+        html_body = """
+        <div class="bg-white shadow-sm rounded-3 mb-4">
+          <a href="/d/100">Media</a>
+          <a href="/a/supOnly1">Show Title</a>
+          <a href="/a/supOnly1">Show.S01E01.BluRay.PGS</a>
+          <span class="p-1 fw-bold">简体</span>
+          <span class="p-1 text-secondary">SUP</span>
+        </div>
+        <div class="bg-white shadow-sm rounded-3 mb-4">
+          <a href="/d/100">Media</a>
+          <a href="/a/supExt2">Show Title</a>
+          <a href="/a/supExt2">Show.S01E01.chs.sup</a>
+          <span class="p-1 fw-bold">简体</span>
+        </div>
+        <div class="bg-white shadow-sm rounded-3 mb-4">
+          <a href="/d/100">Media</a>
+          <a href="/a/mixed3">Show Title</a>
+          <a href="/a/mixed3">Show.S01E01.BluRay.chs</a>
+          <span class="p-1 fw-bold">简体</span>
+          <span class="p-1 text-secondary">SUP</span>
+          <span class="p-1 text-secondary">ASS</span>
+        </div>
+        """.encode("utf-8")
+
+        rows = self.mod.parse_search_results(html_body)
+
+        self.assertEqual([row["subtitle_id"] for row in rows], ["mixed3"])
+        self.assertEqual(rows[0]["format"], "ass")
 
 
 class ParseDetailTests(unittest.TestCase):
@@ -236,6 +315,54 @@ class SubHDProviderSearchTests(unittest.TestCase):
         )
 
         self.assertEqual(results, [])
+
+    def test_search_uses_configured_mirror_base_url_and_alternative_series_fallback(self):
+        mirror = "https://subhdtw.com"
+        responses = {
+            f"{mirror}/search/Missing%20Title%20S01E01": b"<html></html>",
+            f"{mirror}/search/Missing%20Title": b"<html></html>",
+            f"{mirror}/search/Chernobyl%20S01E01": SEARCH_EPISODE,
+            f"{mirror}/a/uhC1c2": DETAIL_EPISODE,
+        }
+        provider = self.mod.SubHDProvider()
+        called = []
+
+        def stub(url, timeout=15, referer=None):
+            del timeout, referer
+            called.append(url)
+            if url not in responses:
+                raise AssertionError(f"unexpected URL: {url}")
+            return responses[url]
+
+        provider._http_get = stub
+        results = provider.search(
+            {
+                "kind": "episode",
+                "series": "Missing Title",
+                "alternative_series": ["Chernobyl"],
+                "season": 1,
+                "episode": 1,
+            },
+            [{"alpha3": "zho", "alpha2": "zh", "country_alpha2": "CN"}],
+            {"base_url": f"{mirror}/", "request_delay_ms": 0},
+        )
+
+        self.assertEqual(called[:4], list(responses))
+        self.assertGreater(len(results), 0)
+        self.assertEqual(results[0]["page_link"], f"{mirror}/a/uhC1c2")
+        self.assertEqual(results[0]["provider_payload"]["detail_url"], f"{mirror}/a/uhC1c2")
+        self.assertEqual(results[0]["language"]["country_alpha2"], "CN")
+        self.assertIn("series", results[0]["matches"])
+
+    def test_invalid_base_url_raises_value_error(self):
+        provider = self.mod.SubHDProvider()
+        for bad_url in ("ftp://subhdtw.com", "https://user@subhdtw.com", "https://subhdtw.com/subpath", "not-a-url"):
+            with self.subTest(bad_url=bad_url), self.assertRaises(ValueError):
+                provider.search(
+                    {"kind": "movie", "title": "Dune"},
+                    [{"alpha3": "zho"}],
+                    {"base_url": bad_url},
+                )
 
 
 PAYLOAD = {
@@ -397,6 +524,196 @@ class SubHDProviderDownloadTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "no subtitle files"):
             self.mod._select_archive_member(archive_body.getvalue())
+
+    def test_download_uses_mirror_base_url_with_two_step_handshake(self):
+        mirror = "https://subhdtw.com"
+        provider = self.mod.SubHDProvider()
+        called = []
+
+        def get_stub(url, timeout=15, referer=None):
+            del timeout
+            called.append(("GET", url, referer))
+            if url == f"{mirror}/a/uhC1c2":
+                return DETAIL_EPISODE
+            if url == f"{mirror}/down/uhC1c2":
+                return DOWN_PAGE_EPISODE
+            if url == FILE_URL:
+                return SRT_BODY
+            raise AssertionError(f"unexpected GET: {url}")
+
+        def post_stub(url, payload, timeout=15, referer=None):
+            del timeout
+            called.append(("POST", url, referer, payload))
+            if url == f"{mirror}/api/sub/prepare-download":
+                return API_PREPARE
+            if url == f"{mirror}/api/sub/down":
+                return API_DOWN
+            raise AssertionError(f"unexpected POST: {url}")
+
+        provider._http_get = get_stub
+        provider._http_post_json = post_stub
+        payload = dict(PAYLOAD, detail_url=f"{mirror}/a/uhC1c2")
+
+        result = provider.download(payload, {"alpha3": "zho", "country_alpha2": "CN"}, {"base_url": mirror})
+
+        self.assertEqual(
+            called,
+            [
+                ("GET", f"{mirror}/a/uhC1c2", None),
+                ("POST", f"{mirror}/api/sub/prepare-download", f"{mirror}/a/uhC1c2", {"sid": "uhC1c2"}),
+                ("GET", f"{mirror}/down/uhC1c2", f"{mirror}/a/uhC1c2"),
+                ("POST", f"{mirror}/api/sub/down", f"{mirror}/down/uhC1c2", {"sid": "uhC1c2"}),
+                ("GET", FILE_URL, f"{mirror}/down/uhC1c2"),
+            ],
+        )
+        self.assertEqual(base64.b64decode(result["content_b64"]), SRT_BODY)
+
+        with self.assertRaises(ValueError):
+            self.mod.parse_prepare_download_response(
+                b'{"success":true,"url":"https://subhd.tv/down/uhC1c2"}',
+                base_url=mirror,
+            )
+
+    def test_download_rejects_direct_pgs_sup_payload(self):
+        provider, _ = self._stub_provider(file_body=b"PG\x00\x01binary-pgs-stream")
+        with self.assertRaisesRegex(ValueError, "SUP/PGS"):
+            provider.download(dict(PAYLOAD), {"alpha3": "zho"}, {})
+
+    def test_archive_member_selection_picks_chinese_variant_and_episode(self):
+        archive_buf = io.BytesIO()
+        with zipfile.ZipFile(archive_buf, "w") as archive:
+            archive.writestr("__MACOSX/._Special.Ops.Lioness.S03E07.简英.ass", b"junk")
+            archive.writestr("Special.Ops.Lioness.S03E07.1080p.sup", b"PG")
+            archive.writestr("Special.Ops.Lioness.S03E07.1080p.简英.ass", b"chs e07")
+            archive.writestr("Special.Ops.Lioness.S03E07.1080p.繁英.ass", b"cht e07")
+            archive.writestr("Special.Ops.Lioness.S03E08.1080p.简英.ass", b"chs e08")
+        zip_body = archive_buf.getvalue()
+
+        chs = self.mod._select_archive_member(
+            zip_body,
+            language={"alpha3": "zho", "country_alpha2": "CN"},
+            episode=7,
+            season=3,
+        )
+        cht = self.mod._select_archive_member(
+            zip_body,
+            language={"alpha3": "zho", "country_alpha2": "TW"},
+            episode=7,
+            season=3,
+        )
+        self.assertEqual(chs, "Special.Ops.Lioness.S03E07.1080p.简英.ass")
+        self.assertEqual(cht, "Special.Ops.Lioness.S03E07.1080p.繁英.ass")
+
+        # End-to-end download() passes requested language and episode into member selection.
+        provider, _ = self._stub_provider(file_body=zip_body)
+        payload = dict(PAYLOAD, season=3, episode=7)
+        result = provider.download(payload, {"alpha3": "zho", "country_alpha2": "TW"}, {})
+        self.assertEqual(result["member"], "Special.Ops.Lioness.S03E07.1080p.繁英.ass")
+
+        # When every member explicitly belongs to another episode, reject the archive.
+        with self.assertRaisesRegex(ValueError, "matching requested episode"):
+            self.mod._select_archive_member(
+                zip_body,
+                language={"alpha3": "zho", "country_alpha2": "CN"},
+                episode=9,
+                season=3,
+            )
+
+    def test_archive_member_selection_rejects_explicit_season_mismatch_before_episode_bonus(self):
+        archive_buf = io.BytesIO()
+        with zipfile.ZipFile(archive_buf, "w") as archive:
+            archive.writestr("Show.S01.E01.chs.ass", b"wrong season with language bonus")
+            archive.writestr("Show.S02.E01.srt", b"right season plain")
+        zip_body = archive_buf.getvalue()
+
+        selected = self.mod._select_archive_member(
+            zip_body,
+            language={"alpha3": "zho"},
+            episode=1,
+            season=2,
+        )
+        self.assertEqual(selected, "Show.S02.E01.srt")
+
+        dir_buf = io.BytesIO()
+        with zipfile.ZipFile(dir_buf, "w") as archive:
+            archive.writestr("Season 1/Show.E01.chs.ass", b"wrong season dir with language bonus")
+            archive.writestr("Season 2/Show.E01.srt", b"right season dir")
+        dir_selected = self.mod._select_archive_member(
+            dir_buf.getvalue(),
+            language={"alpha3": "zho"},
+            episode=1,
+            season=2,
+        )
+        self.assertEqual(dir_selected, "Season 2/Show.E01.srt")
+
+        wrong_only_buf = io.BytesIO()
+        with zipfile.ZipFile(wrong_only_buf, "w") as archive:
+            archive.writestr("Show.S01.E01.chs.ass", b"wrong season only")
+        with self.assertRaisesRegex(ValueError, "matching requested episode"):
+            self.mod._select_archive_member(
+                wrong_only_buf.getvalue(),
+                language={"alpha3": "zho"},
+                episode=1,
+                season=2,
+            )
+
+    def test_archive_member_selection_matches_glued_sxe_names(self):
+        glued_buf = io.BytesIO()
+        with zipfile.ZipFile(glued_buf, "w") as archive:
+            archive.writestr("GoodOmensS01E02.srt", b"wrong episode")
+            archive.writestr("GoodOmensS01E01.srt", b"right episode")
+        self.assertEqual(
+            self.mod._select_archive_member(
+                glued_buf.getvalue(),
+                language={"alpha3": "zho"},
+                episode=1,
+                season=1,
+            ),
+            "GoodOmensS01E01.srt",
+        )
+
+        glued_season_buf = io.BytesIO()
+        with zipfile.ZipFile(glued_season_buf, "w") as archive:
+            archive.writestr("GoodOmensS01E01.chs.ass", b"wrong season with language bonus")
+            archive.writestr("GoodOmensS02E01.srt", b"right season")
+        self.assertEqual(
+            self.mod._select_archive_member(
+                glued_season_buf.getvalue(),
+                language={"alpha3": "zho"},
+                episode=1,
+                season=2,
+            ),
+            "GoodOmensS02E01.srt",
+        )
+
+        # Lowercase 's' glued to a preceding letter (e.g. 'Chess01E02') must not match as S01E02,
+        # while separated lowercase 'show.s01e01.srt' still matches.
+        self.assertIsNone(self.mod._explicit_member_season("Chess01E02.srt"))
+        self.assertEqual(self.mod._explicit_member_season("show.s01e01.srt"), 1)
+        self.assertEqual(self.mod._explicit_member_season("GoodOmensS01E01.srt"), 1)
+        self.assertEqual(self.mod._explicit_member_season("Show.S02.E01.srt"), 2)
+
+        chess_buf = io.BytesIO()
+        with zipfile.ZipFile(chess_buf, "w") as archive:
+            archive.writestr("Chess01E02.srt", b"word ending in s")
+            archive.writestr("Chess.S02E02.srt", b"explicit s02e02")
+        self.assertEqual(
+            self.mod._select_archive_member(
+                chess_buf.getvalue(),
+                language={"alpha3": "zho"},
+                episode=2,
+                season=2,
+            ),
+            "Chess.S02E02.srt",
+        )
+
+    def test_has_keyword_enforces_token_boundaries_for_ascii_tokens(self):
+        self.assertFalse(self.mod._has_keyword("show.s03e07.escape.srt", ["sc"]))
+        self.assertFalse(self.mod._has_keyword("scrubs.s01e01.srt", ["sc"]))
+        self.assertTrue(self.mod._has_keyword("show.s03e07.sc.srt", ["sc"]))
+        self.assertTrue(self.mod._has_keyword("show.s03e07.gbk.srt", ["gb", "gbk"]))
+        self.assertTrue(self.mod._has_keyword("show.s03e07.zh-tw.srt", ["zh-tw"]))
+        self.assertTrue(self.mod._has_keyword("show.s03e07.简英.ass", ["简英"]))
 
 
 if __name__ == "__main__":

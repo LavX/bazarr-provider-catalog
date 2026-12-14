@@ -1,0 +1,60 @@
+{
+  "success": true,
+  "data": [
+    {
+      "id": "1001",
+      "language": "tr",
+      "season": null,
+      "episode": null,
+      "fps": "23.976",
+      "version_groups": ["WEB-DL"],
+      "releases": ["Dune.2021.1080p.WEBRip.DD5.1.x264-SHITBOX"],
+      "versions": [
+        {"file": "Dune.2021.2160p.WEB-DL.DDP5.1.H.265-NTb.srt"}
+      ],
+      "translator": "sacrer",
+      "uploader": "Onur",
+      "downloads": 120,
+      "is_package": 0,
+      "hearing_impaired": 0,
+      "forced": 0,
+      "download_url": "https://altyazidb.com/api/v1/download?sub_id=1001"
+    },
+    {
+      "id": "1002",
+      "language": "tr",
+      "season": null,
+      "episode": null,
+      "fps": "23.976",
+      "releases": ["Dune.2021.1080p.BluRay.x264-SPARKS"],
+      "versions": [],
+      "translator": "",
+      "uploader": "altyazici",
+      "downloads": 45,
+      "is_package": 0,
+      "hearing_impaired": 1,
+      "forced": 0,
+      "download_url": "https://altyazidb.com/api/v1/download?sub_id=1002"
+    },
+    {
+      "id": "1003",
+      "language": "tr",
+      "season": null,
+      "episode": null,
+      "fps": "23.976",
+      "releases": ["Dune.2021.1080p.WEB-DL.Forced-NTb"],
+      "versions": [],
+      "translator": "forcedtr",
+      "uploader": "forcedtr",
+      "downloads": 18,
+      "is_package": 0,
+      "hearing_impaired": 0,
+      "forced": 1,
+      "download_url": "https://altyazidb.com/api/v1/download?sub_id=1003"
+    }
+  ],
+  "pagination": {
+    "current_page": 1,
+    "total_pages": 1
+  }
+}

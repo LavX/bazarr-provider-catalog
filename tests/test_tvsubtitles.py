@@ -105,6 +105,28 @@ class TvSubtitlesParserTests(unittest.TestCase):
         unqualified = [{"show_id": "2", "series": "Example", "first_year": 2020}]
         self.assertEqual(self.mod.pick_show_id(unqualified, "Example (UK)", 2020), "2")
 
+    def test_pick_show_id_falls_back_to_plus_or_minus_one_year(self):
+        suggestions = self.mod.parse_show_index(SHOW_INDEX_HTML)
+
+        self.assertEqual(self.mod.pick_show_id(suggestions, "The Office", 2004), "58")
+        self.assertEqual(self.mod.pick_show_id(suggestions, "The Office", 2006), "58")
+        self.assertIsNone(self.mod.pick_show_id(suggestions, "The Office", 2007))
+        self.assertEqual(self.mod.pick_show_id(suggestions, "The Office", 2002), "576")
+        self.assertEqual(self.mod.pick_show_id(suggestions, "The Office (UK)", 2002), "576")
+        self.assertIsNone(self.mod.pick_show_id(suggestions, "The Office (UK)", 2005))
+
+    def test_pick_show_id_prefers_exact_year_over_fuzzy_fallback_and_handles_year_suffix(self):
+        rows = [
+            {"show_id": "10", "series": "Example", "first_year": 2020},
+            {"show_id": "20", "series": "Example (US)", "first_year": 2021},
+            {"show_id": "30", "series": "Doctor Who (2005)", "first_year": 2005},
+        ]
+
+        self.assertEqual(self.mod.pick_show_id(rows, "Example", 2021), "20")
+        self.assertEqual(self.mod.pick_show_id(rows, "Doctor Who", 2005), "30")
+        self.assertEqual(self.mod.pick_show_id(rows, "Doctor Who", 2006), "30")
+        self.assertIsNone(self.mod.pick_show_id(rows, "Doctor Who", 2008))
+
     def test_parse_episode_subtitles_extracts_language_and_release_rows(self):
         rows = self.mod.parse_episode_subtitles(
             EPISODE_HTML,

@@ -468,6 +468,38 @@ class SubDLProviderSearchTests(unittest.TestCase):
 
         self.assertEqual([call.get("episode_number") for call in calls], [3, 40])
 
+    def test_tmdb_episode_series_name_fallback_honors_title_fallback_policy(self):
+        provider = self.mod.SubDLProvider()
+        calls = []
+
+        def get_json(params):
+            calls.append(dict(params))
+            return {
+                "status": True,
+                "subtitles": [],
+                "bazarr_policy": {
+                    "title_fallback_enabled": False,
+                },
+            }
+
+        provider._http_get_json = get_json
+        results = provider.search(
+            {
+                "kind": "episode",
+                "series": "Example Series",
+                "season": 1,
+                "episode": 2,
+                "series_tmdb_id": 998877,
+            },
+            [{"alpha3": "eng"}],
+            {"api_key": "test-key"},
+        )
+
+        self.assertEqual(results, [])
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0].get("tmdb_id"), 998877)
+        self.assertNotIn("film_name", calls[0])
+
     def test_anime_mode_accepts_matching_pack_unpack_file(self):
         provider = self.mod.SubDLProvider()
         calls = []
@@ -607,8 +639,8 @@ class SubDLProviderDownloadTests(unittest.TestCase):
         body = b"1\n00:00:01,000 --> 00:00:02,000\nDirect file\n"
         called = []
 
-        def stub(url, timeout=30):
-            del timeout
+        def stub(url, timeout=30, api_key=None):
+            del timeout, api_key
             called.append(url)
             return body
 
@@ -680,8 +712,8 @@ class SubDLProviderDownloadTests(unittest.TestCase):
 
         requested = []
 
-        def empty(url, timeout=30):
-            del timeout
+        def empty(url, timeout=30, api_key=None):
+            del timeout, api_key
             requested.append(url)
             return b""
 
@@ -706,7 +738,7 @@ class SubDLProviderDownloadTests(unittest.TestCase):
         provider = self.mod.SubDLProvider()
         key = "origin-check-secret-key"
         requested = []
-        provider._http_get_bytes = lambda url, timeout=30: requested.append(url) or b"subtitle"
+        provider._http_get_bytes = lambda url, timeout=30, api_key=None: requested.append(url) or b"subtitle"
         for url in (
             "https://attacker.example/file.srt",
             "https://dl.subdl.com.attacker.example/file.srt",
@@ -732,7 +764,7 @@ class SubDLProviderDownloadTests(unittest.TestCase):
         provider = self.mod.SubDLProvider()
         key = "origin-check-secret-key"
         requested = []
-        provider._http_get_bytes = lambda url, timeout=30: requested.append(url) or b"subtitle"
+        provider._http_get_bytes = lambda url, timeout=30, api_key=None: requested.append(url) or b"subtitle"
         for url, signed in (
             ("http://dl.subdl.com/file.srt", True),
             ("https://dl.subdl.com/file.srt", True),
@@ -796,7 +828,7 @@ class SubDLProviderDownloadTests(unittest.TestCase):
     def test_unsigned_download_url_is_fetched_without_a_key(self):
         provider = self.mod.SubDLProvider()
         requested = []
-        provider._http_get_bytes = lambda url, timeout=30: requested.append(url) or b"subtitle"
+        provider._http_get_bytes = lambda url, timeout=30, api_key=None: requested.append(url) or b"subtitle"
         provider.download(
             {"provider": "subdl", "schema": 1, "download_url": "/subtitle/2-2.srt", "format": "srt"},
             {"alpha3": "eng"}, {"api_key": "unused-key"},
@@ -807,7 +839,7 @@ class SubDLProviderDownloadTests(unittest.TestCase):
         provider = self.mod.SubDLProvider()
         body = b"WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nDirect file\n"
 
-        provider._http_get_bytes = lambda url, timeout=30: body
+        provider._http_get_bytes = lambda url, timeout=30, api_key=None: body
         result = provider.download(
             {
                 "provider": "subdl",
@@ -834,7 +866,7 @@ class SubDLProviderDownloadTests(unittest.TestCase):
             }
         )
 
-        provider._http_get_bytes = lambda url, timeout=30: archive
+        provider._http_get_bytes = lambda url, timeout=30, api_key=None: archive
         result = provider.download(
             {
                 "provider": "subdl",
@@ -868,7 +900,7 @@ class SubDLProviderDownloadTests(unittest.TestCase):
             }
         )
 
-        provider._http_get_bytes = lambda url, timeout=30: archive
+        provider._http_get_bytes = lambda url, timeout=30, api_key=None: archive
         result = provider.download(
             {
                 "provider": "subdl",
@@ -889,7 +921,7 @@ class SubDLProviderDownloadTests(unittest.TestCase):
         provider = self.mod.SubDLProvider()
         archive = _zip_bytes({"Show.S01E02.srt": b"episode two"})
 
-        provider._http_get_bytes = lambda url, timeout=30: archive
+        provider._http_get_bytes = lambda url, timeout=30, api_key=None: archive
         result = provider.download(
             {
                 "provider": "subdl",
@@ -913,7 +945,7 @@ class SubDLProviderDownloadTests(unittest.TestCase):
 
     def test_download_rejects_empty_body(self):
         provider = self.mod.SubDLProvider()
-        provider._http_get_bytes = lambda url, timeout=30: b"   "
+        provider._http_get_bytes = lambda url, timeout=30, api_key=None: b"   "
 
         with self.assertRaisesRegex(ValueError, "empty"):
             provider.download(
@@ -929,7 +961,7 @@ class SubDLProviderDownloadTests(unittest.TestCase):
 
     def test_download_rejects_html_error_page(self):
         provider = self.mod.SubDLProvider()
-        provider._http_get_bytes = lambda url, timeout=30: b"<!DOCTYPE html><html><body>Not found</body></html>"
+        provider._http_get_bytes = lambda url, timeout=30, api_key=None: b"<!DOCTYPE html><html><body>Not found</body></html>"
 
         with self.assertRaisesRegex(ValueError, "HTML"):
             provider.download(
@@ -1117,8 +1149,10 @@ class SubDLSemanticHTTPErrorTests(unittest.TestCase):
         self.assertIs(raised.exception.__cause__, errors[-1])
         self.assertEqual(request.call_count, 3)
         self.assertEqual(sleep.call_args_list, [call(0.5), call(1.0)])
-        for private_text in ("synthetic-private", "https://", "api_key", "diagnostic-marker"):
+        for private_text in ("synthetic-private", "api.subdl.com", "dl.subdl.com", "api_key", "diagnostic-marker"):
             self.assertNotIn(private_text, str(raised.exception))
+        if expected != "DownloadLimitExceeded":
+            self.assertNotIn("https://", str(raised.exception))
 
     def test_known_429_tokens_keep_distinct_semantics(self):
         for helper in ("json", "bytes"):
@@ -1295,7 +1329,7 @@ class SubDLAITranslationSearchTests(unittest.TestCase):
         manifest = json.loads((PROVIDER_DIR / "provider.json").read_text())
         schema = manifest["config_schema"]["properties"]
 
-        self.assertEqual(manifest["version"], "0.2.6")
+        self.assertEqual(manifest["version"], "0.2.7")
         self.assertIs(schema["ai_translate"]["default"], False)
         self.assertIn("SubDL publishes each translation as a regular subtitle", schema["ai_translate"]["title"])
         self.assertIs(schema["include_ai_translated"]["default"], False)
@@ -3509,5 +3543,558 @@ class SubDLAITranslationLifecycleTests(unittest.TestCase):
             self.provider._remember_translation_job((str(index), "FR", None, None), f"job-{index}", 90000)
         self.assertLessEqual(len(self.provider._translation_jobs), self.mod.TRANSLATION_STATE_MAX_ITEMS)
         self.assertNotIn(("0", "FR", None, None), self.provider._translation_jobs)
+
+
+class SubDLDownloadHeaderAndRefusalTests(unittest.TestCase):
+    def setUp(self):
+        self.mod = _load_provider_module()
+        _route_downloads_through_urlopen(self, self.mod)
+        self.provider = self.mod.SubDLProvider()
+
+    def test_download_sends_api_key_header_for_signed_and_unsigned_subdl_urls(self):
+        srt = b"1\n00:00:01,000 --> 00:00:02,000\nhello\n"
+        cases = (
+            ("/subtitle/1234567-890123.zip", True, "https://dl.subdl.com/subtitle/1234567-890123.zip?api_key=fake-key"),
+            ("/subtitle/abc123/file1", True, "https://dl.subdl.com/subtitle/abc123/file1?api_key=fake-key"),
+            ("/subtitle/abc123/file1", False, "https://dl.subdl.com/subtitle/abc123/file1"),
+            ("https://cdn.subdl.com/subtitle/abc123/file1.srt", False, "https://cdn.subdl.com/subtitle/abc123/file1.srt"),
+        )
+        for download_url, signed, expected_url in cases:
+            with self.subTest(download_url=download_url, signed=signed):
+                captured = []
+
+                def fake_urlopen(request, timeout=None):
+                    del timeout
+                    captured.append(request)
+                    return _FakeResponse(srt)
+
+                with patch.object(self.mod.urllib.request, "urlopen", side_effect=fake_urlopen):
+                    result = self.provider.download(
+                        {
+                            "provider": "subdl",
+                            "schema": 1,
+                            "download_url": download_url,
+                            "download_url_signed": signed,
+                            "format": "srt",
+                        },
+                        {"alpha3": "eng"},
+                        {"api_key": "fake-key"},
+                    )
+
+                self.assertEqual(len(captured), 1)
+                self.assertEqual(captured[0].full_url, expected_url)
+                self.assertEqual(captured[0].get_header("X-api-key"), "fake-key")
+                self.assertEqual(base64.b64decode(result["content_b64"]), srt)
+
+    def test_download_keeps_api_key_header_on_https_subdl_redirect_and_blocks_other_hosts(self):
+        handler = self.mod._DownloadRedirectHandler()
+        request = self.mod.urllib.request.Request(
+            "https://dl.subdl.com/subtitle/abc123/file1",
+            headers={"User-Agent": "UA", "x-api-key": "fake-key"},
+        )
+
+        same_domain = handler.redirect_request(
+            request, None, 302, "Found", {}, "https://files.subdl.com/abc123/file1.srt",
+        )
+        self.assertIsNotNone(same_domain)
+        self.assertEqual(same_domain.full_url, "https://files.subdl.com/abc123/file1.srt")
+        self.assertEqual(same_domain.get_header("X-api-key"), "fake-key")
+
+        for disallowed in (
+            "https://example.com/files/file1.srt",
+            "https://dl.subdl.com.example.com/file1.srt",
+            "http://dl.subdl.com/subtitle/abc123/file1",
+            "http://127.0.0.1/file1.srt",
+        ):
+            with self.subTest(disallowed=disallowed):
+                self.assertIsNone(
+                    handler.redirect_request(request, None, 302, "Found", {}, disallowed)
+                )
+
+        with patch.object(self.mod.urllib.request, "urlopen", side_effect=AssertionError("must not fetch")):
+            for url in ("https://example.com/sub.srt", "http://dl.subdl.com/sub.srt"):
+                with self.assertRaisesRegex(ValueError, "subdl.com host"):
+                    self.provider._http_get_bytes(url, api_key="fake-key")
+
+    def test_download_redirect_error_raises_service_unavailable(self):
+        error = _http_error(302, b"", headers={"Location": "https://dl.subdl.com/subtitle/loop"})
+        self.addCleanup(error.close)
+        with patch.object(self.mod.urllib.request, "urlopen", side_effect=error):
+            with self.assertRaises(self.mod.ServiceUnavailable):
+                self.provider._http_get_bytes("https://dl.subdl.com/subtitle/loop", api_key="fake-key")
+
+    def test_download_token_required_raises_authentication_error_with_guidance(self):
+        secret = "deleted-secret-key-999"
+        payload = {
+            "status": False,
+            "error": "download_token_required",
+            "message": f"Download this subtitle from its page, or with an API key ({secret}).",
+            "page": "https://subdl.com/s/info/abc123",
+        }
+        error = _http_error(403, json.dumps(payload).encode("utf-8"))
+        self.addCleanup(error.close)
+
+        with patch.object(self.mod.urllib.request, "urlopen", side_effect=error) as mock_open:
+            with patch.object(self.mod.time, "sleep") as sleep:
+                with self.assertRaises(self.mod.AuthenticationError) as raised:
+                    self.provider.download(
+                        {
+                            "provider": "subdl",
+                            "schema": 1,
+                            "download_url": "/subtitle/abc123/file1",
+                            "download_url_signed": True,
+                            "format": "srt",
+                        },
+                        {"alpha3": "eng"},
+                        {"api_key": secret},
+                    )
+
+        self.assertEqual(mock_open.call_count, 1)
+        sleep.assert_not_called()
+        message = str(raised.exception)
+        self.assertEqual(type(raised.exception).__name__, "AuthenticationError")
+        self.assertIsInstance(raised.exception, ValueError)
+        self.assertIn("check the SubDL API key in the provider settings", message)
+        self.assertIn("Download this subtitle from its page", message)
+        self.assertNotIn(secret, message)
+
+    def test_download_token_required_without_message_uses_clear_guidance(self):
+        error = _http_error(
+            403, json.dumps({"status": False, "error": "download_token_required"}).encode("utf-8")
+        )
+        self.addCleanup(error.close)
+
+        with patch.object(self.mod.urllib.request, "urlopen", side_effect=error):
+            with self.assertRaises(self.mod.AuthenticationError) as raised:
+                self.provider.download(
+                    {
+                        "provider": "subdl",
+                        "schema": 1,
+                        "download_url": "/subtitle/abc123/file1",
+                        "format": "srt",
+                    },
+                    {"alpha3": "eng"},
+                    {"api_key": "fake-key"},
+                )
+
+        self.assertTrue(
+            str(raised.exception).endswith("check the SubDL API key in the provider settings")
+        )
+
+    def test_json_403_auth_verdict_raises_authentication_error(self):
+        error = _http_error(
+            403,
+            json.dumps({"status": False, "error": "invalid_api_key", "message": "Invalid API key"}).encode("utf-8"),
+        )
+        self.addCleanup(error.close)
+        with patch.object(self.mod.urllib.request, "urlopen", side_effect=error):
+            with self.assertRaises(self.mod.AuthenticationError) as raised:
+                self.provider._http_get_json({"api_key": "bad-key"})
+        self.assertEqual(str(raised.exception), "Invalid API key")
+
+    def test_anonymous_download_limit_exceeded_maps_to_download_limit_exceeded(self):
+        payload = {
+            "error": "download_limit_exceeded",
+            "limit": 300,
+            "message": "This network has used today's 300 free downloads. The limit resets in about 2 hours.",
+        }
+        errors = [_http_error(429, json.dumps(payload).encode("utf-8")) for _ in range(3)]
+        for err in errors:
+            self.addCleanup(err.close)
+
+        with patch.object(self.mod.urllib.request, "urlopen", side_effect=errors):
+            with patch.object(self.mod.time, "sleep"):
+                with self.assertRaises(self.mod.DownloadLimitExceeded) as raised:
+                    self.provider.download(
+                        {
+                            "provider": "subdl",
+                            "schema": 1,
+                            "download_url": "/subtitle/abc123/file1",
+                            "format": "srt",
+                        },
+                        {"alpha3": "eng"},
+                        {"api_key": "fake-key"},
+                    )
+
+        self.assertIn("SubDL daily limit for downloads without a usable API key reached", str(raised.exception))
+        self.assertIn(payload["message"], str(raised.exception))
+
+
+class SubDLSeriesTmdbKeyAndLimitTests(unittest.TestCase):
+    def setUp(self):
+        self.mod = _load_provider_module()
+        _route_downloads_through_urlopen(self, self.mod)
+        self.provider = self.mod.SubDLProvider()
+
+    def _episode_item(self):
+        return {
+            "name": "SUBDL::some-show-s01e02.zip",
+            "url": "/subtitle/1-2.zip",
+            "subtitlePage": "/s/info/a/b",
+            "language": "EN",
+            "author": "someone",
+            "releases": ["Some.Show.S01E02.720p.WEB.H264-GRP"],
+            "season": 1,
+            "episode": 2,
+            "episode_from": 2,
+            "episode_end": 2,
+        }
+
+    def test_api_key_is_trimmed_and_blank_raises_configuration_error(self):
+        calls = []
+        self.provider._http_get_json = lambda params: calls.append(dict(params)) or _subdl_response()
+        self.provider.search(
+            {"kind": "movie", "title": "Dune", "imdb_id": "tt1160419"},
+            [{"alpha3": "eng"}],
+            {"api_key": "  fake-key\n"},
+        )
+        self.assertEqual(calls[0]["api_key"], "fake-key")
+
+        download_requests = []
+        with patch.object(
+            self.mod.urllib.request,
+            "urlopen",
+            side_effect=lambda req, timeout=None: download_requests.append(req) or _FakeResponse(b"1\n00:00:01,000 --> 00:00:02,000\nhi\n"),
+        ):
+            self.provider.download(
+                {"provider": "subdl", "schema": 1, "download_url": "/subtitle/1.srt", "format": "srt"},
+                {"alpha3": "eng"},
+                {"api_key": "\t fake-key \r\n"},
+            )
+        self.assertEqual(download_requests[0].get_header("X-api-key"), "fake-key")
+
+        for bad_config in ({}, {"api_key": ""}, {"api_key": "   \n\t "}):
+            with self.subTest(bad_config=bad_config):
+                with self.assertRaises(self.mod.ConfigurationError):
+                    self.provider.search(
+                        {"kind": "movie", "title": "Dune"},
+                        [{"alpha3": "eng"}],
+                        bad_config,
+                    )
+
+    def test_series_without_imdb_id_searches_by_tmdb_id(self):
+        calls = []
+        self.provider._http_get_json = lambda params: calls.append(dict(params)) or _subdl_response(self._episode_item())
+
+        results = self.provider.search(
+            {
+                "kind": "episode",
+                "series": "Some Show",
+                "series_tmdb_id": 4242,
+                "season": 1,
+                "episode": 2,
+                "year": 2020,
+            },
+            [{"alpha3": "eng"}],
+            {"api_key": "fake-key"},
+        )
+
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["tmdb_id"], 4242)
+        self.assertEqual(calls[0]["type"], "tv")
+        self.assertNotIn("film_name", calls[0])
+        self.assertNotIn("imdb_id", calls[0])
+        self.assertEqual(len(results), 1)
+        self.assertTrue({"series", "season", "episode", "year"} <= set(results[0]["matches"]))
+        self.assertNotIn("series_imdb_id", results[0]["matches"])
+
+    def test_series_imdb_id_wins_over_tmdb_id(self):
+        calls = []
+        self.provider._http_get_json = lambda params: calls.append(dict(params)) or _subdl_response()
+
+        self.provider.search(
+            {
+                "kind": "episode",
+                "series": "Game of Thrones",
+                "series_imdb_id": "tt0944947",
+                "series_tmdb_id": 1399,
+                "season": 3,
+                "episode": 10,
+            },
+            [{"alpha3": "eng"}],
+            {"api_key": "fake-key"},
+        )
+
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["imdb_id"], "tt0944947")
+        self.assertNotIn("tmdb_id", calls[0])
+        self.assertNotIn("film_name", calls[0])
+
+    def test_unknown_series_tmdb_id_falls_back_to_series_name(self):
+        for empty_reply in (
+            {"status": False, "error": "can't find movie or tv"},
+            {"status": True, "subtitles": []},
+        ):
+            with self.subTest(empty_reply=empty_reply):
+                calls = []
+
+                def stub(params):
+                    calls.append(dict(params))
+                    if "tmdb_id" in params:
+                        return empty_reply
+                    return _subdl_response(self._episode_item())
+
+                self.provider._http_get_json = stub
+                results = self.provider.search(
+                    {
+                        "kind": "episode",
+                        "series": "Some Show",
+                        "series_tmdb_id": 4242,
+                        "season": 1,
+                        "episode": 2,
+                        "year": 2020,
+                    },
+                    [{"alpha3": "eng"}],
+                    {"api_key": "fake-key"},
+                )
+
+                self.assertEqual(len(calls), 2)
+                self.assertEqual(calls[0]["tmdb_id"], 4242)
+                self.assertEqual(calls[1]["film_name"], "Some Show")
+                self.assertEqual(calls[1]["season_number"], 1)
+                self.assertEqual(calls[1]["episode_number"], 2)
+                self.assertNotIn("tmdb_id", calls[1])
+                self.assertEqual(len(results), 1)
+                self.assertTrue({"series", "season", "episode"} <= set(results[0]["matches"]))
+                self.assertNotIn("series_imdb_id", results[0]["matches"])
+                self.assertNotIn("year", results[0]["matches"])
+
+    def test_series_without_any_id_searches_by_name_only(self):
+        calls = []
+        self.provider._http_get_json = lambda params: calls.append(dict(params)) or _subdl_response()
+
+        self.provider.search(
+            {
+                "kind": "episode",
+                "series": "Some Show",
+                "season": 1,
+                "episode": 2,
+            },
+            [{"alpha3": "eng"}],
+            {"api_key": "fake-key"},
+        )
+
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["film_name"], "Some Show")
+        self.assertNotIn("tmdb_id", calls[0])
+        self.assertNotIn("imdb_id", calls[0])
+
+    def test_limit_messages_name_limit_reset_time_and_deduplicate_plan_url(self):
+        search_errors = [
+            _http_error(429, json.dumps({"status": False, "error": "daily_limit", "message": "Daily Limit"}).encode())
+            for _ in range(3)
+        ]
+        for err in search_errors:
+            self.addCleanup(err.close)
+        with patch.object(self.mod.urllib.request, "urlopen", side_effect=search_errors):
+            with patch.object(self.mod.time, "sleep"):
+                with self.assertRaises(self.mod.DownloadLimitExceeded) as raised:
+                    self.provider.search(
+                        {"kind": "movie", "title": "Dune", "imdb_id": "tt1160419"},
+                        [{"alpha3": "eng"}],
+                        {"api_key": "fake-key"},
+                    )
+        self.assertEqual(
+            str(raised.exception),
+            "SubDL daily request limit reached for this API key. "
+            "Limits per plan: https://subdl.com/pro?ref=bazarr",
+        )
+
+        dl_payload = {
+            "error": "api_download_limit_exceeded",
+            "message": "Daily API download limit exceeded",
+            "resetAt": "2026-12-07T00:00:00.000Z",
+        }
+        dl_errors = [_http_error(429, json.dumps(dl_payload).encode()) for _ in range(3)]
+        for err in dl_errors:
+            self.addCleanup(err.close)
+        with patch.object(self.mod.urllib.request, "urlopen", side_effect=dl_errors):
+            with patch.object(self.mod.time, "sleep"):
+                with self.assertRaises(self.mod.DownloadLimitExceeded) as raised:
+                    self.provider.download(
+                        {"provider": "subdl", "schema": 1, "download_url": "/subtitle/1-2.zip", "format": "zip"},
+                        {"alpha3": "eng"},
+                        {"api_key": "fake-key"},
+                    )
+        self.assertEqual(
+            str(raised.exception),
+            "Daily API download limit exceeded; resets at 2026-12-07T00:00:00.000Z. "
+            "Limits per plan: https://subdl.com/pro?ref=bazarr",
+        )
+
+        deduped = self.mod._limit_message(
+            "unused",
+            {
+                "message": "Free daily download limit reached (100/day). Upgrade to "
+                           "SubDL Pro to remove this limit: https://subdl.com/pro",
+            },
+        )
+        self.assertEqual(deduped.count("subdl.com/"), 1)
+
+
+class SubDLForcedReleaseMarkerTests(unittest.TestCase):
+    def setUp(self):
+        self.mod = _load_provider_module()
+
+    def test_forced_marker_in_release_name_only_is_detected_without_marking_hi(self):
+        item = {
+            "release_name": "ForAllMankindS04E01-Glasnost(EngForced)",
+            "name": "SUBDL::for-all-mankind-fourth-season-english-3218569.zip",
+            "comment": "",
+            "releases": None,
+        }
+        self.assertTrue(self.mod.is_forced(item))
+        self.assertFalse(self.mod.is_hearing_impaired(item))
+
+    def test_glued_and_separated_iso3_forced_markers(self):
+        positives = (
+            "ForAllMankindS04E01-Glasnost(EngForced)",
+            "For All Mankind (Eng Forced)",
+            "Show.S01E02.Eng.Forced",
+            "Show.S01E02EngForced",
+            "Show.S01E02SpaForced",
+            "Movie.2020.FRAForced",
+            "Movie.2020.por.forced",
+            "Movie.2020.Forced",
+            "Movie.2020.Foreign.Parts",
+            "Movie.2020.Foreign_Part",
+        )
+        for text in positives:
+            with self.subTest(positive=text):
+                self.assertTrue(self.mod._text_has_forced_marker(text))
+
+        negatives = (
+            "reinforced",
+            "EnhancedForced",
+            "foreign dialogue",
+            "Dune.2021.1080p.WEBRip.SDH",
+            "Movie.2020.xyzForced",
+        )
+        for text in negatives:
+            with self.subTest(negative=text):
+                self.assertFalse(self.mod._text_has_forced_marker(text))
+
+    def test_search_matches_forced_release_name_and_skips_false_positives(self):
+        provider = self.mod.SubDLProvider()
+        forced_item = {
+            "language": "EN",
+            "name": "SUBDL::for-all-mankind-s04e01.zip",
+            "url": "/subtitle/forced-1.zip",
+            "subtitlePage": "/s/info/1",
+            "release_name": "ForAllMankindS04E01-Glasnost(EngForced)",
+            "comment": "",
+            "season": 4,
+            "episode": 1,
+            "hi": False,
+        }
+        regular_item = {
+            "language": "EN",
+            "name": "SUBDL::for-all-mankind-s04e01-full.zip",
+            "url": "/subtitle/full-2.zip",
+            "subtitlePage": "/s/info/2",
+            "release_name": "ForAllMankindS04E01-Reinforced",
+            "comment": "foreign dialogue included",
+            "season": 4,
+            "episode": 1,
+            "hi": False,
+        }
+        provider._http_get_json = lambda params: _subdl_response(forced_item, regular_item)
+
+        results = provider.search(
+            {"kind": "episode", "series": "For All Mankind", "series_imdb_id": "tt7772588", "season": 4, "episode": 1},
+            [{"alpha3": "eng", "forced": True}],
+            {"api_key": "fake-key"},
+        )
+
+        self.assertEqual([item["id"] for item in results], ["SUBDL::for-all-mankind-s04e01.zip"])
+        self.assertTrue(results[0]["language"]["forced"])
+        self.assertFalse(results[0]["hearing_impaired"])
+
+
+class SubDLAITranslationEnglishSourcePreferenceTests(unittest.TestCase):
+    def setUp(self):
+        self.mod = _load_provider_module()
+
+    def test_english_source_beats_better_matching_non_english_source(self):
+        provider = self.mod.SubDLProvider()
+        video = {
+            "kind": "movie",
+            "title": "Dune",
+            "imdb_id": "tt1160419",
+            "release_group": "GROUPA",
+            "source": "BluRay",
+        }
+        en_source = {"n_id": "srcEN", "language": "EN", "hi": False, "releases": ["Dune.2021.WEB-DL"]}
+        fa_source = {"n_id": "srcFA", "language": "FA", "hi": False, "releases": ["Dune.2021.BluRay.GROUPA"]}
+
+        for sources in ([en_source, fa_source], [fa_source, en_source]):
+            with self.subTest(order=[src["n_id"] for src in sources]):
+                response = _subdl_response()
+                response["translation"] = {
+                    "entitled": True,
+                    "missing_languages": ["NL"],
+                    "sources": sources,
+                }
+                provider._http_get_json = lambda params, resp=response: resp
+                results = provider.search(
+                    video,
+                    [{"alpha3": "nld"}],
+                    {"api_key": "fake-key", "ai_translate": True},
+                )
+                self.assertEqual(len(results), 1)
+                self.assertEqual(results[0]["id"], "ai:srcEN:NL:plain")
+                self.assertEqual(results[0]["provider_payload"]["source_language"], "EN")
+
+    def test_non_english_source_uses_release_match_when_no_english_source_exists(self):
+        provider = self.mod.SubDLProvider()
+        video = {
+            "kind": "movie",
+            "title": "Dune",
+            "imdb_id": "tt1160419",
+            "release_group": "GROUPA",
+            "source": "BluRay",
+        }
+        response = _subdl_response()
+        response["translation"] = {
+            "entitled": True,
+            "missing_languages": ["NL"],
+            "sources": [
+                {"n_id": "srcAR", "language": "AR", "hi": False, "releases": ["Dune.2021.WEB-DL"]},
+                {"n_id": "srcFA", "language": "FA", "hi": False, "releases": ["Dune.2021.BluRay.GROUPA"]},
+            ],
+        }
+        provider._http_get_json = lambda params: response
+
+        results = provider.search(
+            video,
+            [{"alpha3": "nld"}],
+            {"api_key": "fake-key", "ai_translate": True},
+        )
+
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["id"], "ai:srcFA:NL:plain")
+        self.assertEqual(results[0]["provider_payload"]["source_language"], "FA")
+
+    def test_english_preference_respects_hi_class(self):
+        provider = self.mod.SubDLProvider()
+        video = {"kind": "movie", "title": "Dune", "imdb_id": "tt1160419"}
+        response = _subdl_response()
+        response["translation"] = {
+            "entitled": True,
+            "missing_languages": ["NL"],
+            "sources": [
+                {"n_id": "srcEN_HI", "language": "EN", "hi": True, "releases": ["Dune.2021.WEB-DL"]},
+                {"n_id": "srcFA_PLAIN", "language": "FA", "hi": False, "releases": ["Dune.2021.WEB-DL"]},
+            ],
+        }
+        provider._http_get_json = lambda params: response
+
+        plain = provider.search(video, [{"alpha3": "nld", "hi": False}], {"api_key": "fake-key", "ai_translate": True})
+        hi = provider.search(video, [{"alpha3": "nld", "hi": True}], {"api_key": "fake-key", "ai_translate": True})
+
+        self.assertEqual([item["id"] for item in plain], ["ai:srcFA_PLAIN:NL:plain"])
+        self.assertEqual([item["id"] for item in hi], ["ai:srcEN_HI:NL:hi"])
+
+
 if __name__ == "__main__":
     unittest.main()

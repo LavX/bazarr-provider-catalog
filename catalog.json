@@ -137,7 +137,70 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "1ddadff0b837b32daf961b310cd636c87f07c3b7b557ef38b9609115e5d31a3c",
+        "bundle_sha256": "950df353e14fa9adad9b6f1db7b9c83279175006471fcf7c7ed83e43b92a13b0",
+        "config_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "api_key": {
+              "description": "AltyaziDB API key from your AltyaziDB account at https://altyazidb.com/.",
+              "minLength": 1,
+              "secret": true,
+              "title": "API key",
+              "type": "string"
+            },
+            "request_delay_ms": {
+              "default": 0,
+              "description": "Optional politeness delay between AltyaziDB API calls.",
+              "maximum": 5000,
+              "minimum": 0,
+              "title": "Delay between requests (ms)",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "api_key"
+          ],
+          "type": "object"
+        },
+        "dependencies": {
+          "requirements": []
+        },
+        "description": "Uses the AltyaziDB API for Turkish and English movie and episode subtitles, including partial and full season packs. API key required.",
+        "entry_class": "AltyaziDBProvider",
+        "entry_module": "provider",
+        "files": {
+          "provider.py": "77ff2ee7869eacd0b4699b59cb80a6251ec6d84c64014a6f898ccc868f09e6af"
+        },
+        "languages": [
+          "eng",
+          "tur"
+        ],
+        "name": "AltyaziDB",
+        "provider_id": "altyazidb",
+        "schema_version": 1,
+        "secret_fields": [
+          "api_key"
+        ],
+        "source": {
+          "catalog_url": "https://github.com/LavX/bazarr-provider-catalog/blob/main/catalog.json",
+          "commit": "0000000000000000000000000000000000000000",
+          "path": "providers/altyazidb",
+          "ref": "main",
+          "repo": "LavX/bazarr-provider-catalog",
+          "trusted": true,
+          "type": "github"
+        },
+        "supported_media": [
+          "movie",
+          "episode"
+        ],
+        "version": "0.1.0"
+      }
+    },
+    {
+      "manifest": {
+        "api_version": "bazarr.provider-hub.v1",
+        "bundle_sha256": "2bbc5401410b9db5a3bbf56b124cad471ea868fb93e260629e60e87677a3675a",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -167,7 +230,7 @@
         "entry_class": "AnimeKalesiProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "e0efe3c2f728cd3ee6b7ed6d97882ba3b4f9bcf74c872e8b7b712bb509fbd38b"
+          "provider.py": "7ea2e3001548be3f5cffabcce38138b83fb81385841615cccf9f59002009456d"
         },
         "languages": [
           "tur"
@@ -188,7 +251,7 @@
         "supported_media": [
           "episode"
         ],
-        "version": "0.1.6"
+        "version": "0.1.7"
       }
     },
     {
@@ -325,7 +388,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "abc6eaa90f590c4f3e00de9e0ae270724824244dc625c20019cce1965b0d86d5",
+        "bundle_sha256": "cc09a2203d94b5860e069f674b2d0bbb924b047e90552c3f035ed0e42b68582f",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -355,7 +418,7 @@
         "entry_class": "AnimeToshoXYZProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "b4ce1ed638b82500dac37e615318173a9b4c257c21c9e590944210ca8b002f79"
+          "provider.py": "48ee3f1fc655b41e25945c76df5987d816f70393ea55fecd5b644a0755ca8e4b"
         },
         "languages": [
           "ara",
@@ -404,13 +467,13 @@
         "supported_media": [
           "episode"
         ],
-        "version": "0.1.3"
+        "version": "0.1.4"
       }
     },
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "53b24ef2dd96af0385189161b93e8d4a874dbca6c00b4fa1e9dabc2d87a235d7",
+        "bundle_sha256": "daff12d013e21f7c9b0b849bb084e981dd4f7dd4c958095e22a38510dcc75586",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -432,7 +495,7 @@
         "entry_class": "AssrtProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "b7f1163f4f47d3a4fe2c89075ff47d9f29d94bfc033313e842da2226f0716da2"
+          "provider.py": "902f5af9589fd10e14ed6ecf6c09d3e8018a0a767c37a1216cd9fe737d979feb"
         },
         "languages": [
           "eng",
@@ -459,7 +522,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.8"
+        "version": "0.1.9"
       }
     },
     {
@@ -1644,7 +1707,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "d50024c48b65b0c0a4e5014e33fa9928b57389f072eaf4e8e39be804d2c558b8",
+        "bundle_sha256": "3a8f3a4cc614993fa2c50a1eb20d44cc182b57de0394678d9180bce4686bad93",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -1678,6 +1741,12 @@
               "title": "Included codecs",
               "type": "string"
             },
+            "mediainfo_path": {
+              "default": "mediainfo",
+              "description": "Path to the mediainfo binary used when mediainfo language detection is enabled.",
+              "title": "mediainfo path",
+              "type": "string"
+            },
             "timeout_seconds": {
               "default": 600,
               "description": "Timeout for ffprobe and ffmpeg operations.",
@@ -1691,6 +1760,12 @@
               "description": "Treat unknown embedded subtitle language tags as the fallback language.",
               "title": "Unknown as fallback",
               "type": "boolean"
+            },
+            "use_mediainfo": {
+              "default": false,
+              "description": "Optionally run mediainfo to refine embedded subtitle language variants (such as pt-BR, zh-Hans, zh-Hant, and zh-HK) that ffprobe may omit.",
+              "title": "Use mediainfo for language detection",
+              "type": "boolean"
             }
           },
           "type": "object"
@@ -1702,7 +1777,7 @@
         "entry_class": "EmbeddedSubtitlesProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "049a36e8f75f6fabda67510f3210051235ed3dd18621cb3d163167ead354eb99"
+          "provider.py": "25452eba06611e3d52db80ed41dc1ecb9cf4fdceb1f60bc732171971b62774b7"
         },
         "languages": [
           "afr",
@@ -1806,6 +1881,7 @@
           "yid",
           "yor",
           "zho",
+          "zho-HK",
           "zho-TW"
         ],
         "name": "Embedded Subtitles",
@@ -1825,7 +1901,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.5"
+        "version": "0.1.6"
       }
     },
     {
@@ -1889,13 +1965,13 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "54464e25fb76a6d5fb5a71fd94ce6d5274d56876091ac2e7227997cd9fccdf80",
+        "bundle_sha256": "e340caf07180b8ea007116c9e58425b8b6eefc86bff89f155d6ac36c1f043cfe",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
             "locked_retry_delay_ms": {
               "default": 30000,
-              "description": "Delay before retrying when Gestdown returns HTTP 423.",
+              "description": "Delay before retrying when Subvault returns HTTP 423.",
               "maximum": 30000,
               "minimum": 0,
               "title": "Locked retry delay (ms)",
@@ -1903,7 +1979,7 @@
             },
             "request_timeout_seconds": {
               "default": 30,
-              "description": "HTTP request timeout for Gestdown API calls.",
+              "description": "HTTP request timeout for Subvault API calls.",
               "maximum": 120,
               "minimum": 1,
               "title": "Request timeout (seconds)",
@@ -1915,11 +1991,11 @@
         "dependencies": {
           "requirements": []
         },
-        "description": "Uses the public Gestdown API for episode subtitles by TVDB show id, season, episode, and language. No login or API key required.",
-        "entry_class": "GestdownProvider",
+        "description": "Uses the public Subvault (formerly Gestdown) API at subvault.tv for episode subtitles by TVDB show id, season, episode, and language. No login or API key required.",
+        "entry_class": "SubvaultProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "1b86904ececbe38e6fa122178a0cc8beb3be31267344ccd4839842bd476aa1c4"
+          "provider.py": "d65da721de90eba1ab2b396e17eb8110d2b6a4859d71cda3e97eb06df43381d2"
         },
         "languages": [
           "ara",
@@ -1969,7 +2045,7 @@
           "vie",
           "zho"
         ],
-        "name": "Gestdown",
+        "name": "Subvault",
         "provider_id": "gestdown",
         "schema_version": 1,
         "secret_fields": [],
@@ -1985,7 +2061,7 @@
         "supported_media": [
           "episode"
         ],
-        "version": "0.1.4"
+        "version": "0.2.0"
       }
     },
     {
@@ -3209,7 +3285,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "6d5e9a4277a0c96e85586fb1e64c6b0cad736169d53fd4e65cb4264faa54938f",
+        "bundle_sha256": "2d1321a38da57ca9e36befea4cb482c66708c0b9474801024c1c1220e6af766c",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -3254,7 +3330,7 @@
         "entry_class": "LegendasNetProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "088b2affc628361bf37d00fac94dd4230ded9a52cba39fb510803f1166256bc5"
+          "provider.py": "8fc04bd3249448797a83358462e0fd376d60bfaa5b2ec77ee3a9b72b2d295308"
         },
         "languages": [
           "por-BR"
@@ -3279,7 +3355,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.5"
+        "version": "0.1.6"
       }
     },
     {
@@ -5824,7 +5900,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "0fc9e2b8ff607cfcbf0634513059bbf294f89ca259201247c1f982ab7e07d6be",
+        "bundle_sha256": "24af9c9ddd665e91a026f33e96834fe83b01b315dbf8acac0cb9b1ee1d2f9567",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -5895,7 +5971,7 @@
         "entry_class": "SubDLProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "d51883a6e4eab820f194aa0d0f20942abe64c37952a94d88f3626d6e73a722dc"
+          "provider.py": "c68cffa10d60eba87e82965ffb49390cdecb6638ce76ea5ac1a255bc9070ac7c"
         },
         "languages": [
           "ara",
@@ -5986,7 +6062,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.2.6"
+        "version": "0.2.7"
       }
     },
     {
@@ -6093,10 +6169,16 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "55522985c2f42b479d3c3e6ebaa275172c65318510054bdcddead92955ffd38d",
+        "bundle_sha256": "5943b2fe373b21fe2b5fc6d499bae526e2b590861a0de7ffb1e133005feb3237",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
+            "base_url": {
+              "default": "",
+              "description": "Optional mirror base URL (defaults to https://subhd.tv).",
+              "title": "Base URL",
+              "type": "string"
+            },
             "request_delay_ms": {
               "default": 0,
               "description": "Optional politeness delay between HTTP calls to subhd.tv.",
@@ -6123,10 +6205,12 @@
         "entry_class": "SubHDProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "97496531cd7b0ad058c85914220927b6331e6f093f292f2ff505e96f10b2d447"
+          "provider.py": "ce2c46a7d4d9a290027c56375aae994c58eb91d55c43d7243bc80e10bdfa3380"
         },
         "languages": [
           "zho",
+          "zho-CN",
+          "zho-TW",
           "eng",
           "fra",
           "spa",
@@ -6159,7 +6243,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.8"
+        "version": "0.1.9"
       }
     },
     {
@@ -6232,7 +6316,7 @@
       "manifest": {
         "anti_captcha": true,
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "64171f9766e11b477dab94a22ad157a1fd8d3cafb3edc3c46337563d29a358e4",
+        "bundle_sha256": "07919793a07309b135f3c03ec646f170c317d5384b36a08901f7ef0d422686cc",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -6571,11 +6655,11 @@
             }
           ]
         },
-        "description": "Scrapes Subs4Series for Greek and English episode subtitles, season packs included. Uses ai-cloudscraper by default with inline Anubis solving, optional FlareSolverr fallback for Cloudflare blocks, anti-block requests, optional captcha helper responses, ZIP, RAR, and direct subtitle downloads.",
+        "description": "Scrapes Subs4Series for Greek and English episode subtitles, season packs included. Uses ai-cloudscraper by default with inline Anubis solving, optional FlareSolverr fallback for Cloudflare blocks, anti-block requests, download captchas solved through the Bazarr+ captcha service or optional captcha helper responses, ZIP, RAR, and direct subtitle downloads.",
         "entry_class": "Subs4SeriesProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "21e86c4055fc7ba096ef71d114b6157af83d17a0e8625679a27e558a68adb7bd"
+          "provider.py": "10250ecd08d8454ffed1455b0c47a387a54f88d9f1911164b0f89a3d1cb59505"
         },
         "flaresolverr": true,
         "languages": [
@@ -6601,7 +6685,7 @@
         "supported_media": [
           "episode"
         ],
-        "version": "0.3.2"
+        "version": "0.3.3"
       }
     },
     {
@@ -6884,7 +6968,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "4d48c288d5ca3c639b9513909b94d2d79e0a4f5dbcf4efffa873172294a15cf7",
+        "bundle_sha256": "27e895a9013a249897128a75f95f2475eb1fc35d1ce8a01ac4a7cace046c3045",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -6923,7 +7007,7 @@
         "entry_class": "SubSourceProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "3ef7554b190047d0eb9b80830186f77716cfc3cfbcf3aa9ebc942240d403ba30"
+          "provider.py": "c5c6280bd3fd0477d0bdcfa51b57c9d0d7425c2fba6a1f96c5d315a7cf4fda93"
         },
         "languages": [
           "abk",
@@ -7032,7 +7116,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.6"
+        "version": "0.1.7"
       }
     },
     {
@@ -7218,7 +7302,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "5b5949885d99fdca585a69875623f7c3072e2f59044d0015d9a825705e900d09",
+        "bundle_sha256": "0a79530eb8741aaef3dfe531169f107b4ca8f72721af4529a1fb6b5556dfa420",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -7248,7 +7332,7 @@
         "entry_class": "SubsynchroProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "c23fedc38e5f6fbb512a38a5cf4dbc2ce1e8e75955d0bf418aa8bcbc117ea5f2"
+          "provider.py": "e9671ee194a30a0a3d0eccb16fb6c40674dbd9af91a90a9ff6bfb7ced1249b0b"
         },
         "languages": [
           "fra"
@@ -7269,7 +7353,7 @@
         "supported_media": [
           "movie"
         ],
-        "version": "0.1.6"
+        "version": "0.1.7"
       }
     },
     {
@@ -7921,7 +8005,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "f4410b6390ab7dd3ae709c2df7b7c6ef39092e7ac42ec4bebf05419c2561ac73",
+        "bundle_sha256": "28f92aba60394ad491c442e9153c7ef01ba74214faa09375929cccf954870e31",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -7951,7 +8035,7 @@
         "entry_class": "TitrariProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "ae44903cc87bc34a36d08ceaf7fa7746f8a85861ad0ff6523175251c6b5b11b1"
+          "provider.py": "d98aa0eaaa269de0ed9622a5ff8d4b3d68f3f5102eea038eb56fa8daeeab6173"
         },
         "languages": [
           "ron",
@@ -7974,7 +8058,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.7"
+        "version": "0.1.8"
       }
     },
     {
@@ -8068,7 +8152,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "6401496cf56c214d2a01a688dbf3979e382c526d8c69dc360c2a510b72e4e3ef",
+        "bundle_sha256": "e49b3fda8cf5117be0e4db1901b8f7c926de700d0b55d00b7ea368985632f672",
         "config_schema": {
           "additionalProperties": false,
           "type": "object"
@@ -8080,7 +8164,7 @@
         "entry_class": "TsukiHimeProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "6bcfdcdadc53b3bde792f84354270026a76fdaccb3fafca2014b57e221b34778"
+          "provider.py": "a0a001acb5727885a82f58c7ae3452bf76ceeed39948187ff8210aec8c412e19"
         },
         "languages": [
           "afr",
@@ -8167,7 +8251,7 @@
           "episode",
           "movie"
         ],
-        "version": "0.1.3"
+        "version": "0.1.4"
       }
     },
     {
@@ -8531,7 +8615,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "da8e5e3154d44558762faac9350cd7e7ac40cb56f635829804cd5d116af35a94",
+        "bundle_sha256": "c17077a502458cfce10ca50176ac5a385a8bf6b2825b1c70075319541174a911",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -8561,7 +8645,7 @@
         "entry_class": "TvSubtitlesProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "141389a6df352c9087b36f38e1f6f7a1039cc4371d58a1a94faa479026a65a28"
+          "provider.py": "aadd8642ca8d3918bc4cf039a4f6b2650edb34ce346c09033b1e40fd67a016e1"
         },
         "languages": [
           "ara",
@@ -8604,7 +8688,7 @@
         "supported_media": [
           "episode"
         ],
-        "version": "0.1.5"
+        "version": "0.1.6"
       }
     },
     {
@@ -8812,7 +8896,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "6b100eb0582bcf717869866e14146c8a67827629e4b9ff93b0e45d9e527b20b8",
+        "bundle_sha256": "e251a62a7a9811016b3d4fccd8087d6217646ac0c2b03acb6f76a58815c2dffe",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -8863,7 +8947,7 @@
         "entry_class": "WhisperAIProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "27124489fcb4f079f3a4206a6f4faa5d7a00b7e6513439c84483151af211219f"
+          "provider.py": "705deaef4085ff523848929df671de8086692ae2e3e18195e4d8043ffca46605"
         },
         "languages": [
           "afr",
@@ -8983,7 +9067,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.2"
+        "version": "0.1.3"
       }
     },
     {
@@ -9672,7 +9756,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "a51c1339d6cd3ba91cd6c617b1358f81e068e0e55cf0eb532290c148e865a2d2",
+        "bundle_sha256": "41c07dae81f72596375da08074fed44e44a73c86618badc25505a59b0e9b0292",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -9702,7 +9786,7 @@
         "entry_class": "YifySubtitlesProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "c5670c9dc07a3a300b9896372b3a9aceb20a45e62672b0cf39582a008b9c7aa8"
+          "provider.py": "5814f53ce90ab589b45fac6f7123b350f05ec3c0c08b7dcd9c7dfee23a20b916"
         },
         "languages": [
           "ara",
@@ -9759,14 +9843,14 @@
         "supported_media": [
           "movie"
         ],
-        "version": "0.1.5"
+        "version": "0.1.6"
       }
     },
     {
       "manifest": {
         "anti_captcha": true,
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "35ec06653336d078ada2cd4ffc87d23de429a1056787dce006ccdfc72cdec034",
+        "bundle_sha256": "a1e675abdcc1be9b48d6fc79786e04b0135f8a70ab5d466c11e865f889356806",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -9800,7 +9884,7 @@
             },
             "request_delay_ms": {
               "default": 0,
-              "description": "Optional politeness delay between HTTP calls to srtku.com.",
+              "description": "Optional politeness delay between HTTP calls to zimuku.org.",
               "maximum": 5000,
               "minimum": 0,
               "title": "Delay between requests (ms)",
@@ -9820,11 +9904,11 @@
             }
           ]
         },
-        "description": "Scrapes Zimuku / srtku.com for Chinese and English movie and episode subtitles. Includes native Yunsuo image verification, no-image coordinate fallback, optional helper fallback, and host-side extraction of ZIP archives or direct subtitle downloads. Multilingual RAR/7z archives are skipped, since they cannot be language-selected host-side.",
+        "description": "Scrapes Zimuku (zimuku.org) for Chinese and English movie and episode subtitles. Includes native Yunsuo image verification, no-image coordinate fallback, optional helper fallback, and host-side extraction of ZIP/RAR/7z archives or direct subtitle downloads.",
         "entry_class": "ZimukuProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "4f8756e8d44539a6f338c515003b92484a46cf6657091e9a4d2daec575edbb8a",
+          "provider.py": "6ab050c08386cc4f3fa70abbebc3638813131dbe8debffbe725406fff01b5d3d",
           "yunsuo_templates.py": "abad0d629bb24b28c40f7dc5a0257660266e6be449fbd8cda81a044d26c4959d"
         },
         "languages": [
@@ -9853,7 +9937,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.12"
+        "version": "0.1.13"
       }
     }
   ],

@@ -1,16 +1,18 @@
-# Gestdown Migration Notes
+# Subvault (formerly Gestdown) Migration Notes
 
 ## Public Source
 
-- Site or API base URL: `https://api.gestdown.info`
+- Site or API base URL: `https://api.subvault.tv` (rebranded from `https://api.gestdown.info`)
+- Provider ID: kept as `gestdown` so existing Provider Hub installations, enabled provider lists, priorities, plugin settings, blacklists, history, and built-in shadowing stay intact across all Bazarr+ host versions.
 - Public docs URL, if any: none found during this migration slice.
-- Source behavior inspected from: `/home/lavx/bazarr/custom_libs/subliminal_patch/providers/gestdown.py`
+- Source behavior inspected from: upstream Subvault/Gestdown provider behavior.
 
 ## Required Behavior
 
 - Media: episodes only.
 - Languages: broad Addic7ed-style language set, including Brazilian Portuguese plus Serbian Latin and Cyrillic variants.
-- Language endpoint names: use the current Gestdown names for API URLs, including `Català`, `Euskera`, `Galego`, `Portuguese`, `Serbian`, and `Chinese (Simplified)`.
+- Language endpoint names: use the current Subvault names for API URLs, including `Català`, `Euskera`, `Galego`, `Portuguese`, `Serbian`, and `Chinese (Simplified)`.
+- Identifiers: `show["id"]`, `subtitleId`, and `downloadUri` are treated as opaque strings (supporting both legacy dashed UUIDs and current base62 identifiers).
 - Auth and settings: no login, token, cookie, or API key.
 - Search inputs: TVDB series id, season number, episode number, requested subtitle language.
 - Download flow: search returns a relative `downloadUri`; provider downloads it from the API host and returns subtitle bytes.

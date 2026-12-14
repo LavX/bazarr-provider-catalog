@@ -2,21 +2,38 @@
 
 import base64
 import hashlib
+import io
 import json
 import math
 import os
 import re
+import threading
 import time
 import unicodedata
+import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 
 PROVIDER_ID = "assrt"
 BASE_URL = "https://api.assrt.net/v1"
 HTTP_TIMEOUT_SECONDS = 15
+ARCHIVE_TIMEOUT_SECONDS = 30
 USER_AGENT = "Sub-Zero/2"
 MEANINGLESS_VIDEO_NAMES = {"\u4e0d\u77e5\u9053"}
 SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".vtt", ".sub")
+_TITLE_CACHE_TTL = 3600
+_MAX_ARCHIVE_CACHE_ENTRIES = 4
+_MAX_ARCHIVE_MEMBER_BYTES = 16 * 1024 * 1024
+_MAX_SELECTED_FILE_CACHE_ENTRIES = 64
+_ASSRT_SEARCH_UNAVAILABLE_STATUS = 30002
+
+# The Assrt quota is per account, while searches for series and movies can run
+# in parallel threads with separate provider instances. Pace every request
+# through one process-wide clock so concurrent instances stay under quota.
+_request_lock = threading.Lock()
+_last_request = [None]
+_CN_DIGITS = {char: str(index) for index, char in enumerate("\u3007\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d", 0)}
 
 LANGUAGE_CODES = {
     "eng": {
@@ -103,6 +120,41 @@ _PATH_SEPARATOR_RE = re.compile(r"[/\\]")
 MAX_EPISODE_RANGE = 100
 _WS_RE = re.compile(r"\s+")
 _NON_ALNUM_RE = re.compile(r"[\W_]+", re.UNICODE)
+_QUERY_STRIP_RE = re.compile(r"[^\w]+")
+_PACK_BRACKETS_RE = re.compile(r"\[[^\]]*\]|\([^)]*\)|\u3010[^\u3011]*\u3011")
+_PACK_MULTI_SEASON_RE = re.compile(r"\d\s*\+\s*\d")
+_PACK_SEASON_PATTERNS = (
+    re.compile(r"(?i)(?<![a-z])(?:s|season\s*)0*(?P<season>\d{1,2})(?![\da-z])"),
+    re.compile(r"(?i)(?<!\d)(?P<season>\d{1,2})(?:st|nd|rd|th)\s*season"),
+    re.compile(r"\u7b2c\s*(?P<season>[\d\u3007\u96f6\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d\u5341]{1,3})\s*\u5b63"),
+    re.compile(r"[\s!?]0*(?P<season>\d)$"),
+)
+_LEADING_CJK_RE = re.compile(r"^[\u4e00-\u9fff\u3400-\u4dbf\u3000-\u303f\uff00-\uffef\s]+")
+# Anime fansub season-pack members often carry bare episode numbers such as
+# "[03]", "[03v2]", " - 03 ", or "第03话" without an SxxEyy prefix.
+_ANIME_BRACKET_EPISODE_RE = re.compile(
+    r"[\[\(\u3010]\s*0*(?P<episode>[1-9]\d{0,2}|0)(?:v\d)?(?:\s*(?:end|fin|\u8bdd|\u8a71|\u96c6))?\s*[\]\)\u3011]",
+    re.I,
+)
+_ANIME_CN_EPISODE_RE = re.compile(r"\u7b2c\s*0*(?P<episode>[1-9]\d{0,2}|0)\s*[\u8bdd\u8a71\u96c6]")
+_ANIME_DASH_EPISODE_RE = re.compile(
+    r"(?:^|\s)-\s+0*(?P<episode>[1-9]\d{0,2}|0)(?:v\d)?(?=$|[\s.\[\(\u3010])",
+    re.I,
+)
+_EXPLICIT_LANG_PATTERNS = {
+    "chs": re.compile(r"(?i)(?<![a-z])(?:chs|chn)(?![a-z])|\u7b80\u4f53|\u7c21\u9ad4|\u7b80\u4e2d|\u7b80\u82f1"),
+    "cht": re.compile(r"(?i)(?<![a-z])(?:cht|twn)(?![a-z])|\u7e41\u4f53|\u7e41\u9ad4|\u7e41\u4e2d|\u7e41\u82f1"),
+    "eng": re.compile(r"(?i)(?<![a-z])(?:eng|english)(?![a-z])|\u82f1\u6587"),
+}
+_SCRIPT_SHORT_PATTERNS = {
+    "chs": re.compile(r"(?i)(?<![a-z])sc(?![a-z])"),
+    "cht": re.compile(r"(?i)(?<![a-z])tc(?![a-z])"),
+}
+_BILINGUAL_CHINESE_RE = re.compile(r"eng|\u82f1|\u53cc\u8bed|\u96d9\u8a9e|&", re.I)
+_BILINGUAL_ENGLISH_RE = re.compile(
+    r"(?<![a-z])(?:chs|cht|chn|twn)(?![a-z])|\u7b80|\u7c21|\u7e41|\u4e2d|\u53cc\u8bed|\u96d9\u8a9e|&",
+    re.I,
+)
 
 
 class _AssrtRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -118,6 +170,11 @@ class _AssrtRedirectHandler(urllib.request.HTTPRedirectHandler):
 class AssrtProvider:
     def __init__(self):
         self._quota_by_token = {}
+        self._title_cache = {}
+        self._detail_cache = {}
+        self._archive_cache = {}
+        self._pack_shows = {}
+        self._selected_file_by_key = {}
 
     def search(self, video, languages, config):
         token = _token(config)
@@ -128,29 +185,108 @@ class AssrtProvider:
         if video.get("kind") not in {"movie", "episode"}:
             return []
         quota = self._quota(token, config)
-        self._sleep(request_delay_seconds(quota))
-        payload = self._http_get_json(
-            f"{BASE_URL}/sub/search?{urllib.parse.urlencode({'token': token, 'q': build_query(video), 'is_file': 1})}",
-            config=config,
+        candidate_titles = _candidate_titles(video)
+        suffix_keywords = _suffix_keywords(video)
+        show_key = (token, tuple(candidate_titles))
+        known_pack_show = (
+            video.get("kind") == "episode"
+            and bool(suffix_keywords)
+            and (time.monotonic() - self._pack_shows.get(show_key, -1e9)) < _TITLE_CACHE_TTL
         )
-        check_api_status(payload)
+
+        if known_pack_show:
+            pack_subs = self._search_bare_title_packs(token, candidate_titles, quota, config)
+            pack_results = self._build_results(video, pack_subs, requested, title_only=True)
+            if pack_results:
+                self._pack_shows[show_key] = time.monotonic()
+                return pack_results
+            # Cached bare-title packs did not cover this season/episode, so fall
+            # back to episode-specific queries instead of returning empty.
+            episode_subs = self._search_episode_queries(token, candidate_titles, suffix_keywords, quota, config)
+            return self._build_results(video, episode_subs, requested, title_only=False)
+
+        subs = self._search_episode_queries(token, candidate_titles, suffix_keywords, quota, config)
+        title_only = False
+        # When "<title> SxxEyy" finds nothing for an episode, fall back to a
+        # bare-title search so whole-season packs (common for anime) are found.
+        if video.get("kind") == "episode" and suffix_keywords and not subs:
+            subs = self._search_bare_title_packs(token, candidate_titles, quota, config)
+            if subs:
+                title_only = True
+
+        results = self._build_results(video, subs, requested, title_only=title_only)
+        if title_only and results:
+            self._pack_shows[show_key] = time.monotonic()
+        return results
+
+    def _search_episode_queries(self, token, candidate_titles, suffix_keywords, quota, config):
+        subs = []
+        tried_queries = set()
+        for title in candidate_titles:
+            raw_query = " ".join([title] + suffix_keywords) if title else " ".join(suffix_keywords)
+            query = search_query(raw_query)
+            if query in tried_queries:
+                continue
+            tried_queries.add(query)
+            payload = self._search_api(token, query, quota, config)
+            subs = _extract_subs(payload)
+            if subs:
+                break
+        return subs
+
+    def _search_bare_title_packs(self, token, candidate_titles, quota, config):
+        subs = []
+        tried_bare = set()
+        for title in candidate_titles:
+            query = search_query(title)
+            if not query or query in tried_bare:
+                continue
+            tried_bare.add(query)
+            cache_key = (token, query)
+            cached = self._title_cache.get(cache_key)
+            if cached and (time.monotonic() - cached[0]) < _TITLE_CACHE_TTL:
+                payload = cached[1]
+            else:
+                payload = self._search_api(token, query, quota, config)
+                if payload is not None:
+                    self._title_cache[cache_key] = (time.monotonic(), payload)
+            subs = _extract_subs(payload)
+            if subs:
+                break
+        return subs
+
+    def _build_results(self, video, subs, requested, title_only):
         results = []
         seen = set()
-        for item in ((payload.get("sub") or {}).get("subs") or []):
+        for item in subs:
             if _subtitle_id(item) is None:
                 # A row that carries neither "id" nor "fileid" has nothing to
                 # download with, so no candidate is built for it at all.
                 continue
+            video_name = _video_name(item)
+            if not video_name:
+                continue
+            if title_only and video_name in MEANINGLESS_VIDEO_NAMES:
+                continue
+            if _names_other_episode(video, video_name):
+                continue
+            matches = derive_matches(video, video_name, title_only=title_only)
+            if title_only and video.get("kind") == "episode" and not _any_episode(video_name):
+                if "season" not in matches or "episode" not in matches:
+                    continue
             for language_code, language_meta in _languages_from_search_item(item):
                 requested_language = _match_requested_language(language_meta, requested)
                 if not requested_language:
                     continue
-                video_name = _video_name(item)
-                if not video_name:
-                    continue
-                if _names_other_episode(video, video_name):
-                    continue
-                result = self._result(video, item, video_name, language_code, requested_language)
+                result = self._result(
+                    video,
+                    item,
+                    video_name,
+                    language_code,
+                    requested_language,
+                    matches=matches,
+                    title_only=title_only,
+                )
                 key = (
                     result["provider_payload"]["subtitle_id"],
                     result["provider_payload"]["language_code"],
@@ -171,27 +307,173 @@ class AssrtProvider:
         if not subtitle_id:
             raise ValueError("assrt download requires subtitle_id")
         quota = self._quota(token, config)
-        self._sleep(request_delay_seconds(quota))
-        detail = self._http_get_json(
-            f"{BASE_URL}/sub/detail?{urllib.parse.urlencode({'token': token, 'id': subtitle_id})}",
-            config=config,
-        )
-        check_api_status(detail)
+        detail = self._get_detail(token, str(subtitle_id), quota, config)
+        subs = ((detail or {}).get("sub") or {}).get("subs") or []
+        sub = subs[0] if subs else {}
+        has_filelist = isinstance(sub.get("filelist"), list) and bool(sub.get("filelist"))
+        archive_url = sub.get("url") if has_filelist and sub.get("url") else None
+
         selected_file = select_download_file(detail, payload)
         download_url = selected_file.get("url") if selected_file else None
         if not download_url:
             raise ValueError(f"assrt detail did not contain a download URL for {subtitle_id}")
         download_url = _https_download_url(download_url)
-        self._sleep(request_delay_seconds(quota))
-        body = self._http_get_bytes(download_url, config=config)
+        wanted_name = selected_file.get("f") if selected_file else None
+        if wanted_name:
+            self._remember_selected_file(payload, wanted_name)
+
+        # For bare-title season packs, fetch and cache the archive once so
+        # multiple episodes do not each pay an extra /onthefly/ request.
+        if payload.get("title_only") and archive_url:
+            try:
+                return self._download_from_archive(
+                    archive_url=archive_url,
+                    wanted_name=wanted_name,
+                    payload=payload,
+                    quota=quota,
+                    config=config,
+                    subtitle_id=subtitle_id,
+                )
+            except Exception:
+                pass
+
+        self._throttle(quota)
+        try:
+            body = self._http_get_bytes(download_url, config=config)
+        except urllib.error.HTTPError as error:
+            # Assrt's /onthefly/ per-file endpoint returns HTTP 493 for some
+            # archives while the whole archive URL still downloads cleanly.
+            if not archive_url:
+                raise
+            error.close()
+            return self._download_from_archive(
+                archive_url=archive_url,
+                wanted_name=wanted_name,
+                payload=payload,
+                quota=quota,
+                config=config,
+                subtitle_id=subtitle_id,
+            )
         # A login, quota or expired-file page can come back as HTTP 200.
         if not body or not body.strip():
             raise ValueError(f"assrt returned an empty file for {subtitle_id}")
         if _looks_like_html(body):
             raise ValueError(f"assrt returned an HTML page instead of a subtitle for {subtitle_id}")
         body = _normalize_line_endings(body)
-        filename = selected_file.get("f") if selected_file else None
-        return _content_payload(body, _subtitle_extension(filename or payload.get("filename")) or "srt")
+        return _content_payload(body, _subtitle_extension(wanted_name or payload.get("filename")) or "srt")
+
+    def select_archive_member(self, provider_payload, language, members, config):
+        del config
+        payload = dict(provider_payload or {})
+        subtitle_members = [
+            name
+            for name in (members or [])
+            if isinstance(name, str) and not name.endswith("/") and _subtitle_extension(name)
+        ]
+        if not subtitle_members:
+            return {"member": None, "decision": "reject"}
+        wanted_name = self._selected_file_by_key.get(_selected_file_key(payload))
+        if wanted_name:
+            matched = _match_archive_member_name(subtitle_members, wanted_name)
+            if matched is not None:
+                return {"member": matched, "decision": "pin"}
+        if not payload.get("language_code") and isinstance(language, dict):
+            meta = _requested_language_meta(language)
+            if meta:
+                payload["language_code"] = meta["assrt"]
+        fake_files = [{"f": name} for name in subtitle_members]
+        for episode_files in _episode_file_tiers(fake_files, payload):
+            selected = _select_language_file(episode_files, payload)
+            if selected:
+                return {"member": selected["f"], "decision": "pin"}
+        return {"member": None, "decision": "reject"}
+
+    def _search_api(self, token, query, quota, config):
+        self._throttle(quota)
+        payload = self._http_get_json(
+            f"{BASE_URL}/sub/search?{urllib.parse.urlencode({'token': token, 'q': query, 'is_file': 1})}",
+            config=config,
+        )
+        # Assrt returns status 30002 when its search engine rejects a query;
+        # treat it as an empty query result instead of throttling the provider.
+        if isinstance(payload, dict) and payload.get("status") == _ASSRT_SEARCH_UNAVAILABLE_STATUS:
+            return None
+        check_api_status(payload)
+        return payload
+
+    def _get_detail(self, token, subtitle_id, quota, config):
+        cache_key = (token, subtitle_id)
+        cached = self._detail_cache.get(cache_key)
+        if cached and (time.monotonic() - cached[0]) < _TITLE_CACHE_TTL:
+            return cached[1]
+        self._throttle(quota)
+        detail = self._http_get_json(
+            f"{BASE_URL}/sub/detail?{urllib.parse.urlencode({'token': token, 'id': subtitle_id})}",
+            config=config,
+        )
+        check_api_status(detail)
+        if ((detail or {}).get("sub") or {}).get("subs"):
+            self._detail_cache[cache_key] = (time.monotonic(), detail)
+        return detail
+
+    def _download_from_archive(self, archive_url, wanted_name, payload, quota, config, subtitle_id):
+        archive_url = _https_download_url(archive_url)
+        cached = self._archive_cache.get(archive_url)
+        if cached and (time.monotonic() - cached[0]) < _TITLE_CACHE_TTL:
+            archive_bytes = cached[1]
+        else:
+            self._throttle(quota)
+            archive_bytes = self._http_get_bytes(archive_url, timeout=ARCHIVE_TIMEOUT_SECONDS, config=config)
+            if not archive_bytes or not archive_bytes.strip():
+                raise ValueError(f"assrt returned an empty archive for {subtitle_id}")
+            if _looks_like_html(archive_bytes):
+                raise ValueError(f"assrt returned an HTML page instead of an archive for {subtitle_id}")
+            self._archive_cache[archive_url] = (time.monotonic(), archive_bytes)
+            while len(self._archive_cache) > _MAX_ARCHIVE_CACHE_ENTRIES:
+                oldest = min(self._archive_cache, key=lambda key: self._archive_cache[key][0])
+                self._archive_cache.pop(oldest, None)
+
+        stream = io.BytesIO(archive_bytes)
+        if zipfile.is_zipfile(stream):
+            with zipfile.ZipFile(stream) as archive:
+                member_name = _find_zip_member(archive, wanted_name, payload)
+                if member_name is None:
+                    raise ValueError(f"{wanted_name or subtitle_id} not found in Assrt archive")
+                info = archive.getinfo(member_name)
+                if info.file_size > _MAX_ARCHIVE_MEMBER_BYTES:
+                    raise ValueError(f"assrt archive member exceeds size limit for {subtitle_id}")
+                member_bytes = archive.read(member_name)
+            if not member_bytes or not member_bytes.strip():
+                raise ValueError(f"assrt archive member is empty for {subtitle_id}")
+            if _looks_like_html(member_bytes):
+                raise ValueError(f"assrt archive member is HTML for {subtitle_id}")
+            member_bytes = _normalize_line_endings(member_bytes)
+            ext = _subtitle_extension(wanted_name or member_name or payload.get("filename")) or "srt"
+            return _content_payload(member_bytes, ext)
+
+        if _is_rar_archive(archive_bytes) or _is_7z_archive(archive_bytes):
+            # RAR and 7z archives cannot be listed with stdlib; hand the raw
+            # archive to the host and let select_archive_member pin the entry.
+            result = {
+                "archive_b64": base64.b64encode(archive_bytes).decode("ascii"),
+                "archive_sha256": hashlib.sha256(archive_bytes).hexdigest(),
+                "select_member": True,
+            }
+            season = _safe_int(payload.get("season"))
+            episode = _safe_int(payload.get("episode"))
+            if season is not None and season >= 0:
+                result["season"] = season
+            if episode is not None and episode >= 0:
+                result["episode"] = episode
+            return result
+
+        raise ValueError(f"assrt archive is neither zip, rar, nor 7z for {subtitle_id}")
+
+    def _remember_selected_file(self, payload, filename):
+        key = _selected_file_key(payload)
+        self._selected_file_by_key[key] = filename
+        while len(self._selected_file_by_key) > _MAX_SELECTED_FILE_CACHE_ENTRIES:
+            self._selected_file_by_key.pop(next(iter(self._selected_file_by_key)))
 
     def _quota(self, token, config):
         if token not in self._quota_by_token:
@@ -227,8 +509,14 @@ class AssrtProvider:
         if seconds > 0:
             time.sleep(seconds)
 
-    def _result(self, video, item, video_name, language_code, requested_language):
-        matches = derive_matches(video, video_name)
+    def _throttle(self, max_request_per_minute):
+        throttle(max_request_per_minute, sleep_fn=self._sleep)
+
+    def _result(self, video, item, video_name, language_code, requested_language, matches=None, title_only=False):
+        if matches is None:
+            matches = derive_matches(video, video_name, title_only=title_only)
+        else:
+            matches = list(matches)
         score = 95 if "episode" in matches or "title" in matches else 80
         subtitle_id = _subtitle_id(item)
         language_id = requested_language["alpha3"]
@@ -243,6 +531,17 @@ class AssrtProvider:
         }
         if requested_language.get("country"):
             language["country_alpha2"] = requested_language["country"]
+        provider_payload = {
+            "provider": PROVIDER_ID,
+            "schema": 1,
+            "subtitle_id": subtitle_id,
+            "language_code": language_code,
+            "filename": filename,
+            "season": _safe_int((video or {}).get("season")),
+            "episode": _safe_int((video or {}).get("episode")),
+        }
+        if title_only:
+            provider_payload["title_only"] = True
         return {
             "provider": PROVIDER_ID,
             "id": f"assrt-{subtitle_id}-{language_code}-{language_id}",
@@ -262,15 +561,7 @@ class AssrtProvider:
                 "title": video_name,
                 "language_code": language_code,
             },
-            "provider_payload": {
-                "provider": PROVIDER_ID,
-                "schema": 1,
-                "subtitle_id": subtitle_id,
-                "language_code": language_code,
-                "filename": filename,
-                "season": _safe_int((video or {}).get("season")),
-                "episode": _safe_int((video or {}).get("episode")),
-            },
+            "provider_payload": provider_payload,
         }
 
 
@@ -283,37 +574,145 @@ def request_delay_seconds(max_request_per_minute):
     return int(math.ceil(60 / max_request_per_minute))
 
 
-def build_query(video):
+def throttle(max_request_per_minute, sleep_fn=None):
+    delay = request_delay_seconds(max_request_per_minute)
+    sleeper = time.sleep if sleep_fn is None else sleep_fn
+    with _request_lock:
+        now = time.monotonic()
+        last = _last_request[0]
+        wait = (last + delay - now) if last is not None else 0.0
+        if wait > 0:
+            sleeper(wait)
+            now = time.monotonic()
+        _last_request[0] = now
+
+
+def search_query(text):
+    """Strip punctuation that causes Assrt to answer 30002 (search unavailable)."""
+    return " ".join(_QUERY_STRIP_RE.sub(" ", str(text or "")).split())
+
+
+def _parse_season_digits(raw):
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    if text.isdigit():
+        return int(text)
+    cn_digits = dict(_CN_DIGITS, **{"\u96f6": "0"})
+    if "\u5341" in text:
+        tens, _, ones = text.partition("\u5341")
+        if "\u5341" in ones:
+            return None
+        if tens and (len(tens) != 1 or tens not in cn_digits):
+            return None
+        if ones and (len(ones) != 1 or ones not in cn_digits):
+            return None
+        tens_val = int(cn_digits[tens]) if tens else 1
+        ones_val = int(cn_digits[ones]) if ones else 0
+        return tens_val * 10 + ones_val
+    if any(char not in cn_digits for char in text):
+        return None
+    return int("".join(cn_digits[char] for char in text))
+
+
+def pack_season(name):
+    """Return the season number of a whole-season pack title, or None if multi-season."""
+    normalized = unicodedata.normalize("NFKC", str(name or ""))
+    cleaned = _PACK_BRACKETS_RE.sub(" ", normalized).strip()
+    if _PACK_MULTI_SEASON_RE.search(cleaned):
+        return None
+    explicit_seasons = []
+    for pattern in _PACK_SEASON_PATTERNS[:-1]:
+        for match in pattern.finditer(normalized):
+            season = _parse_season_digits(match.group("season"))
+            if season is not None and season not in explicit_seasons:
+                explicit_seasons.append(season)
+    if len(explicit_seasons) > 1:
+        return None
+    if len(explicit_seasons) == 1:
+        return explicit_seasons[0]
+    match = _PACK_SEASON_PATTERNS[-1].search(cleaned)
+    if match:
+        season = _parse_season_digits(match.group("season"))
+        if season is not None:
+            return season
+    return 1
+
+
+def _candidate_titles(video):
     video = video or {}
     if video.get("kind") == "episode":
-        parts = []
-        if video.get("series"):
-            parts.append(str(video["series"]))
+        raw_titles = [video.get("series")] + list(video.get("alternative_series") or [])
+    else:
+        raw_titles = [video.get("title")] + list(video.get("alternative_titles") or [])
+    titles = list(dict.fromkeys(str(title).strip() for title in raw_titles if isinstance(title, str) and title.strip()))
+    return titles or [""]
+
+
+def _suffix_keywords(video):
+    video = video or {}
+    if video.get("kind") == "episode":
         season = _safe_int(video.get("season"))
         episode = _safe_int(video.get("episode"))
         if season is not None and episode is not None:
-            parts.append(f"S{season:02d}E{episode:02d}")
-        elif episode is not None:
-            parts.append(f"E{episode:02d}")
-        return " ".join(parts)
-    parts = []
-    if video.get("title"):
-        parts.append(str(video["title"]))
+            return [f"S{season:02d}E{episode:02d}"]
+        if episode is not None:
+            return [f"E{episode:02d}"]
+        return []
     if video.get("year"):
-        parts.append(str(video["year"]))
-    return " ".join(parts)
+        return [str(video["year"])]
+    return []
 
 
-def derive_matches(video, video_name):
+def _extract_subs(payload):
+    if not isinstance(payload, dict):
+        return []
+    subs = (payload.get("sub") or {}).get("subs")
+    return subs if isinstance(subs, list) else []
+
+
+def build_query(video):
+    video = video or {}
+    titles = _candidate_titles(video)
+    suffix = _suffix_keywords(video)
+    title = titles[0] if titles else ""
+    raw_query = " ".join([title] + suffix) if title else " ".join(suffix)
+    return search_query(raw_query)
+
+
+def _matches_any_title(names, video_name):
+    candidate_tokens = set(_tokens(video_name))
+    stripped = _LEADING_CJK_RE.sub("", str(video_name or ""))
+    stripped_tokens = set(_tokens(stripped)) if stripped and stripped != video_name else set()
+    for name in names:
+        wanted_tokens = _tokens(name)
+        if not wanted_tokens:
+            continue
+        if all(token in candidate_tokens for token in wanted_tokens):
+            return True
+        if stripped_tokens and all(token in stripped_tokens for token in wanted_tokens):
+            return True
+    return False
+
+
+def derive_matches(video, video_name, title_only=False):
     video = video or {}
     candidate_tokens = set(_tokens(video_name))
     matches = []
     if video.get("kind") == "episode":
-        series_tokens = _tokens(video.get("series"))
-        if series_tokens and all(token in candidate_tokens for token in series_tokens):
+        series_names = [video.get("series")] + list(video.get("alternative_series") or [])
+        if _matches_any_title(series_names, video_name):
             matches.append("series")
         season = _safe_int(video.get("season"))
         episode = _safe_int(video.get("episode"))
+        if title_only and not _any_episode(video_name):
+            # Packs from the bare-title search carry no SxxEyy; validate the
+            # season from the pack title and drop "series" when it mismatches.
+            if "series" in matches and season is not None and pack_season(video_name) == season:
+                matches.extend(["season", "episode"])
+            elif "series" in matches:
+                matches.remove("series")
+            return matches
         if season is not None and _text_has_season(video_name, season):
             matches.append("season")
         if season is not None and episode is not None:
@@ -322,8 +721,8 @@ def derive_matches(video, video_name):
             elif "series" in matches and "season" in matches and not _any_episode(video_name):
                 matches.append("episode")
     else:
-        title_tokens = _tokens(video.get("title"))
-        if title_tokens and all(token in candidate_tokens for token in title_tokens):
+        titles = [video.get("title")] + list(video.get("alternative_titles") or [])
+        if _matches_any_title(titles, video_name):
             matches.append("title")
         year = _safe_int(video.get("year"))
         if year is not None and str(year) in candidate_tokens:
@@ -356,20 +755,50 @@ def select_download_file(detail, payload):
 
 def _select_language_file(files, payload):
     language_code = str((payload or {}).get("language_code") or "").lower()
-    if language_code:
+    if not language_code:
+        return files[0]
+    if language_code == "dou":
+        requested = "chs"
+    else:
         requested = ASSRT_TO_LANGUAGE.get(language_code, {}).get("assrt", language_code)
+
+    explicit_matches = []
+    untagged_explicit = []
+    for item in files:
+        name = str(item.get("f") or "")
+        tags = {
+            lang
+            for lang, pattern in _EXPLICIT_LANG_PATTERNS.items()
+            if pattern.search(name)
+        }
+        if requested in tags:
+            explicit_matches.append(item)
+        elif not tags:
+            untagged_explicit.append(item)
+    if explicit_matches:
+        bilingual_re = _BILINGUAL_CHINESE_RE if requested in {"chs", "cht"} else _BILINGUAL_ENGLISH_RE
+        explicit_matches.sort(key=lambda item: bool(bilingual_re.search(str(item.get("f") or ""))))
+        return explicit_matches[0]
+
+    # Fansub packs often mark Simplified/Traditional files with "-SC"/"-TC".
+    if requested in _SCRIPT_SHORT_PATTERNS:
+        other = "cht" if requested == "chs" else "chs"
+        short_matches = []
         unlabelled = []
-        for item in files:
-            tags = {
-                ASSRT_TO_LANGUAGE[token]["assrt"]
-                for token in _tokens(item.get("f")) if token in ASSRT_TO_LANGUAGE
-            }
-            if requested in tags:
-                return item
-            if not tags:
+        for item in untagged_explicit:
+            name = str(item.get("f") or "")
+            has_wanted = bool(_SCRIPT_SHORT_PATTERNS[requested].search(name))
+            has_other = bool(_SCRIPT_SHORT_PATTERNS[other].search(name))
+            if has_wanted:
+                short_matches.append(item)
+            elif not has_other:
                 unlabelled.append(item)
+        if short_matches:
+            short_matches.sort(key=lambda item: bool(_BILINGUAL_CHINESE_RE.search(str(item.get("f") or ""))))
+            return short_matches[0]
         return unlabelled[0] if unlabelled else None
-    return files[0]
+
+    return untagged_explicit[0] if untagged_explicit else None
 
 
 def _episode_file_tiers(files, payload):
@@ -404,6 +833,8 @@ def _episode_file_tiers(files, payload):
         elif any(map(holds, _file_episodes(item.get("f"), between=True))):
             spanned.append(item)
     if not has_structured_episodes:
+        if (payload or {}).get("title_only"):
+            return []
         return [files]
     return [tier for tier in (alone, listed, spanned) if tier]
 
@@ -455,7 +886,7 @@ def _requested_language_meta(language):
             "alpha3": "zho",
             "alpha2": "zh",
             "assrt": "chs",
-            "aliases": {"chs", "cht", "chn", "twn"},
+            "aliases": {"chs", "chn"},
         }
     if alpha3 in {"en", "eng"}:
         return dict(LANGUAGE_CODES["eng"])
@@ -500,10 +931,17 @@ def _languages_from_search_item(item):
 
 
 def _match_requested_language(found_language, requested_languages):
+    found_country = found_language.get("country")
     for requested in requested_languages:
         if requested["alpha3"] != found_language["alpha3"]:
             continue
-        if requested.get("country") and requested.get("country") != found_language.get("country"):
+        req_country = requested.get("country")
+        # Bazarr represents Simplified Chinese as plain zho (no country) while
+        # Assrt tags Traditional Chinese as zho-TW. A regional variant other
+        # than CN must not satisfy plain zho.
+        if req_country is None and found_country is not None and found_country != "CN":
+            continue
+        if req_country and req_country != found_country:
             continue
         return requested
     return None
@@ -640,6 +1078,11 @@ def _file_episodes(filename, between=False):
         if match:
             season = _member_season(text, path)
             return {(season, episode) for episode in _tag_episodes(match, between)}
+        for anime_pattern in (_ANIME_BRACKET_EPISODE_RE, _ANIME_CN_EPISODE_RE, _ANIME_DASH_EPISODE_RE):
+            anime_match = anime_pattern.search(text)
+            if anime_match:
+                season = _member_season(text, path)
+                return {(season, int(anime_match.group("episode")))}
     return set()
 
 
@@ -652,6 +1095,70 @@ def _member_season(text, path):
     # "Show.S01E01-E10/Show.E05.srt"), which _SEASON_RE leaves to the tag parser.
     seasons = {tag_season for tag_season, _ in _episode_set(path, between=False)}
     return seasons.pop() if len(seasons) == 1 else None
+
+
+def _selected_file_key(payload):
+    payload = payload or {}
+    return (
+        str(payload.get("subtitle_id") or ""),
+        str(payload.get("language_code") or "").lower(),
+        _safe_int(payload.get("season")),
+        _safe_int(payload.get("episode")),
+    )
+
+
+def _decode_cp437_gbk(value):
+    try:
+        # Zip entries without the UTF-8 flag come back decoded as cp437; on
+        # Assrt they are usually encoded in GBK.
+        return value.encode("cp437").decode("gbk")
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        return value
+
+
+def _match_archive_member_name(names, wanted_name):
+    if not wanted_name:
+        return None
+    wanted_norm = str(wanted_name).replace("\\", "/")
+    wanted_base = wanted_norm.rsplit("/", 1)[-1]
+    basename_matches = []
+    for name in names:
+        if not isinstance(name, str) or name.endswith("/"):
+            continue
+        norm = name.replace("\\", "/")
+        alt_norm = _decode_cp437_gbk(norm)
+        if wanted_norm in (norm, alt_norm):
+            return name
+        base = norm.rsplit("/", 1)[-1]
+        alt_base = _decode_cp437_gbk(base)
+        if wanted_base in (base, alt_base):
+            basename_matches.append(name)
+    return basename_matches[0] if len(basename_matches) == 1 else None
+
+
+def _find_zip_member(archive, wanted_name, payload):
+    names = [name for name in archive.namelist() if not name.endswith("/")]
+    if wanted_name:
+        matched = _match_archive_member_name(names, wanted_name)
+        if matched is not None:
+            return matched
+    subtitle_names = [name for name in names if _subtitle_extension(name)]
+    if not subtitle_names:
+        return None
+    fake_files = [{"f": name} for name in subtitle_names]
+    for episode_files in _episode_file_tiers(fake_files, payload):
+        selected = _select_language_file(episode_files, payload)
+        if selected:
+            return selected["f"]
+    return None
+
+
+def _is_rar_archive(body):
+    return bool(body) and body[:7] in (b"Rar!\x1a\x07\x00", b"Rar!\x1a\x07\x01")
+
+
+def _is_7z_archive(body):
+    return bool(body) and body[:6] == b"7z\xbc\xaf\x27\x1c"
 
 
 def _looks_like_html(body):

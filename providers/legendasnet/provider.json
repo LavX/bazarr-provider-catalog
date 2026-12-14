@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "6d5e9a4277a0c96e85586fb1e64c6b0cad736169d53fd4e65cb4264faa54938f",
+  "bundle_sha256": "2d1321a38da57ca9e36befea4cb482c66708c0b9474801024c1c1220e6af766c",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -45,7 +45,7 @@
   "entry_class": "LegendasNetProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "088b2affc628361bf37d00fac94dd4230ded9a52cba39fb510803f1166256bc5"
+    "provider.py": "8fc04bd3249448797a83358462e0fd376d60bfaa5b2ec77ee3a9b72b2d295308"
   },
   "languages": [
     "por-BR"
@@ -70,5 +70,5 @@
     "movie",
     "episode"
   ],
-  "version": "0.1.5"
+  "version": "0.1.6"
 }

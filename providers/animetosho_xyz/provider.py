@@ -67,6 +67,10 @@ X_MARKER_RE = re.compile(r"\b(\d{1,3})x(\d{1,4})\b", re.IGNORECASE)
 EPISODE_RE = re.compile(r"(?:^|[^a-z0-9])e(?:pisode)?[ ._-]*0*(\d{1,4})(?:[^0-9]|$)", re.IGNORECASE)
 # The usual anime batch name, "Show - 01 [1080p].mkv": a dash, then the number.
 DASH_EPISODE_RE = re.compile(r"(?:^|[\s_])-[\s_]*0*(\d{1,4})(?:v\d{1,2})?(?=$|[\s_.\[(])")
+STANDALONE_SEASON_RE = re.compile(r"(?<![a-z0-9])s0*(\d{1,2})(?![a-z0-9])", re.IGNORECASE)
+WORD_SEASON_RE = re.compile(r"\bseason[\s._-]*0*(\d{1,2})\b", re.IGNORECASE)
+ORDINAL_SEASON_RE = re.compile(r"\b0*(\d{1,2})(?:st|nd|rd|th)[\s._-]+season\b", re.IGNORECASE)
+_NON_MEDIA_EXTENSIONS = (".nfo", ".txt", ".jpg", ".jpeg", ".png", ".srt", ".ass", ".ssa", ".vtt", ".sub")
 
 
 def _redirect_origin(url):
@@ -260,6 +264,12 @@ def parse_torrent_subtitles(detail, entry, video=None):
         return []
     torrent_name = str(detail.get("torrent_name") or detail.get("title") or entry.get("title") or "")
     release_info = str(entry.get("title") or torrent_name).strip()
+    primary_filename = _primary_filename(detail)
+    expected_season = (
+        _season_number(_scalar(video.get("season")))
+        if isinstance(video, dict) and video.get("kind") == "episode"
+        else None
+    )
     attachment_rows = []
     attachments = detail.get("attachments")
     files = detail.get("files")
@@ -316,6 +326,18 @@ def parse_torrent_subtitles(detail, entry, video=None):
         match_filename = _file_match_filename(associated_filename, attachment_filename)
         if not _file_matches_episode(video, match_filename, single_file):
             continue
+        if expected_season is not None:
+            if _explicit_seasons(match_filename):
+                if _names_other_season(expected_season, match_filename):
+                    continue
+            else:
+                release_texts = (
+                    (torrent_name, entry.get("title"))
+                    if associated_filename
+                    else (primary_filename, torrent_name, entry.get("title"))
+                )
+                if _names_other_season(expected_season, *release_texts):
+                    continue
         filename = attachment_filename
         info = attachment.get("info") if isinstance(attachment.get("info"), dict) else {}
         language = _language_payload(info)
@@ -329,9 +351,11 @@ def parse_torrent_subtitles(detail, entry, video=None):
         language["forced"] = _as_bool(info.get("forced")) or bool(FORCED_MARKER_RE.search(track_name))
         language["hi"] = bool(HI_MARKER_RE.search(track_name))
         label = _track_label(track_name, language["alpha3"])
-        row_release = release_info or torrent_name or str(entry_id)
+        display_title = release_info or torrent_name or str(entry_id)
         if label:
-            row_release = f"[{label}] {row_release}"
+            display_title = f"[{label}] {display_title}"
+        file_release = associated_filename or primary_filename
+        row_release = _compose_release_info(display_title, file_release, torrent_name)
         size = _int_or_zero(attachment.get("size"))
         rows.append(
             {
@@ -339,6 +363,7 @@ def parse_torrent_subtitles(detail, entry, video=None):
                 "attachment_id": _positive_id(attachment.get("id")),
                 "download_url": url,
                 "torrent_name": torrent_name,
+                "display_title": display_title,
                 "release_info": row_release,
                 "filename": filename or torrent_name or f"{entry_id}.{codec}",
                 "language": language,
@@ -393,13 +418,85 @@ def _file_matches_episode(video, filename, single_file=True):
         )
     match = EPISODE_RE.search(filename)
     if match:
-        return int(match.group(1)) in expected_episodes
+        return (
+            int(match.group(1)) in expected_episodes
+            and not _names_other_season(expected_season, filename)
+        )
     numbers = {int(item.group(1)) for item in DASH_EPISODE_RE.finditer(filename)}
     if numbers:
-        return bool(numbers & expected_episodes)
+        return (
+            bool(numbers & expected_episodes)
+            and not _names_other_season(expected_season, filename)
+        )
+    if _names_other_season(expected_season, filename):
+        return False
     # A markerless file is only trusted when it is the torrent's only file. In a
     # batch it could be any episode.
     return single_file
+
+
+def _explicit_seasons(text):
+    if not text:
+        return set()
+    seasons = set()
+    for match in SXXEYY_RE.finditer(text):
+        seasons.add(int(match.group(1)))
+    for match in X_MARKER_RE.finditer(text):
+        seasons.add(int(match.group(1)))
+    for match in STANDALONE_SEASON_RE.finditer(text):
+        seasons.add(int(match.group(1)))
+    for match in WORD_SEASON_RE.finditer(text):
+        seasons.add(int(match.group(1)))
+    for match in ORDINAL_SEASON_RE.finditer(text):
+        seasons.add(int(match.group(1)))
+    return seasons
+
+
+def _names_other_season(expected_season, *texts):
+    if expected_season is None:
+        return False
+    seasons = set()
+    for text in texts:
+        seasons.update(_explicit_seasons(text))
+    return bool(seasons and expected_season not in seasons)
+
+
+def _primary_filename(detail):
+    files = detail.get("files") if isinstance(detail, dict) else None
+    if not isinstance(files, list):
+        return ""
+    named_files = [
+        (file_data, str(file_data.get("filename") or file_data.get("file_name") or "").strip())
+        for file_data in files
+        if isinstance(file_data, dict)
+        and str(file_data.get("filename") or file_data.get("file_name") or "").strip()
+    ]
+    if not named_files:
+        return ""
+    primary_file_id = _positive_id(detail.get("primary_file_id"))
+    if primary_file_id is not None:
+        for file_data, name in named_files:
+            if _positive_id(file_data.get("id")) == primary_file_id:
+                return name
+    for _file_data, name in named_files:
+        if not name.lower().endswith(_NON_MEDIA_EXTENSIONS):
+            return name
+    return named_files[0][1]
+
+
+def _compose_release_info(display_title, file_release, torrent_name):
+    parts = []
+    seen = set()
+    for candidate in (display_title, file_release, torrent_name):
+        text = str(candidate or "").strip()
+        if not text:
+            continue
+        key = text.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        parts.append(text)
+    return "\n".join(parts)
 
 
 def _result(video, row):
@@ -435,7 +532,7 @@ def _result(video, row):
         "format": row["format"],
         "display": {
             "source": "AnimeTosho.xyz",
-            "title": row["release_info"],
+            "title": row.get("display_title") or row["release_info"],
             "release": row.get("torrent_name") or row["filename"],
             "size_bytes": row.get("size_bytes", 0),
         },

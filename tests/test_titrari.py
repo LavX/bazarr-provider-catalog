@@ -520,9 +520,9 @@ class _FlakyOpener:
                 close()
 
 
-def _http_error(code, headers=None):
+def _http_error(code, headers=None, body=b""):
     return urllib.error.HTTPError(
-        "https://www.titrari.ro/", code, f"status {code}", headers or {}, io.BytesIO()
+        "https://www.titrari.ro/", code, f"status {code}", headers or {}, io.BytesIO(body)
     )
 
 
@@ -600,6 +600,42 @@ class TitrariTransportRetryTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, 404)
         self.assertEqual(opener.calls, 1)
         self.assertEqual(self.slept, [])
+
+    def test_404_too_many_requests_raises_too_many_requests_without_retry(self):
+        opener = _FlakyOpener(
+            [_http_error(404, body=b"Too many requests. Please slow down.")],
+            b"never reached",
+        )
+        provider = self._provider_with_opener(opener)
+
+        with self.assertRaises(self.mod.TooManyRequests) as caught:
+            provider._http_get("https://www.titrari.ro/index.php?page=cautamainaltaparte")
+
+        self.assertIn("Too many requests", str(caught.exception))
+        self.assertEqual(opener.calls, 1)
+        self.assertEqual(self.slept, [])
+
+    def test_search_propagates_too_many_requests_from_home_and_search_404(self):
+        home_rate_limited = self._provider_with_opener(
+            _FlakyOpener([_http_error(404, body=b"Too many requests")], b"")
+        )
+        with self.assertRaises(self.mod.TooManyRequests):
+            home_rate_limited.search(
+                {"kind": "movie", "title": "Dune", "imdb_id": "tt1160419"},
+                [{"alpha3": "ron", "alpha2": "ro"}],
+                {},
+            )
+
+        search_rate_limited = self._provider_with_opener(
+            _FlakyOpener([_http_error(404, body=b"Too many requests")], b"")
+        )
+        search_rate_limited._advanced_page_param = "cautamainaltaparte"
+        with self.assertRaises(self.mod.TooManyRequests):
+            search_rate_limited.search(
+                {"kind": "movie", "title": "Dune", "imdb_id": "tt1160419"},
+                [{"alpha3": "ron", "alpha2": "ro"}],
+                {},
+            )
 
     def test_transient_error_exhausts_attempts_and_raises(self):
         opener = _FlakyOpener(

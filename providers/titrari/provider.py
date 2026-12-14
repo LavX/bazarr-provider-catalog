@@ -34,6 +34,10 @@ ALPHA2_TO_ALPHA3 = {value: key for key, value in SUPPORTED_LANGUAGES.items()}
 LANGUAGE_SEARCH_CODES = {"ron": "1", "eng": "2"}
 SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".sub", ".vtt")
 
+
+class TooManyRequests(RuntimeError):
+    """Raised when titrari.ro rate-limits requests."""
+
 _TAG_RE = re.compile(r"<[^>]+>")
 _BR_RE = re.compile(r"<br\s*/?>", re.I)
 _WS_RE = re.compile(r"\s+")
@@ -310,6 +314,10 @@ class TitrariProvider:
                 with self._opener.open(request, timeout=timeout) as response:
                     return response.read()
             except urllib.error.HTTPError as error:
+                if error.code == 404:
+                    error_body = _read_http_error_text(error)
+                    if "too many requests" in error_body.lower():
+                        raise TooManyRequests(error_body.strip() or "Too many requests") from error
                 if error.code not in RETRY_STATUS_CODES or attempt >= RETRY_MAX_ATTEMPTS:
                     raise
                 _sleep_retry(attempt, _retry_after_seconds(error))
@@ -365,6 +373,8 @@ class TitrariProvider:
         _sleep(config)
         try:
             body = self._http_get(HOME_URL)
+        except TooManyRequests:
+            raise
         except Exception:
             self._advanced_page_param = DEFAULT_ADVANCED_SEARCH_PAGE
             return self._advanced_page_param
@@ -743,6 +753,14 @@ def _retry_after_seconds(error):
     except (TypeError, ValueError):
         return None
     return seconds if seconds >= 0 else None
+
+
+def _read_http_error_text(error):
+    try:
+        raw = error.read()
+    except Exception:
+        return ""
+    return _decode(raw)
 
 
 def _decode(value):

@@ -5,7 +5,9 @@ import io
 import json
 import unittest
 import urllib.error
+import urllib.request
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 PROVIDER_DIR = ROOT / "providers" / "gestdown"
@@ -55,7 +57,7 @@ class GestdownParserTests(unittest.TestCase):
                 "downloadUri": "/subtitles/download/draft-id",
                 "qualities": [],
                 "downloadCount": 0,
-                "source": "Gestdown",
+                "source": "Subvault",
             }
         )
 
@@ -76,7 +78,7 @@ class GestdownParserTests(unittest.TestCase):
         self.assertFalse(first["hearing_impaired"])
         self.assertEqual(
             first["download_url"],
-            "https://api.gestdown.info/subtitles/download/69cf7d79-052c-4f12-a57d-995d77de43ad",
+            "https://api.subvault.tv/subtitles/download/69cf7d79-052c-4f12-a57d-995d77de43ad",
         )
 
     def test_release_list_splits_comma_versions(self):
@@ -90,7 +92,7 @@ class GestdownParserTests(unittest.TestCase):
                     "downloadUri": "/subtitles/download/multi",
                     "qualities": ["720p", "1080p"],
                     "downloadCount": 7,
-                    "source": "Gestdown",
+                    "source": "Subvault",
                 }
             ]
         }
@@ -102,10 +104,78 @@ class GestdownParserTests(unittest.TestCase):
         self.assertTrue(entries[0]["hearing_impaired"])
         self.assertEqual(entries[0]["qualities"], ["720p", "1080p"])
 
+    def test_parse_subtitles_defaults_missing_source_to_subvault(self):
+        payload = {
+            "matchingSubtitles": [
+                {
+                    "subtitleId": "3Df15bUM1njyzL2GHv0PaX",
+                    "version": "0tv",
+                    "completed": True,
+                    "hearingImpaired": False,
+                    "downloadUri": "/subtitles/download/3Df15bUM1njyzL2GHv0PaX",
+                    "qualities": [],
+                    "downloadCount": 12,
+                }
+            ]
+        }
+
+        entries = self.mod.parse_subtitle_results(json.dumps(payload).encode("utf-8"))
+
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["source"], "Subvault")
+        self.assertEqual(
+            entries[0]["download_url"],
+            "https://api.subvault.tv/subtitles/download/3Df15bUM1njyzL2GHv0PaX",
+        )
+
+    def test_parse_subtitles_drops_external_download_uris(self):
+        payload = {
+            "matchingSubtitles": [
+                {
+                    "subtitleId": "foreign",
+                    "version": "0tv",
+                    "completed": True,
+                    "hearingImpaired": False,
+                    "downloadUri": "https://evil.example/subtitles/download/foreign",
+                },
+                {
+                    "subtitleId": "retired",
+                    "version": "0tv",
+                    "completed": True,
+                    "hearingImpaired": False,
+                    "downloadUri": "https://api.gestdown.info/subtitles/download/retired",
+                },
+                {
+                    "subtitleId": "valid",
+                    "version": "0tv",
+                    "completed": True,
+                    "hearingImpaired": False,
+                    "downloadUri": "/subtitles/download/3Df15bUM1njyzL2GHv0PaX",
+                },
+            ]
+        }
+
+        entries = self.mod.parse_subtitle_results(json.dumps(payload).encode("utf-8"))
+
+        self.assertEqual([entry["subtitle_id"] for entry in entries], ["valid"])
+
 
 class GestdownLanguageTests(unittest.TestCase):
     def setUp(self):
         self.mod = _load_provider_module()
+
+    def test_manifest_preserves_provider_id_and_updates_subvault_branding(self):
+        manifest = json.loads((PROVIDER_DIR / "provider.json").read_text(encoding="utf-8"))
+
+        self.assertEqual(manifest["provider_id"], "gestdown")
+        self.assertEqual(manifest["name"], "Subvault")
+        self.assertEqual(manifest["entry_class"], "SubvaultProvider")
+        self.assertIn("subvault.tv", manifest["description"].lower())
+        self.assertIn("gestdown", manifest["description"].lower())
+        self.assertIn("locked_retry_delay_ms", manifest["config_schema"]["properties"])
+        self.assertIn("request_timeout_seconds", manifest["config_schema"]["properties"])
+        self.assertIs(self.mod.GestdownProvider, self.mod.SubvaultProvider)
+        self.assertIs(self.mod.gestdown_language_name, self.mod.subvault_language_name)
 
     def test_manifest_declares_built_in_region_and_script_variants(self):
         manifest = json.loads((PROVIDER_DIR / "provider.json").read_text(encoding="utf-8"))
@@ -116,33 +186,33 @@ class GestdownLanguageTests(unittest.TestCase):
 
     def test_maps_common_worker_language_payloads(self):
         self.assertEqual(
-            self.mod.gestdown_language_name({"alpha3": "eng", "alpha2": "en"}),
+            self.mod.subvault_language_name({"alpha3": "eng", "alpha2": "en"}),
             "English",
         )
         self.assertEqual(
-            self.mod.gestdown_language_name({"alpha3": "fra", "alpha2": "fr"}),
+            self.mod.subvault_language_name({"alpha3": "fra", "alpha2": "fr"}),
             "French",
         )
         self.assertEqual(
-            self.mod.gestdown_language_name({"alpha3": "cat", "alpha2": "ca"}),
+            self.mod.subvault_language_name({"alpha3": "cat", "alpha2": "ca"}),
             "Català",
         )
         self.assertEqual(
-            self.mod.gestdown_language_name({"alpha3": "eus", "alpha2": "eu"}),
+            self.mod.subvault_language_name({"alpha3": "eus", "alpha2": "eu"}),
             "Euskera",
         )
         self.assertEqual(
-            self.mod.gestdown_language_name({"alpha3": "glg", "alpha2": "gl"}),
+            self.mod.subvault_language_name({"alpha3": "glg", "alpha2": "gl"}),
             "Galego",
         )
         self.assertEqual(
-            self.mod.gestdown_language_name({"alpha3": "zho", "alpha2": "zh"}),
+            self.mod.subvault_language_name({"alpha3": "zho", "alpha2": "zh"}),
             "Chinese (Simplified)",
         )
 
     def test_maps_brazilian_portuguese_to_addic7ed_label(self):
         self.assertEqual(
-            self.mod.gestdown_language_name(
+            self.mod.subvault_language_name(
                 {"alpha3": "por", "alpha2": "pt", "country_alpha2": "BR"}
             ),
             "Portuguese (Brazilian)",
@@ -150,19 +220,19 @@ class GestdownLanguageTests(unittest.TestCase):
 
     def test_plain_portuguese_keeps_base_label(self):
         self.assertEqual(
-            self.mod.gestdown_language_name({"alpha3": "por", "alpha2": "pt"}),
+            self.mod.subvault_language_name({"alpha3": "por", "alpha2": "pt"}),
             "Portuguese",
         )
 
     def test_maps_serbian_script_variants_to_addic7ed_labels(self):
         self.assertEqual(
-            self.mod.gestdown_language_name(
+            self.mod.subvault_language_name(
                 {"alpha3": "srp", "alpha2": "sr", "script": "Latn"}
             ),
             "Serbian (Latin)",
         )
         self.assertEqual(
-            self.mod.gestdown_language_name(
+            self.mod.subvault_language_name(
                 {"alpha3": "srp", "alpha2": "sr", "script": "Cyrl"}
             ),
             "Serbian (Cyrillic)",
@@ -170,28 +240,28 @@ class GestdownLanguageTests(unittest.TestCase):
 
     def test_plain_serbian_keeps_base_label(self):
         self.assertEqual(
-            self.mod.gestdown_language_name({"alpha3": "srp", "alpha2": "sr"}),
+            self.mod.subvault_language_name({"alpha3": "srp", "alpha2": "sr"}),
             "Serbian",
         )
 
     def test_unsupported_language_returns_none(self):
-        self.assertIsNone(self.mod.gestdown_language_name({"alpha3": "zzz"}))
+        self.assertIsNone(self.mod.subvault_language_name({"alpha3": "zzz"}))
 
 
-class GestdownProviderSearchTests(unittest.TestCase):
+class SubvaultProviderSearchTests(unittest.TestCase):
     def setUp(self):
         self.mod = _load_provider_module()
 
     def test_search_uses_tvdb_show_then_episode_language_endpoint(self):
-        provider = self.mod.GestdownProvider()
+        provider = self.mod.SubvaultProvider()
         calls = []
 
         def get_json(url, timeout=30):
             calls.append((url, timeout))
-            if url == "https://api.gestdown.info/shows/external/tvdb/81189":
+            if url == "https://api.subvault.tv/shows/external/tvdb/81189":
                 return SHOW_LOOKUP
             if url == (
-                "https://api.gestdown.info/subtitles/get/"
+                "https://api.subvault.tv/subtitles/get/"
                 "31ffb6ce-c000-4079-8912-b3f72057baed/1/1/English"
             ):
                 return SUBTITLES_ENGLISH
@@ -211,9 +281,9 @@ class GestdownProviderSearchTests(unittest.TestCase):
             {"locked_retry_delay_ms": 0},
         )
 
-        self.assertEqual(calls[0][0], "https://api.gestdown.info/shows/external/tvdb/81189")
+        self.assertEqual(calls[0][0], "https://api.subvault.tv/shows/external/tvdb/81189")
         self.assertEqual(calls[1][0], (
-            "https://api.gestdown.info/subtitles/get/"
+            "https://api.subvault.tv/subtitles/get/"
             "31ffb6ce-c000-4079-8912-b3f72057baed/1/1/English"
         ))
         self.assertGreaterEqual(len(results), 1)
@@ -228,10 +298,114 @@ class GestdownProviderSearchTests(unittest.TestCase):
         self.assertIn("release_group", first["matches"])
         self.assertFalse(first["hash_verifiable"])
         self.assertTrue(first["hearing_impaired_verifiable"])
+        self.assertEqual(first["display"]["source"], "Addic7ed")
         self.assertEqual(first["display"]["downloads"], 418)
         self.assertEqual(
             first["provider_payload"]["download_url"],
-            "https://api.gestdown.info/subtitles/download/69cf7d79-052c-4f12-a57d-995d77de43ad",
+            "https://api.subvault.tv/subtitles/download/69cf7d79-052c-4f12-a57d-995d77de43ad",
+        )
+
+    def test_search_and_download_support_subvault_base62_identifiers(self):
+        provider = self.mod.SubvaultProvider()
+        show_body = json.dumps(
+            {
+                "shows": [
+                    {
+                        "id": "1WLU6zJky4nlJQa5oojv5R",
+                        "name": "Breaking Bad",
+                        "nbSeasons": 5,
+                        "seasons": [1, 2, 3, 4, 5],
+                        "tvDbId": 81189,
+                        "tmdbId": 1396,
+                        "slug": "breaking-bad",
+                    }
+                ]
+            }
+        ).encode("utf-8")
+        subtitles_body = json.dumps(
+            {
+                "matchingSubtitles": [
+                    {
+                        "subtitleId": "3Df15bUM1njyzL2GHv0PaX",
+                        "version": "0tv",
+                        "completed": True,
+                        "hearingImpaired": False,
+                        "corrected": True,
+                        "hd": False,
+                        "downloadUri": "/subtitles/download/3Df15bUM1njyzL2GHv0PaX",
+                        "language": "English",
+                        "discovered": "2022-05-17T02:28:20.084012Z",
+                        "downloadCount": 442,
+                        "source": "Addic7ed",
+                        "qualities": [],
+                    }
+                ],
+                "episode": {
+                    "season": 1,
+                    "number": 1,
+                    "title": "Pilot",
+                    "show": "Breaking Bad",
+                },
+            }
+        ).encode("utf-8")
+        calls = []
+
+        def get_bytes(url, timeout=30):
+            calls.append(url)
+            if url == "https://api.subvault.tv/shows/external/tvdb/81189":
+                return show_body
+            if url == "https://api.subvault.tv/subtitles/get/1WLU6zJky4nlJQa5oojv5R/1/1/English":
+                return subtitles_body
+            if url == "https://api.subvault.tv/subtitles/download/3Df15bUM1njyzL2GHv0PaX":
+                return SUBTITLE_BODY
+            raise AssertionError(f"unexpected URL: {url}")
+
+        provider._http_get = get_bytes
+        results = provider.search(
+            {
+                "kind": "episode",
+                "series": "Breaking Bad",
+                "series_tvdb_id": 81189,
+                "season": 1,
+                "episode": 1,
+                "release_group": "0TV",
+            },
+            [{"alpha3": "eng", "alpha2": "en"}],
+            {"locked_retry_delay_ms": 0},
+        )
+
+        self.assertEqual(len(results), 1)
+        candidate = results[0]
+        self.assertEqual(candidate["provider"], "gestdown")
+        self.assertEqual(candidate["id"], "gestdown-3Df15bUM1njyzL2GHv0PaX-eng")
+        self.assertEqual(candidate["release_info"], "Breaking.Bad.S01E01.0tv")
+        self.assertEqual(
+            candidate["provider_payload"]["download_url"],
+            "https://api.subvault.tv/subtitles/download/3Df15bUM1njyzL2GHv0PaX",
+        )
+
+        downloaded = provider.download(
+            candidate["provider_payload"],
+            candidate["language"],
+            {"locked_retry_delay_ms": 0},
+        )
+        self.assertEqual(
+            base64.b64decode(downloaded["content_b64"].encode("ascii"), validate=True),
+            SUBTITLE_BODY,
+        )
+        self.assertEqual(
+            calls,
+            [
+                "https://api.subvault.tv/shows/external/tvdb/81189",
+                "https://api.subvault.tv/subtitles/get/1WLU6zJky4nlJQa5oojv5R/1/1/English",
+                "https://api.subvault.tv/subtitles/download/3Df15bUM1njyzL2GHv0PaX",
+            ],
+        )
+
+    def test_subtitles_url_percent_encodes_show_id_and_language(self):
+        self.assertEqual(
+            self.mod.subtitles_url("../evil/id", 1, 2, "Portuguese (Brazilian)"),
+            "https://api.subvault.tv/subtitles/get/..%2Fevil%2Fid/1/2/Portuguese%20%28Brazilian%29",
         )
 
     def test_year_match_requires_the_returned_show_tvdb_id_to_match(self):
@@ -242,13 +416,13 @@ class GestdownProviderSearchTests(unittest.TestCase):
             else:
                 show_lookup["shows"][0]["tvDbId"] = returned_tvdb_id
             show_body = json.dumps(show_lookup).encode("utf-8")
-            provider = self.mod.GestdownProvider()
+            provider = self.mod.SubvaultProvider()
 
             def get_json(url, timeout=30):
                 del timeout
-                if url == "https://api.gestdown.info/shows/external/tvdb/81189":
+                if url == "https://api.subvault.tv/shows/external/tvdb/81189":
                     return show_body
-                if url.startswith("https://api.gestdown.info/subtitles/get/"):
+                if url.startswith("https://api.subvault.tv/subtitles/get/"):
                     return SUBTITLES_ENGLISH
                 raise AssertionError(f"unexpected URL: {url}")
 
@@ -280,7 +454,7 @@ class GestdownProviderSearchTests(unittest.TestCase):
         self.assertEqual(exact["score"], missing["score"] + 10)
 
     def test_search_skips_movies_and_missing_tvdb_id(self):
-        provider = self.mod.GestdownProvider()
+        provider = self.mod.SubvaultProvider()
 
         def unexpected_get(url, timeout=30):
             raise AssertionError(f"unexpected URL: {url}")
@@ -301,15 +475,15 @@ class GestdownProviderSearchTests(unittest.TestCase):
         )
 
     def test_search_allows_season_zero_specials(self):
-        provider = self.mod.GestdownProvider()
+        provider = self.mod.SubvaultProvider()
         calls = []
 
         def get_json(url, timeout=30):
             calls.append(url)
-            if url == "https://api.gestdown.info/shows/external/tvdb/81189":
+            if url == "https://api.subvault.tv/shows/external/tvdb/81189":
                 return SHOW_LOOKUP
             if url == (
-                "https://api.gestdown.info/subtitles/get/"
+                "https://api.subvault.tv/subtitles/get/"
                 "31ffb6ce-c000-4079-8912-b3f72057baed/0/1/English"
             ):
                 return SUBTITLES_ENGLISH
@@ -329,22 +503,22 @@ class GestdownProviderSearchTests(unittest.TestCase):
         )
 
         self.assertIn(
-            "https://api.gestdown.info/subtitles/get/"
+            "https://api.subvault.tv/subtitles/get/"
             "31ffb6ce-c000-4079-8912-b3f72057baed/0/1/English",
             calls,
         )
         self.assertGreaterEqual(len(results), 1)
 
     def test_search_uses_variant_labels_and_preserves_country_and_script(self):
-        provider = self.mod.GestdownProvider()
+        provider = self.mod.SubvaultProvider()
         calls = []
 
         def get_json(url, timeout=30):
             calls.append(url)
-            if url == "https://api.gestdown.info/shows/external/tvdb/81189":
+            if url == "https://api.subvault.tv/shows/external/tvdb/81189":
                 return SHOW_LOOKUP
             if url.startswith(
-                "https://api.gestdown.info/subtitles/get/"
+                "https://api.subvault.tv/subtitles/get/"
                 "31ffb6ce-c000-4079-8912-b3f72057baed/1/1/"
             ):
                 return SUBTITLES_ENGLISH
@@ -367,7 +541,7 @@ class GestdownProviderSearchTests(unittest.TestCase):
         )
 
         base = (
-            "https://api.gestdown.info/subtitles/get/"
+            "https://api.subvault.tv/subtitles/get/"
             "31ffb6ce-c000-4079-8912-b3f72057baed/1/1/"
         )
         self.assertIn(base + "Portuguese%20%28Brazilian%29", calls)
@@ -388,12 +562,12 @@ class GestdownProviderSearchTests(unittest.TestCase):
         self.assertIsNone(sr_cyrl["language"].get("country_alpha2"))
 
     def test_search_returns_no_results_after_repeated_423s(self):
-        provider = self.mod.GestdownProvider()
+        provider = self.mod.SubvaultProvider()
         calls = []
 
         def get_json(url, timeout=30):
             calls.append(url)
-            if url == "https://api.gestdown.info/shows/external/tvdb/81189":
+            if url == "https://api.subvault.tv/shows/external/tvdb/81189":
                 return SHOW_LOOKUP
             raise urllib.error.HTTPError(url, 423, "Locked", hdrs=None, fp=io.BytesIO())
 
@@ -412,24 +586,24 @@ class GestdownProviderSearchTests(unittest.TestCase):
 
         self.assertEqual(results, [])
         self.assertEqual(calls.count(
-            "https://api.gestdown.info/subtitles/get/"
+            "https://api.subvault.tv/subtitles/get/"
             "31ffb6ce-c000-4079-8912-b3f72057baed/1/1/English"
         ), 3)
 
 
-class GestdownProviderDownloadTests(unittest.TestCase):
+class SubvaultProviderDownloadTests(unittest.TestCase):
     def setUp(self):
         self.mod = _load_provider_module()
 
     def test_download_fetches_payload_url_and_returns_srt_bytes(self):
-        provider = self.mod.GestdownProvider()
+        provider = self.mod.SubvaultProvider()
         calls = []
 
         def get_bytes(url, timeout=30):
             calls.append((url, timeout))
             self.assertEqual(
                 url,
-                "https://api.gestdown.info/subtitles/download/69cf7d79-052c-4f12-a57d-995d77de43ad",
+                "https://api.subvault.tv/subtitles/download/69cf7d79-052c-4f12-a57d-995d77de43ad",
             )
             return SUBTITLE_BODY
 
@@ -439,14 +613,14 @@ class GestdownProviderDownloadTests(unittest.TestCase):
                 "provider": "gestdown",
                 "schema": 1,
                 "subtitle_id": "69cf7d79-052c-4f12-a57d-995d77de43ad",
-                "download_url": "https://api.gestdown.info/subtitles/download/69cf7d79-052c-4f12-a57d-995d77de43ad",
+                "download_url": "https://api.subvault.tv/subtitles/download/69cf7d79-052c-4f12-a57d-995d77de43ad",
             },
             {"alpha3": "eng", "alpha2": "en"},
             {},
         )
 
         data = base64.b64decode(result["content_b64"].encode("ascii"), validate=True)
-        self.assertEqual(calls[0][0], "https://api.gestdown.info/subtitles/download/69cf7d79-052c-4f12-a57d-995d77de43ad")
+        self.assertEqual(calls[0][0], "https://api.subvault.tv/subtitles/download/69cf7d79-052c-4f12-a57d-995d77de43ad")
         self.assertEqual(data, SUBTITLE_BODY)
         self.assertEqual(result["content_sha256"], hashlib.sha256(SUBTITLE_BODY).hexdigest())
         self.assertEqual(result["content_type"], "application/x-subrip")
@@ -454,10 +628,92 @@ class GestdownProviderDownloadTests(unittest.TestCase):
         self.assertFalse(result["empty"])
 
     def test_download_requires_download_url(self):
-        provider = self.mod.GestdownProvider()
+        provider = self.mod.SubvaultProvider()
 
         with self.assertRaisesRegex(ValueError, "download_url"):
             provider.download({"subtitle_id": "missing-url"}, {"alpha3": "eng"}, {})
+
+    def test_download_rejects_retired_and_foreign_urls(self):
+        provider = self.mod.SubvaultProvider()
+
+        def unexpected_get(url, timeout=30):
+            raise AssertionError(f"unexpected network call for {url}")
+
+        provider._http_get = unexpected_get
+        for bad_url in (
+            "https://api.gestdown.info/subtitles/download/69cf7d79-052c-4f12-a57d-995d77de43ad",
+            "http://api.subvault.tv/subtitles/download/3Df15bUM1njyzL2GHv0PaX",
+            "https://api.subvault.tv:8443/subtitles/download/3Df15bUM1njyzL2GHv0PaX",
+            "https://user@api.subvault.tv/subtitles/download/3Df15bUM1njyzL2GHv0PaX",
+            "https://api.subvault.tv/subtitles/download/3Df15bUM1njyzL2GHv0PaX#frag",
+            "http://127.0.0.1/secret",
+            "https://evil.example/subtitles/download/3Df15bUM1njyzL2GHv0PaX",
+        ):
+            with self.subTest(url=bad_url):
+                with self.assertRaisesRegex(ValueError, "outside the provider endpoints"):
+                    provider.download(
+                        {"subtitle_id": "3Df15bUM1njyzL2GHv0PaX", "download_url": bad_url},
+                        {"alpha3": "eng"},
+                        {},
+                    )
+
+    def test_http_get_enforces_response_size_limit(self):
+        provider = self.mod.SubvaultProvider()
+        reads = []
+
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def read(self, size):
+                reads.append(size)
+                return b"x" * size
+
+        class Opener:
+            def open(self, request, timeout=None):
+                del request, timeout
+                return Response()
+
+        with patch.object(self.mod.urllib.request, "build_opener", return_value=Opener()):
+            with self.assertRaisesRegex(ValueError, "size limit"):
+                provider._http_get(
+                    "https://api.subvault.tv/shows/external/tvdb/81189",
+                    max_bytes=64,
+                )
+
+        self.assertEqual(reads, [65])
+
+    def test_redirect_handler_blocks_cross_origin_and_allows_same_origin(self):
+        handler = self.mod._SameOriginRedirectHandler()
+        request = urllib.request.Request("https://api.subvault.tv/subtitles/download/abc")
+
+        for blocked in (
+            "https://api.gestdown.info/subtitles/download/abc",
+            "http://api.subvault.tv/subtitles/download/abc",
+            "http://127.0.0.1/private",
+            "https://evil.example/subtitles/download/abc",
+            "https://api.subvault.tv:8443/subtitles/download/abc",
+        ):
+            with self.subTest(blocked=blocked):
+                self.assertIsNone(
+                    handler.redirect_request(request, None, 302, "Found", {}, blocked)
+                )
+
+        allowed = handler.redirect_request(
+            request,
+            None,
+            302,
+            "Found",
+            {},
+            "https://api.subvault.tv/subtitles/download/xyz",
+        )
+        self.assertIsNotNone(allowed)
+        self.assertEqual(
+            allowed.full_url, "https://api.subvault.tv/subtitles/download/xyz"
+        )
 
 
 class GestdownReleaseFormattingTests(unittest.TestCase):
@@ -483,7 +739,7 @@ class GestdownReleaseFormattingTests(unittest.TestCase):
                     "downloadUri": "/subtitles/download/s1",
                     "qualities": [],
                     "downloadCount": 0,
-                    "source": "Gestdown",
+                    "source": "Subvault",
                 }
             ]
         }
@@ -522,7 +778,7 @@ class GestdownReleaseFormattingTests(unittest.TestCase):
         )
 
     def test_a_zero_padded_pack_is_left_alone(self):
-        """Gestdown returns both spellings; only the unpadded one was recognised."""
+        """Subvault returns both spellings; only the unpadded one was recognised."""
         self.assertEqual(
             self._info("Season 01 COMPLETE", series="Breaking Bad", season=1, episode=2),
             "Season 01 COMPLETE",

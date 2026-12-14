@@ -7,11 +7,13 @@ import hashlib
 import html
 import io
 import json
+import logging
 import os
 import random
 import re
 import struct
 import sys
+import threading
 import time
 import unicodedata
 import urllib.error
@@ -30,15 +32,19 @@ if _PROVIDER_DIR and _PROVIDER_DIR not in sys.path:
 
 from yunsuo_templates import YUNSUO_CAPTCHA_TEMPLATE_ROWS
 
+logger = logging.getLogger(__name__)
+
 PROVIDER_ID = "zimuku"
-BASE_URL = "https://srtku.com"
+BASE_URL = "https://zimuku.org"
 SEARCH_URL = f"{BASE_URL}/search"
 HTTP_TIMEOUT_SECONDS = 30
 YUNSUO_MAX_VERIFY_ATTEMPTS = 8
 YUNSUO_COORDINATE_X_RANGE = (800, 1920)
 YUNSUO_COORDINATE_Y_RANGE = (600, 1080)
+EXTERNAL_SOLVER_COOLDOWN_SECONDS = 15 * 60
 SUPPORTED_LANGUAGES = {"eng", "zho", "zho-CN", "zho-TW"}
-SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".sub", ".vtt")
+# Exclude .txt so release instruction files are never treated as subtitle members.
+SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".sub", ".vtt", ".smi", ".mpl")
 
 _TAG_RE = re.compile(r"<[^>]+>")
 _WS_RE = re.compile(r"\s+")
@@ -50,8 +56,92 @@ _ITEM_RE = re.compile(
 _ANCHOR_RE = re.compile(r"<a\b[^>]*>(?P<text>.*?)</a>", re.I | re.S)
 _ROW_RE = re.compile(r"<tr\b[^>]*>(?P<body>.*?)</tr>", re.I | re.S)
 _IMG_RE = re.compile(r"<img\b[^>]*>", re.I | re.S)
+_SPAN_RE = re.compile(r"<span\b[^>]*>(?P<text>.*?)</span>", re.I | re.S)
+_SUP_TITLE_RE = re.compile(r"\.sup(?:\.|$|\s)", re.I)
 _SXXEXX_RE = re.compile(r"\bs0*(?P<season>\d{1,2})[\s._-]*e0*(?P<episode>\d{1,3})\b", re.I)
 _X_EPISODE_RE = re.compile(r"\b0*(?P<season>\d{1,2})x0*(?P<episode>\d{1,3})\b", re.I)
+_SXXEXX_RANGE_RE = re.compile(
+    r"(?<![a-z0-9])s(?P<season>\d{1,2})[\s._-]{0,3}e(?P<ep_start>\d{1,3})(?:[\s._-]{0,3}e(?P<ep_end>\d{1,3}))?(?!\d)",
+    re.I,
+)
+_X_EPISODE_STRICT_RE = re.compile(r"(?<![a-z0-9])(?P<season>\d{1,2})x(?P<episode>\d{1,3})(?!\d)", re.I)
+_CN_DIGITS = {char: index for index, char in enumerate("零一二三四五六七八九")}
+_ROMAN_SEASONS = {
+    "Ⅱ": 2,
+    "Ⅲ": 3,
+    "Ⅳ": 4,
+    "Ⅴ": 5,
+    "Ⅵ": 6,
+    "Ⅶ": 7,
+    "Ⅷ": 8,
+    "Ⅸ": 9,
+    "Ⅹ": 10,
+    "II": 2,
+    "III": 3,
+    "IV": 4,
+    "VI": 6,
+    "VII": 7,
+    "VIII": 8,
+    "IX": 9,
+}
+_SEASON_CN_RE = re.compile(r"第\s{0,4}([0-9零一二三四五六七八九十]{1,6})\s{0,4}[季期]")
+_SEASON_QI_RE = re.compile(r"(?<![0-9A-Za-z])(\d{1,2})\s{0,4}期")
+_SEASON_EN_RE = re.compile(r"\b(?:season\s{0,4}|s)(\d{1,2})\b", re.I)
+_DIR_SEASON_EN_RE = re.compile(r"(?<![0-9A-Za-z])(?:season[\s._-]{0,4}|s)0*(\d{1,2})(?![0-9A-Za-z])", re.I)
+_DIR_MULTI_SEASON_RE = re.compile(r"(?<![0-9A-Za-z])(?:season[\s._-]{0,4}|s)0*(\d{1,2})\s{0,4}[-~～+]\s{0,4}(?:(?:season[\s._-]{0,4}|s)0*)?(\d{1,2})(?![0-9A-Za-z])", re.I)
+_SEASON_ROMAN_RE = re.compile(
+    r"(?<![A-Za-z])(Ⅱ|Ⅲ|Ⅳ|Ⅴ|Ⅵ|Ⅶ|Ⅷ|Ⅸ|Ⅹ|VIII|VII|III|II|IV|VI|IX)(?![A-Za-z])"
+)
+_EP_CN_RE = re.compile(r"第\s{0,4}(\d{1,3})\s{0,4}[集话話]")
+_EP_RANGE_RE = re.compile(r"(?<![0-9A-Za-z.])(\d{1,3})\s{0,4}[-~～]\s{0,4}(\d{1,3})(?![0-9])")
+_EP_FANSUB_RE = re.compile(r"(?:\[|【|\s-\s)(\d{1,3})(?:v\d)?(?:\]|】|\s|\.)")
+# Archive member labels are release-name conventions rather than ISO codes.
+_CHINESE_VARIANT_LABELS = {
+    "chs": (
+        re.compile(r"(?<![a-z0-9])(?:chs|chn|sc|zh[-_.](?:cn|sg|hans)|gb(?:2312|k|18030)?)(?![a-z0-9])"),
+        ("简体", "簡體", "简中", "簡中", "简英", "簡英", "简日", "簡日"),
+    ),
+    "cht": (
+        re.compile(r"(?<![a-z0-9])(?:cht|twn|tc|zh[-_.](?:tw|hk|mo|hant)|big5)(?![a-z0-9])"),
+        ("繁体", "繁體", "繁中", "繁英", "繁日"),
+    ),
+}
+_ENGLISH_LABEL_RE = re.compile(r"(?<![a-z0-9])(?:eng|english)(?![a-z0-9])")
+_CHINESE_GENERIC_RE = re.compile(r"(?<![a-z0-9])(?:zh|zho|chi)(?![a-z0-9])")
+
+
+class SolveCooldown:
+    """Cooldown gate shared across provider instances for one external solver endpoint."""
+
+    def __init__(self, cooldown_seconds, clock=time.time):
+        self._cooldown_seconds = cooldown_seconds
+        self._clock = clock
+        self._cooldown_until = 0.0
+        self._lock = threading.Lock()
+
+    def is_available(self):
+        with self._lock:
+            return self._clock() >= self._cooldown_until
+
+    def report_failure(self):
+        with self._lock:
+            self._cooldown_until = self._clock() + self._cooldown_seconds
+
+    def report_success(self):
+        with self._lock:
+            self._cooldown_until = 0.0
+
+
+_solve_cooldowns = {}
+_solve_cooldowns_lock = threading.Lock()
+
+
+def get_solve_cooldown(key):
+    """Return the shared solve cooldown for an external solver key, creating it if needed."""
+    with _solve_cooldowns_lock:
+        if key not in _solve_cooldowns:
+            _solve_cooldowns[key] = SolveCooldown(EXTERNAL_SOLVER_COOLDOWN_SECONDS)
+        return _solve_cooldowns[key]
 
 
 @dataclass
@@ -211,19 +301,24 @@ def parse_search_results(body, video):
     video = video or {}
     rows = []
     for match in _ITEM_RE.finditer(_decode(body)):
-        anchor = _first_anchor(match.group("body"))
+        item_body = match.group("body")
+        anchor = _item_title_anchor(item_body) or _first_anchor(item_body)
         if not anchor:
             continue
         title = _strip_tags(anchor["text"])
         if not title:
             continue
-        if video.get("kind") == "episode" and not _season_matches(title, video.get("season")):
-            continue
+        entry_season = None
+        if video.get("kind") == "episode":
+            if not _season_matches(title, video.get("season")):
+                continue
+            entry_season = _season_from_title(title) or 1
         rows.append(
             {
                 "title": title,
                 "url": _absolute_url(anchor["href"]),
                 "year": _result_year(title, video),
+                "season": entry_season,
             }
         )
     return rows
@@ -239,16 +334,22 @@ def parse_search_subtitle_rows(body, video):
         if not _item_matches_video(title, video):
             continue
         year = _result_year(title, video)
+        entry_season = (_season_from_title(title) or 1) if video.get("kind") == "episode" else None
         for row_match in _ROW_RE.finditer(item):
             row = row_match.group("body")
             anchor = _first_anchor(row)
             if not anchor or "/detail/" not in anchor["href"]:
                 continue
-            release = _extract_name(_strip_tags(anchor.get("title") or anchor["text"]))
-            release = os.path.splitext(release)[0]
+            raw_name = _strip_tags(anchor.get("title") or anchor["text"])
+            if not raw_name or _is_sup_row(row, raw_name):
+                continue
+            release = _extract_name(raw_name)
+            release = os.path.splitext(release)[0] or os.path.splitext(raw_name)[0]
             if not release:
                 continue
-            for language in _languages_from_row(row, release):
+            row_languages = _languages_from_row(row, release)
+            mixed_chinese = "zho-CN" in row_languages and "zho-TW" in row_languages
+            for language in row_languages:
                 key = (anchor["href"], language)
                 if key in seen:
                     continue
@@ -258,13 +359,17 @@ def parse_search_subtitle_rows(body, video):
                         "language": language,
                         "detail_url": _absolute_url(anchor["href"]),
                         "release_info": release,
+                        "raw_name": raw_name,
+                        "entry_title": title,
+                        "season": entry_season,
+                        "mixed_chinese": mixed_chinese,
                         "year": year,
                     }
                 )
     return rows
 
 
-def parse_episode_page(body, year=None):
+def parse_episode_page(body, year=None, entry_title=None, season=None):
     text = _decode(body)
     rows = []
     seen = set()
@@ -273,11 +378,16 @@ def parse_episode_page(body, year=None):
         anchor = _first_anchor(row)
         if not anchor:
             continue
-        release = _extract_name(_strip_tags(anchor["text"]))
-        release = os.path.splitext(release)[0]
+        raw_name = _strip_tags(anchor["text"])
+        if not raw_name or _is_sup_row(row, raw_name):
+            continue
+        release = _extract_name(raw_name)
+        release = os.path.splitext(release)[0] or os.path.splitext(raw_name)[0]
         if not release:
             continue
-        for language in _languages_from_row(row, release):
+        row_languages = _languages_from_row(row, release)
+        mixed_chinese = "zho-CN" in row_languages and "zho-TW" in row_languages
+        for language in row_languages:
             key = (anchor["href"], language)
             if key in seen:
                 continue
@@ -287,6 +397,10 @@ def parse_episode_page(body, year=None):
                     "language": language,
                     "detail_url": _absolute_url(anchor["href"]),
                     "release_info": release,
+                    "raw_name": raw_name,
+                    "entry_title": entry_title,
+                    "season": season,
+                    "mixed_chinese": mixed_chinese,
                     "year": year,
                 }
             )
@@ -311,6 +425,9 @@ def extract_download(body, payload=None):
             "archive_sha256": hashlib.sha256(body).hexdigest(),
             "select_member": True,
         }
+    filename = _coerce_text(payload.get("filename")).lower()
+    if filename.endswith(".sup") or body.startswith(b"PG"):
+        raise ValueError("zimuku returned an unsupported SUP/PGS bitmap subtitle")
     # Direct, non-archive subtitle body.
     return _content_payload(body, _format_from_filename(payload.get("filename")))
 
@@ -337,6 +454,25 @@ def derive_matches(video, item):
             matches.append("season")
         if video_episode is not None and episode == video_episode:
             matches.append("episode")
+        # Anime releases on Zimuku use Chinese/Japanese titles and season packs
+        # ("[Group][Title 第三季][01-12][1080P]..."), so latin token extraction
+        # misses series, season, and episode. The parent search result identifies
+        # the show and season; episode ranges/numbers come from the raw row name.
+        entry_title = item.get("entry_title") if isinstance(item, dict) else None
+        item_season = _coerce_int(item.get("season")) if isinstance(item, dict) else None
+        raw_name = (item.get("raw_name") if isinstance(item, dict) else None) or release
+        if (
+            video_season is not None
+            and item_season == video_season
+            and _title_in_entry(entry_title, _title_candidates(video))
+        ):
+            if "series" not in matches:
+                matches.append("series")
+            if "season" not in matches:
+                matches.append("season")
+            if video_episode is not None and video_episode in _episodes_in_name(raw_name):
+                if "episode" not in matches:
+                    matches.append("episode")
         if not video.get("year") and {"series", "season", "episode"}.issubset(matches):
             matches.append("year")
     else:
@@ -390,11 +526,26 @@ class ZimukuProvider:
         requested = {language for language in requested if language in SUPPORTED_LANGUAGES}
         if not requested:
             return []
+        titles = _title_candidates(video)
         results = []
         seen = set()
-        for query in _queries(video):
+        for title in titles:
+            query = _query_for_title(title, video)
             search_url = f"{SEARCH_URL}?q={urllib.parse.quote_plus(query)}"
             search_response = self._bypass_get(search_url, config or {})
+            if (
+                video.get("kind") == "episode"
+                and video.get("season")
+                and query != title
+                and not _has_search_items(search_response.content)
+            ):
+                # Zimuku lists anime under Chinese/Japanese titles without "S02",
+                # and the ".S02" suffix turns a matching title into zero results.
+                # Seasons are still filtered below from the result titles.
+                _sleep(config)
+                search_url = f"{SEARCH_URL}?q={urllib.parse.quote_plus(title)}"
+                search_response = self._bypass_get(search_url, config or {})
+            title_rows = []
             for row in parse_search_subtitle_rows(search_response.content, video):
                 if not _requested(row["language"], requested):
                     continue
@@ -404,23 +555,31 @@ class ZimukuProvider:
                 if key in seen:
                     continue
                 seen.add(key)
-                results.append(self._result(video, row))
-            if results:
-                break
-            for result_page in parse_search_results(search_response.content, video):
-                _sleep(config)
-                rows = parse_episode_page(self._bypass_get(result_page["url"], config or {}, referer=search_url).content, result_page["year"])
-                for row in rows:
-                    if not _requested(row["language"], requested):
-                        continue
-                    if not _row_matches_episode(video, row):
-                        continue
-                    key = (row["detail_url"], row["language"])
-                    if key in seen:
-                        continue
-                    seen.add(key)
-                    results.append(self._result(video, row))
-            if results:
+                title_rows.append(row)
+                results.append(self._result(video, row, requested=requested))
+            if not title_rows:
+                for result_page in parse_search_results(search_response.content, video):
+                    _sleep(config)
+                    rows = parse_episode_page(
+                        self._bypass_get(result_page["url"], config or {}, referer=search_url).content,
+                        result_page["year"],
+                        entry_title=result_page["title"],
+                        season=result_page.get("season"),
+                    )
+                    for row in rows:
+                        if not _requested(row["language"], requested):
+                            continue
+                        if not _row_matches_episode(video, row):
+                            continue
+                        key = (row["detail_url"], row["language"])
+                        if key in seen:
+                            continue
+                        seen.add(key)
+                        title_rows.append(row)
+                        results.append(self._result(video, row, requested=requested))
+            # Stop searching additional alternative titles once a valid match
+            # under one of the video's titles is found.
+            if any(_title_in_entry(row.get("entry_title"), titles) for row in title_rows):
                 break
         return sorted(results, key=lambda result: result["score"], reverse=True)
 
@@ -430,6 +589,7 @@ class ZimukuProvider:
         detail_url = provider_payload.get("detail_url")
         if not detail_url:
             raise ValueError("zimuku detail_url missing from provider payload")
+        detail_url = _resolve_url(BASE_URL, detail_url)
         selected_language = provider_payload.get("language") or _language_code(language)
         detail = self._bypass_get(detail_url, config)
         down_page_url = _download_page_url(detail.content, detail_url)
@@ -445,15 +605,15 @@ class ZimukuProvider:
         # Host lists the archive members (zip/rar/7z); we language-pin one with the same
         # tagging _languages_from_row uses. Returns {member, decision: pin|defer|reject}.
         payload = dict(provider_payload or {})
-        payload["language"] = provider_payload.get("language") or _language_code(language)
+        payload["language"] = payload.get("language") or _language_code(language)
         member, decision = _pick_archive_member(members, payload)
         return {"member": member, "decision": decision}
 
-    def _result(self, video, item):
+    def _result(self, video, item, requested=None):
         video = video or {}
         matches = derive_matches(video, item)
         score = compute_score(video, item)
-        language_payload = _language_payload(item["language"])
+        language_payload = _language_payload(item["language"], requested=requested)
         filename = f"zimuku.{_slug(item.get('release_info'))}.{item['language']}.zip"
         # Store episode (and season) so download() can pass episode for host-side
         # member selection by the Provider Hub.
@@ -469,6 +629,7 @@ class ZimukuProvider:
             "year": item.get("year"),
             "season": season,
             "episode": episode,
+            "mixed_chinese": bool(item.get("mixed_chinese")),
         }
         return {
             "id": hashlib.sha1(f"{item['detail_url']}|{item['language']}".encode("utf-8")).hexdigest(),
@@ -491,37 +652,72 @@ class ZimukuProvider:
         }
 
     def _bypass_get(self, url, config, referer=None):
+        config = config or {}
         current_url = url
-        for _attempt in range(YUNSUO_MAX_VERIFY_ATTEMPTS):
-            response = self._http_get_response(current_url, referer=referer)
-            challenge = parse_yunsuo_challenge(response.content)
-            if challenge:
-                code = self._solve_yunsuo_image(challenge, config or {})
-                if not code:
-                    raise ValueError("zimuku yunsuo captcha response required")
-                self._set_cookie("srcurl", string_to_hex(_yunsuo_source_url(challenge, response.url)), response.url)
-                verify_url = _challenge_verify_url(challenge, response.url, code)
-                self._http_get_response(verify_url, referer=response.url, allow_redirects=False)
-                current_url = url
-                continue
-            if response.status >= 400:
-                raise RuntimeError(f"zimuku request failed with HTTP {response.status}: {current_url}")
-            return response
-        raise RuntimeError("zimuku yunsuo verification did not complete")
+        solver_state = {"external_attempted": False, "pending_solver_key": None}
+        previous_state = getattr(self, "_yunsuo_solver_state", None)
+        self._yunsuo_solver_state = solver_state
+        try:
+            for _attempt in range(YUNSUO_MAX_VERIFY_ATTEMPTS):
+                response = self._http_get_response(current_url, referer=referer)
+                challenge = parse_yunsuo_challenge(response.content)
+                if challenge:
+                    if solver_state["pending_solver_key"] is not None:
+                        logger.warning(
+                            "Zimuku paid captcha answer was rejected, pausing external solver for %ss",
+                            EXTERNAL_SOLVER_COOLDOWN_SECONDS,
+                        )
+                        get_solve_cooldown(solver_state["pending_solver_key"]).report_failure()
+                        solver_state["pending_solver_key"] = None
+                    code = self._solve_yunsuo_image(challenge, config)
+                    if not code:
+                        if solver_state["external_attempted"]:
+                            code = _fallback_yunsuo_coordinate()
+                        else:
+                            raise ValueError("zimuku yunsuo captcha response required")
+                    self._set_cookie("srcurl", string_to_hex(_yunsuo_source_url(challenge, response.url)), response.url)
+                    verify_url = _challenge_verify_url(challenge, response.url, code)
+                    self._http_get_response(verify_url, referer=response.url, allow_redirects=False)
+                    current_url = url
+                    continue
+                if response.status >= 400:
+                    raise RuntimeError(f"zimuku request failed with HTTP {response.status}: {current_url}")
+                return response
+            if solver_state["pending_solver_key"] is not None:
+                get_solve_cooldown(solver_state["pending_solver_key"]).report_failure()
+                solver_state["pending_solver_key"] = None
+            raise RuntimeError("zimuku yunsuo verification did not complete")
+        finally:
+            self._yunsuo_solver_state = previous_state
 
     def _solve_yunsuo_image(self, challenge, config):
+        config = config or {}
         if config.get("captcha_response"):
             return str(config["captcha_response"])
         image_b64 = _coerce_text(challenge.get("image_b64"))
         if not image_b64:
             return _fallback_yunsuo_coordinate()
-        if image_b64:
-            try:
-                return solve_yunsuo_captcha_image(base64.b64decode(image_b64, validate=True))
-            except (binascii.Error, ValueError):
-                pass
+        try:
+            return solve_yunsuo_captcha_image(base64.b64decode(image_b64, validate=True))
+        except (binascii.Error, ValueError):
+            pass
         solver_url = _coerce_text(config.get("captcha_solver_url"))
         if not solver_url:
+            return None
+        solver_state = getattr(self, "_yunsuo_solver_state", None)
+        if solver_state is not None:
+            if solver_state["external_attempted"]:
+                return None
+            solver_state["external_attempted"] = True
+        solved = self._solve_with_external_solver(challenge, config, solver_url)
+        if solved and solver_state is not None:
+            solver_state["pending_solver_key"] = solver_url
+        return solved
+
+    def _solve_with_external_solver(self, challenge, config, solver_url):
+        cooldown = get_solve_cooldown(solver_url)
+        if not cooldown.is_available():
+            logger.debug("Zimuku external captcha solver is in cooldown, skipping")
             return None
         timeout = max(1, int(config.get("captcha_solver_timeout_ms") or 30000) / 1000)
         payload = {
@@ -534,14 +730,29 @@ class ZimukuProvider:
         token = _coerce_text(config.get("captcha_solver_token"))
         if token:
             headers["Authorization"] = f"Bearer {token}"
-        body = self._raw_request(solver_url, method="POST", data=json.dumps(payload).encode("utf-8"), headers=headers, timeout=timeout)
         try:
+            body = self._raw_request(
+                solver_url,
+                method="POST",
+                data=json.dumps(payload).encode("utf-8"),
+                headers=headers,
+                timeout=timeout,
+            )
             response = json.loads(body.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as error:
-            raise ValueError("zimuku captcha solver returned invalid JSON") from error
-        for key in ("response", "text", "token", "captcha_response"):
-            if response.get(key):
-                return str(response[key])
+        except Exception as error:
+            cooldown.report_failure()
+            logger.warning("Zimuku external captcha solver failed: %s", error)
+            return None
+        if isinstance(response, dict):
+            for key in ("response", "text", "token", "captcha_response"):
+                if response.get(key):
+                    cooldown.report_success()
+                    return str(response[key])
+        cooldown.report_failure()
+        logger.warning(
+            "Zimuku external captcha solver returned no answer, pausing for %ss",
+            EXTERNAL_SOLVER_COOLDOWN_SECONDS,
+        )
         return None
 
     def _http_get_response(self, url, timeout=HTTP_TIMEOUT_SECONDS, referer=None, allow_redirects=True):
@@ -594,26 +805,21 @@ class ZimukuProvider:
         self._cookie_jar.set_cookie(cookie)
 
 
+def _query_for_title(title, video):
+    video = video or {}
+    if video.get("kind") == "episode" and video.get("season"):
+        return f"{title}.S{int(video['season']):02d}"
+    if video.get("year"):
+        return f"{title} {int(video['year'])}"
+    return str(title)
+
+
 def _queries(video):
-    title_key = "series" if video.get("kind") == "episode" else "title"
-    titles = [video.get(title_key)]
-    alt_key = "alternative_series" if video.get("kind") == "episode" else "alternative_titles"
-    alternatives = video.get(alt_key) or []
-    if isinstance(alternatives, str):
-        titles.append(alternatives)
-    elif isinstance(alternatives, (list, tuple)):
-        titles.extend(alternatives)
-    queries = []
-    for title in titles:
-        if not _coerce_text(title):
-            continue
-        if video.get("kind") == "episode" and video.get("season"):
-            queries.append(f"{title}.S{int(video['season']):02d}")
-        elif video.get("year"):
-            queries.append(f"{title} {int(video['year'])}")
-        else:
-            queries.append(str(title))
-    return queries
+    return [_query_for_title(title, video) for title in _title_candidates(video)]
+
+
+def _has_search_items(body):
+    return _ITEM_RE.search(_decode(body)) is not None
 
 
 def _requested(language, requested):
@@ -624,24 +830,38 @@ def _requested(language, requested):
 
 def _language_code(language):
     if isinstance(language, str):
-        return "zho-CN" if language == "zho-CN" else language
+        lowered = language.strip().lower()
+        if lowered in {"zho-tw", "zho-hk", "zho-mo", "zho-hant"}:
+            return "zho-TW"
+        if lowered in {"zho-cn", "zho-sg", "zho-hans"}:
+            return "zho-CN"
+        return language.strip()
     if isinstance(language, dict):
-        alpha3 = language.get("alpha3") or ""
+        alpha3 = (language.get("alpha3") or "").strip()
         if alpha3 in {"zho-CN", "zho-TW"}:
             return alpha3
-        if alpha3 == "zho" and (language.get("country") or "").upper() == "TW":
-            return "zho-TW"
-        if alpha3 == "zho" and (language.get("country") or "").upper() == "CN":
-            return "zho-CN"
+        if alpha3 == "zho":
+            script = (language.get("script") or "").strip().lower()
+            if script == "hant":
+                return "zho-TW"
+            if script == "hans":
+                return "zho-CN"
+            country = (language.get("country_alpha2") or language.get("country") or "").strip().upper()
+            if country in {"TW", "HK", "MO"}:
+                return "zho-TW"
+            if country in {"CN", "SG"}:
+                return "zho-CN"
         return alpha3
     return ""
 
 
-def _language_payload(language):
+def _language_payload(language, requested=None):
     if language == "zho-TW":
-        return {"alpha3": "zho", "alpha2": "zh", "country": "TW"}
+        return {"alpha3": "zho", "alpha2": "zh", "country_alpha2": "TW"}
     if language == "zho-CN":
-        return {"alpha3": "zho", "alpha2": "zh", "country": "CN"}
+        if requested and "zho-CN" not in requested and "zho" in requested:
+            return {"alpha3": "zho", "alpha2": "zh"}
+        return {"alpha3": "zho", "alpha2": "zh", "country_alpha2": "CN"}
     if language == "zho":
         return {"alpha3": "zho", "alpha2": "zh"}
     return {"alpha3": "eng", "alpha2": "en"}
@@ -659,7 +879,7 @@ def _first_anchor(text):
     return next(_anchors(text), None)
 
 
-def _item_title(item):
+def _item_title_anchor(item):
     title_match = re.search(
         r"<p\b(?=[^>]*\bclass=[\"'][^\"']*\btt\b)[^>]*>(?P<body>.*?)</p>",
         item or "",
@@ -669,10 +889,14 @@ def _item_title(item):
     candidates.append(item)
     for candidate in candidates:
         for anchor in _anchors(candidate):
-            title = _strip_tags(anchor["text"])
-            if title:
-                return title
+            if _strip_tags(anchor["text"]):
+                return anchor
     return None
+
+
+def _item_title(item):
+    anchor = _item_title_anchor(item)
+    return _strip_tags(anchor["text"]) if anchor else None
 
 
 def _item_matches_video(title, video):
@@ -681,25 +905,48 @@ def _item_matches_video(title, video):
     video = video or {}
     if video.get("kind") == "episode" and not _season_matches(title, video.get("season")):
         return False
-    try:
-        expected_year = int(video.get("year")) if video.get("year") else None
-        actual_year = int(_result_year(title, video)) if _result_year(title, video) else None
-    except (TypeError, ValueError):
-        expected_year = actual_year = None
-    if expected_year and actual_year and expected_year != actual_year:
-        return False
+    if video.get("kind") != "episode":
+        try:
+            expected_year = int(video.get("year")) if video.get("year") else None
+            actual_year = int(_result_year(title, video)) if _result_year(title, video) else None
+        except (TypeError, ValueError):
+            expected_year = actual_year = None
+        if expected_year and actual_year and expected_year != actual_year:
+            return False
     item_tokens = _title_latin_tokens(title)
     if not item_tokens:
         return True
     for candidate in _title_candidates(video):
         candidate_tokens = _title_latin_tokens(candidate)
-        if not candidate_tokens:
-            continue
-        if item_tokens == candidate_tokens:
-            return True
-        if len(candidate_tokens) > 1 and item_tokens[: len(candidate_tokens)] == candidate_tokens:
+        if candidate_tokens:
+            if item_tokens == candidate_tokens:
+                return True
+            if len(candidate_tokens) > 1 and item_tokens[: len(candidate_tokens)] == candidate_tokens:
+                return True
+            if (
+                video.get("kind") == "episode"
+                and item_tokens[: len(candidate_tokens)] == candidate_tokens
+                and _only_season_tail(item_tokens[len(candidate_tokens) :])
+            ):
+                return True
+        elif _title_in_entry(title, [candidate]):
             return True
     return False
+
+
+def _only_season_tail(tokens):
+    if not tokens:
+        return False
+    roman_lower = {key.lower() for key in _ROMAN_SEASONS}
+    for token in tokens:
+        if token == "season" or token in roman_lower:
+            continue
+        if token.isdigit() and len(token) <= 2:
+            continue
+        if re.fullmatch(r"s\d{1,2}", token):
+            continue
+        return False
+    return True
 
 
 def _title_candidates(video):
@@ -711,7 +958,24 @@ def _title_candidates(video):
         values.append(alternatives)
     elif isinstance(alternatives, (list, tuple)):
         values.extend(alternatives)
-    return [value for value in values if _coerce_text(value)]
+    return list(dict.fromkeys(_coerce_text(value) for value in values if _coerce_text(value)))
+
+
+def _normalize_title(title):
+    """Lowercase and drop punctuation/spaces (half- and full-width); keeps CJK and kana."""
+    return _NON_ALNUM_RE.sub("", _coerce_text(title).lower())
+
+
+def _title_in_entry(entry_title, titles):
+    """True if one of the video's titles appears in a Zimuku search result title."""
+    entry = _normalize_title(entry_title)
+    if not entry:
+        return False
+    for title in titles or ():
+        normalized = _normalize_title(title)
+        if len(normalized) >= 2 and normalized in entry:
+            return True
+    return False
 
 
 def _title_latin_tokens(value):
@@ -729,25 +993,67 @@ def _season_matches(title, season):
 
 
 def _season_from_title(title):
-    match = re.search(r"第(?P<season>[^季]+)季", title or "")
-    if not match:
-        return None
-    return _cn_to_int(match.group("season").strip())
+    """Extract an explicit season number from a Zimuku result title, or None if absent.
+
+    Recognizes Chinese seasons ("第三季", "第二期", "2期"), English markers
+    ("Season 4", "S4"), and roman numerals ("Ⅲ", "III").
+    """
+    text = title or ""
+    match = _SEASON_CN_RE.search(text)
+    if match:
+        parsed = _cn_to_int(match.group(1))
+        if parsed:
+            return parsed
+    match = _SEASON_QI_RE.search(text)
+    if match:
+        return int(match.group(1))
+    match = _SEASON_EN_RE.search(text)
+    if match:
+        return int(match.group(1))
+    match = _SEASON_ROMAN_RE.search(text)
+    if match:
+        return _ROMAN_SEASONS[match.group(1)]
+    return None
 
 
 def _cn_to_int(value):
-    value = str(value).strip()
-    if value.isdigit():
-        return int(value)
-    digits = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
-    if value == "十":
-        return 10
-    if value.startswith("十"):
-        return 10 + digits.get(value[1:], 0)
-    if "十" in value:
-        left, right = value.split("十", 1)
-        return digits.get(left, 0) * 10 + digits.get(right, 0)
-    return digits.get(value)
+    """Convert "3", "三", "十二", or "二十" (1-99) to an int; None if invalid."""
+    text = str(value or "").strip()
+    if text.isdigit():
+        return int(text)
+    if not text or any(char not in _CN_DIGITS and char != "十" for char in text):
+        return None
+    if "十" not in text:
+        return _CN_DIGITS[text] if len(text) == 1 else None
+    tens, _, ones = text.partition("十")
+    if (tens and tens not in _CN_DIGITS) or (ones and ones not in _CN_DIGITS):
+        return None
+    return (_CN_DIGITS[tens] if tens else 1) * 10 + (_CN_DIGITS[ones] if ones else 0)
+
+
+def _episodes_in_name(name):
+    """Return episode numbers covered by a subtitle or archive member name; empty if unknown.
+
+    Handles "S03E11", "S03E01-E02", "第11集", ranges like "[01-12]" or "01-11TV全集",
+    and single numbers in fansub style "[11]" or " - 11 ".
+    """
+    base = (name or "").replace("\\", "/").rsplit("/", 1)[-1]
+    match = _SXXEXX_RANGE_RE.search(base)
+    if match:
+        first = int(match.group("ep_start"))
+        last = int(match.group("ep_end") or first)
+        return set(range(first, last + 1)) if first <= last else {first}
+    match = _EP_CN_RE.search(base)
+    if match:
+        return {int(match.group(1))}
+    for match in _EP_RANGE_RE.finditer(base):
+        first, last = int(match.group(1)), int(match.group(2))
+        if first < last:
+            return set(range(first, last + 1))
+    match = _EP_FANSUB_RE.search(base)
+    if match:
+        return {int(match.group(1))}
+    return set()
 
 
 def _result_year(title, video):
@@ -779,6 +1085,9 @@ def _languages_from_row(row, release):
         found.append("zho-TW")
     if any(token in searchable for token in ("chs", "gb", "简体", "簡體")):
         found.append("zho-CN")
+    if "简繁" in searchable or "繁简" in searchable:
+        found.append("zho-CN")
+        found.append("zho-TW")
     if re.search(r"\beng(?:lish)?\b|英文", searchable):
         found.append("eng")
     deduped = []
@@ -788,12 +1097,26 @@ def _languages_from_row(row, release):
     return deduped
 
 
+def _is_sup_row(row, raw_name):
+    for match in _SPAN_RE.finditer(row or ""):
+        classes = (_attr(match.group(0), "class") or "").lower().split()
+        if "label-info" in classes and _strip_tags(match.group("text")).upper() == "SUP":
+            return True
+    if _SUP_TITLE_RE.search(raw_name or "") and not any(
+        ext in (raw_name or "").lower() for ext in (".srt", ".ass", ".ssa")
+    ):
+        return True
+    return False
+
+
 def _download_page_url(body, base_url):
     text = _decode(body)
     for match in _ANCHOR_RE.finditer(text):
         tag = match.group(0)
         if _attr(tag, "id") == "down1":
-            return urllib.parse.urljoin(base_url, _attr(tag, "href"))
+            href = _attr(tag, "href")
+            if href:
+                return _resolve_url(base_url, href)
     raise ValueError("zimuku download page link was not found")
 
 
@@ -802,7 +1125,9 @@ def _final_download_url(body, base_url):
     for match in _ANCHOR_RE.finditer(text):
         tag = match.group(0)
         if (_attr(tag, "rel") or "").lower() == "nofollow":
-            return urllib.parse.urljoin(base_url, _attr(tag, "href"))
+            href = _attr(tag, "href")
+            if href:
+                return _resolve_url(base_url, href)
     raise ValueError("zimuku final download link was not found")
 
 
@@ -861,17 +1186,37 @@ def _raw_absolute_url(value):
     return f"{BASE_URL}/{value.lstrip('/')}"
 
 
+def _resolve_url(base_url, href):
+    href = html.unescape((href or "").strip())
+    if href.startswith("//"):
+        return _quote_url(f"https:{href}")
+    base = html.unescape((base_url or BASE_URL).strip())
+    if base.startswith("//"):
+        base = f"https:{base}"
+    joined = urllib.parse.urljoin(base, href)
+    if joined.startswith("//"):
+        joined = f"https:{joined}"
+    return _quote_url(joined)
+
+
 def _yunsuo_source_url(challenge, fallback_url):
     prefix = _coerce_text((challenge or {}).get("verify_prefix")) or ""
     source, marker, _tail = prefix.partition("&security_verify_img=")
     if marker and source:
-        return urllib.parse.urljoin(fallback_url, html.unescape(source.strip()))
+        source_text = html.unescape(source.strip())
+        if source_text.startswith("//"):
+            return f"https:{source_text}"
+        base = fallback_url or BASE_URL
+        if base.startswith("//"):
+            base = f"https:{base}"
+        joined = urllib.parse.urljoin(base, source_text)
+        return f"https:{joined}" if joined.startswith("//") else joined
     return fallback_url
 
 
 def _challenge_verify_url(challenge, response_url, code):
     prefix = _coerce_text((challenge or {}).get("verify_prefix"))
-    return _quote_url(urllib.parse.urljoin(response_url, f"{prefix}{string_to_hex(code)}"))
+    return _resolve_url(response_url, f"{prefix}{string_to_hex(code)}")
 
 
 def _fallback_yunsuo_coordinate():
@@ -932,8 +1277,8 @@ def _episode_markers(normalized):
 
 def _row_matches_episode(video, row):
     # Episode searches can surface season packs or sibling episodes (S01E02,
-    # S01E03) under the same season result. When a row carries an explicit
-    # SxxEyy marker it must match the requested season and episode, otherwise a
+    # S01E03, [05]) under the same season result. When a row carries an explicit
+    # episode marker or range it must include the requested episode, otherwise a
     # request for S01E01 would offer the wrong-episode subtitle for download.
     video = video or {}
     if video.get("kind") != "episode":
@@ -942,16 +1287,21 @@ def _row_matches_episode(video, row):
         video_episode = int(video.get("episode"))
     except (TypeError, ValueError):
         return True
+    video_season = _coerce_int(video.get("season"))
+    raw_name = row.get("raw_name") or row.get("release_info") or ""
     season, episode = _episode_markers(_normalize(row.get("release_info")))
+    episodes = _episodes_in_name(raw_name)
+    if episodes:
+        if video_episode not in episodes:
+            return False
+        if season is not None and video_season is not None and season != video_season:
+            return False
+        return True
     if episode is None:
         return True
     if episode != video_episode:
         return False
-    try:
-        video_season = int(video.get("season"))
-    except (TypeError, ValueError):
-        return True
-    if season is not None and season != video_season:
+    if season is not None and video_season is not None and season != video_season:
         return False
     return True
 
@@ -1006,66 +1356,272 @@ def _is_archive_body(body):
     )
 
 
+def _is_hidden_member(name):
+    parts = (name or "").replace("\\", "/").split("/")
+    return any(part.startswith(".") or part == "__MACOSX" for part in parts if part)
+
+
+def _requested_chinese_variant(language):
+    if isinstance(language, dict):
+        alpha3 = (language.get("alpha3") or "").strip()
+        if alpha3 in {"zho-TW", "zho-HK", "zho-MO"}:
+            return "cht"
+        if alpha3 in {"zho-CN", "zho-SG"}:
+            return "chs"
+        if alpha3 != "zho":
+            return None
+        script = (language.get("script") or "").strip().lower()
+        if script == "hant":
+            return "cht"
+        if script == "hans":
+            return "chs"
+        country = (language.get("country_alpha2") or language.get("country") or "").strip().upper()
+        return "cht" if country in {"TW", "HK", "MO"} else "chs"
+    code = _language_code(language)
+    if code == "zho-TW":
+        return "cht"
+    if code in {"zho", "zho-CN"}:
+        return "chs"
+    return None
+
+
+def _decode_gbk_member_name(value):
+    try:
+        return (value or "").encode("cp437").decode("gbk", "ignore")
+    except (UnicodeError, LookupError):
+        return value or ""
+
+
+def _chinese_variant_labels(name):
+    """Return explicit Chinese script labels, checking the filename before parent folders."""
+    for raw_part in reversed((name or "").replace("\\", "/").split("/")):
+        names = [raw_part.lower()]
+        decoded = _decode_gbk_member_name(raw_part).lower()
+        if decoded != names[0]:
+            names.append(decoded)
+        labels = {
+            variant
+            for variant, (pattern, markers) in _CHINESE_VARIANT_LABELS.items()
+            if any(pattern.search(candidate) or any(marker in candidate for marker in markers) for candidate in names)
+        }
+        if labels:
+            return labels
+    return set()
+
+
+def _has_english_label(name):
+    raw_base = (name or "").replace("\\", "/").rsplit("/", 1)[-1]
+    lowered = raw_base.lower()
+    if _ENGLISH_LABEL_RE.search(lowered) or "英文" in lowered:
+        return True
+    return "英文" in _decode_gbk_member_name(raw_base).lower()
+
+
+def _has_chinese_generic_label(name):
+    raw_base = (name or "").replace("\\", "/").rsplit("/", 1)[-1]
+    lowered = raw_base.lower()
+    if _CHINESE_GENERIC_RE.search(lowered) or any(marker in lowered for marker in ("中英", "双语", "雙語", "中文")):
+        return True
+    decoded = _decode_gbk_member_name(raw_base).lower()
+    return any(marker in decoded for marker in ("中英", "双语", "雙語", "中文"))
+
+
+def _is_english_only_member(name):
+    return _has_english_label(name) and not _has_chinese_generic_label(name)
+
+
+def _member_language_for_english(name):
+    if _chinese_variant_labels(name):
+        return "zho"
+    if _has_english_label(name):
+        return "eng"
+    if _has_chinese_generic_label(name):
+        return "zho"
+    return None
+
+
+def _explicit_season_in_segment(segment):
+    """Extract a single unambiguous explicit season marker from a filename or directory segment."""
+    candidates = [segment or ""]
+    decoded = _decode_gbk_member_name(segment or "")
+    if decoded != candidates[0]:
+        candidates.append(decoded)
+    seasons = []
+    for text in candidates:
+        if _DIR_MULTI_SEASON_RE.search(text):
+            return None
+        for match in _SEASON_CN_RE.finditer(text):
+            parsed = _cn_to_int(match.group(1))
+            if parsed is not None and parsed not in seasons:
+                seasons.append(parsed)
+        for match in _SEASON_QI_RE.finditer(text):
+            parsed = int(match.group(1))
+            if parsed not in seasons:
+                seasons.append(parsed)
+        for match in _DIR_SEASON_EN_RE.finditer(text):
+            parsed = int(match.group(1))
+            if parsed not in seasons:
+                seasons.append(parsed)
+    return seasons[0] if len(seasons) == 1 else None
+
+
+def _parent_directory_season(name):
+    """Return the season from the nearest enclosing directory that names one, or None."""
+    parts = [part for part in (name or "").replace("\\", "/").split("/")[:-1] if part]
+    for raw_part in reversed(parts):
+        season = _explicit_season_in_segment(raw_part)
+        if season is not None:
+            return season
+    return None
+
+
+def _member_episode_info(name):
+    base = (name or "").replace("\\", "/").rsplit("/", 1)[-1]
+    match = _SXXEXX_RANGE_RE.search(base)
+    if match:
+        file_season = int(match.group("season"))
+        first = int(match.group("ep_start"))
+        last = int(match.group("ep_end") or first)
+        return file_season, set(range(first, last + 1)) if first <= last else {first}
+    match = _X_EPISODE_STRICT_RE.search(base)
+    if match:
+        return int(match.group("season")), {int(match.group("episode"))}
+    episodes = _episodes_in_name(base)
+    if not episodes:
+        decoded_base = _decode_gbk_member_name(base)
+        if decoded_base != base:
+            episodes = _episodes_in_name(decoded_base)
+    if episodes:
+        file_season = _explicit_season_in_segment(base)
+        if file_season is None:
+            file_season = _parent_directory_season(name)
+        return file_season, episodes
+    return None, set()
+
+
+def _filter_members_by_episode(subs, season, episode):
+    parsed = {name: _member_episode_info(name) for name in subs}
+    has_markers = any(episodes for _file_season, episodes in parsed.values())
+    if not has_markers and season is not None:
+        target_compact = f"{season}{episode:02d}"
+        compact_hits = [
+            name for name in subs if target_compact in _normalize(os.path.basename(name)).split()
+        ]
+        if compact_hits:
+            return compact_hits, True
+        return subs, False
+    if not has_markers:
+        return subs, False
+    matched = [
+        name
+        for name in subs
+        if episode in parsed[name][1]
+        and (season is None or parsed[name][0] is None or parsed[name][0] == season)
+    ]
+    return matched, True
+
+
+def _archive_member_score(name):
+    name_lower = (name or "").lower()
+    decoded_name = _decode_gbk_member_name(name).lower()
+    score = 0
+    if any(token in name_lower for token in ("chs.eng", "chs&eng", "cht.eng", "cht&eng", "zh-en")):
+        score += 2
+    if any(token in decoded_name for token in ("中英", "简英", "繁英", "双语", "雙語", "简体&英文", "繁体&英文")):
+        score += 4
+    if any(token in decoded_name for token in ("简体", "簡體")) or any(token in name_lower for token in ("chs", ".gb.")):
+        score += 2
+    if any(token in decoded_name for token in ("繁体", "繁體")) or any(token in name_lower for token in ("cht", ".big5.")):
+        score += 2
+    return score
+
+
 def _pick_archive_member(members, payload):
-    # Language-pin one member from host-listed archive names (tri-state pin/defer/reject).
-    # No archive lib needed: the host lists zip/rar/7z and hands us the names. Same tagging
-    # _languages_from_row uses, so selection agrees with the row's declared language.
+    # Language- and episode-pin one member from host-listed archive names
+    # (tri-state pin/defer/reject). Excludes .txt instruction files and enforces
+    # requested Chinese script variants so Simplified and Traditional never cross.
     payload = payload or {}
     language = _language_code(payload.get("language"))
+    requested_variant = _requested_chinese_variant(payload.get("language"))
+    mixed_chinese = bool(payload.get("mixed_chinese"))
+
+    raw_members = list(members or [])
+    has_txt = any(
+        not name.endswith("/")
+        and not _is_hidden_member(name)
+        and name.lower().endswith(".txt")
+        for name in raw_members
+    )
     subs = [
         name
-        for name in (members or [])
+        for name in raw_members
         if not name.endswith("/")
+        and not _is_hidden_member(name)
         and _subtitle_extension(name)
-        and not os.path.basename(name).startswith(".")
     ]
-    tagged = {name: _language_from_subtitle_filename(name) for name in subs}
-    present = {lang for lang in tagged.values() if lang}
-    # Single-language or untagged archive: nothing to disambiguate, so the host's episode
-    # pick is safe. A multilingual archive missing the requested language must NOT defer
-    # (the host would pick another language), so reject and let Bazarr fall back.
-    if not language or len(present) < 2:
-        return None, "defer"
-    if language not in present:
+    if not subs:
         return None, "reject"
-    pool = [name for name in subs if tagged[name] == language]
-    # A season pack carries several episodes per language; resolve the episode here too
-    # before pinning, since the host cannot combine episode and language.
+
     season = _coerce_int(payload.get("season"))
     episode = _coerce_int(payload.get("episode"))
-    if season is not None and episode is not None:
-        episode_pool = [
-            name
-            for name in pool
-            if _file_matches_episode(_normalize(os.path.basename(name)), season, episode)
-        ]
-        if episode_pool:
-            return episode_pool[0], "pin"
-        # Episode markers present but none matches: can't pin safely in a multilingual
-        # archive (episode-only defer would risk another language), so reject.
-        if any(_file_has_episode_marker(_normalize(os.path.basename(name))) for name in pool):
+    narrowed_by_episode = False
+    if episode is not None:
+        filtered, has_episode_markers = _filter_members_by_episode(subs, season, episode)
+        if has_episode_markers:
+            if not filtered:
+                return None, "reject"
+            narrowed_by_episode = len(filtered) < len(subs)
+            subs = filtered
+
+    if requested_variant:
+        # Never substitute a known opposite Chinese variant. With an explicitly
+        # labelled archive or a page advertising both Chinese variants, an
+        # unlabelled member is ambiguous. Retain single-variant compatibility
+        # when the archive has no explicit variant labels and mixed_chinese is False.
+        chinese_labels = {name: _chinese_variant_labels(name) for name in subs}
+        labelled = any(chinese_labels.values())
+        if labelled or mixed_chinese:
+            pool = [name for name in subs if chinese_labels[name] == {requested_variant}]
+            if not pool:
+                return None, "reject"
+        else:
+            pool = [name for name in subs if not _is_english_only_member(name)]
+            if not pool:
+                return None, "reject"
+    elif language == "eng":
+        english_tagged = {name: _member_language_for_english(name) for name in subs}
+        if any(tag == "eng" for tag in english_tagged.values()):
+            pool = [name for name in subs if english_tagged[name] == "eng"]
+        elif any(tag == "zho" for tag in english_tagged.values()):
             return None, "reject"
-    return (pool[0], "pin") if len(pool) == 1 else (None, "reject")
+        else:
+            pool = list(subs)
+    else:
+        pool = list(subs)
+
+    if len(pool) == 1:
+        return pool[0], "pin"
+
+    ranked = sorted(pool, key=_archive_member_score, reverse=True)
+    if (
+        len(pool) == len(subs)
+        and not has_txt
+        and not narrowed_by_episode
+        and _archive_member_score(ranked[0]) == _archive_member_score(ranked[-1])
+    ):
+        return None, "defer"
+    return ranked[0], "pin"
 
 
 def _language_from_subtitle_filename(name):
-    # Tag a member by the SAME markers _languages_from_row uses to classify a Zimuku row,
-    # so member selection agrees with the row's declared language. Romanized markers are
-    # matched as delimited tokens (so "gb"/"chs"/"cht" can't hit a substring like "webgb"),
-    # and the script characters (简/繁) are unambiguous. "gb" is Zimuku's Simplified-Chinese
-    # (GB encoding) marker, not British English; Zimuku tags English as eng/english/英文.
-    # Bilingual *.CHS.ENG. members are tagged by their Chinese script (checked first) so an
-    # English request does not steal a Chinese-first release.
-    compact = " " + _normalize(os.path.basename(name or "")) + " "
-    if any(token in compact for token in (" cht ", " big5 ")) or any(
-        marker in (name or "") for marker in ("繁", "繁體", "繁体")
-    ):
+    labels = _chinese_variant_labels(name)
+    if labels == {"cht"}:
         return "zho-TW"
-    if any(token in compact for token in (" chs ", " gb ")) or any(
-        marker in (name or "") for marker in ("简", "簡", "简体", "簡體")
-    ):
+    if labels == {"chs"}:
         return "zho-CN"
-    if any(token in compact for token in (" eng ", " english ")) or "英文" in (name or ""):
+    if labels:
+        return None
+    if _has_english_label(name):
         return "eng"
     return None
 

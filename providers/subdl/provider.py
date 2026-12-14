@@ -36,6 +36,8 @@ SIGNED_DOWNLOAD_HOSTS = frozenset({"dl.subdl.com"})
 # Every download, signed or not, stays on SubDL's own HTTPS hosts, so a tampered
 # row URL cannot make the worker fetch loopback, private-network or foreign hosts.
 DOWNLOAD_HOST_DOMAIN = "subdl.com"
+MAX_DOWNLOAD_REDIRECTS = 5
+PLANS_URL = "https://subdl.com/pro?ref=bazarr"
 TRANSLATION_API_BASE_URL = "https://api.subdl.com/api/v1/pro/translate"
 TRANSLATION_POLL_INTERVAL_SECONDS = 4
 TRANSLATION_POLL_FAILURE_LIMIT = 5
@@ -63,6 +65,14 @@ RETRY_BACKOFF_CAP_SECONDS = 8.0
 _MAX_ERROR_BODY_BYTES = 64 * 1024
 
 
+class AuthenticationError(ValueError):
+    pass
+
+
+class ConfigurationError(ValueError):
+    pass
+
+
 class DownloadLimitExceeded(RuntimeError):
     pass
 
@@ -75,7 +85,10 @@ class ServiceUnavailable(RuntimeError):
     pass
 
 
-def _http_error_token(exc):
+_API_KEY_QUERY_RE = re.compile(r"(api_key=)[^&\s]+", re.IGNORECASE)
+
+
+def _http_error_payload(exc):
     try:
         body = exc.read(_MAX_ERROR_BODY_BYTES + 1)
         if not isinstance(body, bytes) or len(body) > _MAX_ERROR_BODY_BYTES:
@@ -83,21 +96,95 @@ def _http_error_token(exc):
         payload = json.loads(body.decode("utf-8"))
     except (OSError, UnicodeError, ValueError, TypeError, RecursionError):
         return None
-    if not isinstance(payload, dict):
-        return None
-    token = payload.get("error")
-    return token if isinstance(token, str) else None
+    return payload if isinstance(payload, dict) else None
 
 
-def _raise_semantic_http_error(exc):
-    if exc.code != 429 and not 500 <= exc.code < 600:
+def _server_message(payload, default=None, api_key=None):
+    message = payload.get("message") if isinstance(payload, dict) else None
+    if not isinstance(message, str):
+        return default
+    cleaned = _clean_text(message)
+    if not cleaned:
+        return default
+    if api_key and api_key in cleaned:
+        cleaned = cleaned.replace(api_key, "<redacted>")
+    cleaned = _API_KEY_QUERY_RE.sub(r"\1<redacted>", cleaned)
+    return cleaned[:300]
+
+
+def _explained(explanation, payload, api_key=None):
+    message = _server_message(payload, None, api_key=api_key)
+    return f"{explanation}: {message}" if message else explanation
+
+
+def _limit_message(explanation, payload, api_key=None):
+    message = _server_message(payload, "", api_key=api_key)
+    if len(message.split()) > 2:
+        explanation = message
+    parts = [explanation.rstrip(".")]
+    reset_at = payload.get("resetAt") if isinstance(payload, dict) else None
+    if isinstance(reset_at, (str, int)) and not isinstance(reset_at, bool):
+        reset_text = _clean_text(reset_at)
+        if reset_text and (not api_key or api_key not in reset_text):
+            parts.append(f"resets at {reset_text[:64]}")
+    text = "; ".join(parts)
+    if "subdl.com/" not in text:
+        text = f"{text}. Limits per plan: {PLANS_URL}"
+    return text
+
+
+def _raise_semantic_http_error(exc, api_key=None):
+    if exc.code not in (403, 429) and not 500 <= exc.code < 600:
         return
     try:
         if 500 <= exc.code < 600:
             raise ServiceUnavailable(f"SubDL service unavailable: HTTP {exc.code}") from exc
-        token = _http_error_token(exc)
-        if token in ("daily_limit", "api_download_limit_exceeded"):
-            raise DownloadLimitExceeded("SubDL download quota exceeded") from exc
+        payload = _http_error_payload(exc)
+        if exc.code == 403:
+            if isinstance(payload, dict):
+                token = payload.get("error")
+                if token == "download_token_required":
+                    raise AuthenticationError(
+                        _explained(
+                            "SubDL did not accept the API key for this download; "
+                            "check the SubDL API key in the provider settings",
+                            payload,
+                            api_key=api_key,
+                        )
+                    ) from exc
+                error_text = _coerce_text(payload.get("error") or payload.get("message")).lower()
+                if "key" in error_text or "auth" in error_text or "forbidden" in error_text:
+                    raise AuthenticationError(
+                        _server_message(payload, "Invalid SubDL api_key", api_key=api_key)
+                    ) from exc
+            raise ValueError("Invalid SubDL api_key") from exc
+        token = payload.get("error") if isinstance(payload, dict) else None
+        if not isinstance(token, str):
+            token = None
+        if token == "daily_limit":
+            raise DownloadLimitExceeded(
+                _limit_message(
+                    "SubDL daily request limit reached for this API key",
+                    payload,
+                    api_key=api_key,
+                )
+            ) from exc
+        if token == "api_download_limit_exceeded":
+            raise DownloadLimitExceeded(
+                _limit_message(
+                    "SubDL daily download limit reached for this API key",
+                    payload,
+                    api_key=api_key,
+                )
+            ) from exc
+        if token == "download_limit_exceeded":
+            raise DownloadLimitExceeded(
+                _explained(
+                    "SubDL daily limit for downloads without a usable API key reached",
+                    payload,
+                    api_key=api_key,
+                )
+            ) from exc
         if token == "service_busy":
             raise ServiceUnavailable("SubDL service is busy") from exc
         raise TooManyRequests("SubDL rate limit exceeded") from exc
@@ -243,6 +330,48 @@ _EPISODE_RE = re.compile(r"\b(?:EP?|Episode)[ ._-]?(?P<episode>\d{1,4})\b", re.I
 _RANGE_RE = re.compile(r"\b(?:EP?|Episode)[ ._-]?(?P<start>\d{1,4})[ ._]*-+[ ._]*(?P<end>\d{1,4})\b", re.I)
 _WS_RE = re.compile(r"\s+")
 
+# ISO 639-2 three-letter codes (alpha-3, bibliographic, and terminological forms)
+# so markers glued to a language code such as "EngForced" or "S04E01SpaForced"
+# are recognized while ordinary words ending in "forced" ("reinforced") are not.
+_ISO3_CODES = frozenset(
+    " ".join((
+        "aar abk ace ach ada ady afh afr ain aka akk alb ale alt amh ang anp ara",
+        "arc arg arm arn arp arw asm ast ava ave awa aym aze bak bal bam ban baq",
+        "bas bej bel bem ben bho bik bin bis bla bod bos bra bre bua bug bul bur",
+        "byn cad car cat ceb ces cha chb che chg chi chk chm chn cho chp chr chu",
+        "chv chy cop cor cos cre crh csb cym cze dak dan dar del den deu dgr din",
+        "div doi dsb dua dum dut dyu dzo efi egy eka ell elx eng enm epo est eus",
+        "ewe ewo fan fao fas fat fij fil fin fon fra fre frm fro frr frs fry ful",
+        "fur gaa gay gba geo ger gez gil gla gle glg glv gmh goh gon gor got grb",
+        "grc gre grn gsw guj gwi hai hat hau haw hbs heb her hil hin hit hmn hmo",
+        "hrv hsb hun hup hye iba ibo ice ido iii iku ile ilo ina ind inh ipk isl",
+        "ita jav jbo jpn jpr jrb kaa kab kac kal kam kan kas kat kau kaw kaz kbd",
+        "kha khm kho kik kin kir kmb kok kom kon kor kos kpe krc krl kru kua kum",
+        "kur kut lad lah lam lao lat lav lez lim lin lit lol loz ltz lua lub lug",
+        "lui lun luo lus mac mad mag mah mai mak mal man mao mar mas may mdf mdr",
+        "men mga mic min mis mkd mlg mlt mnc mni moh mon mos mri msa mul mus mwl",
+        "mwr mya myv nap nau nav nbl nde ndo nds nep new nia niu nld nno nob nog",
+        "non nor nqo nso nwc nya nym nyn nyo nzi oci oji ori orm osa oss ota pag",
+        "pal pam pan pap pau peo per phn pli pol pon por pro pus que raj rap rar",
+        "roh rom ron rum run rup rus sad sag sah sam san sas sat scn sco sel sga",
+        "shn sid sin slk slo slv sma sme smj smn smo sms sna snd snk sog som sot",
+        "spa sqi srd srn srp srr ssw suk sun sus sux swa swe syc syr tah tam tat",
+        "tel tem ter tet tgk tgl tha tib tig tir tiv tkl tlh tli tmh tog ton tpi",
+        "tsi tsn tso tuk tum tur tvl twi tyv udm uga uig ukr umb und urd uzb vai",
+        "ven vie vol vot wal war was wel wln wol xal xho yao yap yid yor zap zbl",
+        "zen zha zho zul zun zxx zza",
+    )).split()
+)
+_FORCED_MARKER_RE = re.compile(
+    r"(?<![a-z0-9])forced(?![a-z0-9])"
+    r"|(?<![a-z0-9])foreign[\s._-]?parts?(?![a-z0-9])",
+    re.IGNORECASE,
+)
+_LANG_FORCED_RE = re.compile(
+    r"(?<![a-z])([a-z]{3})[\s._-]?forced(?![a-z0-9])",
+    re.IGNORECASE,
+)
+
 
 def _coerce_int(value):
     if value is None or value == "":
@@ -263,6 +392,15 @@ def _coerce_text(value):
 
 def _clean_text(value):
     return _WS_RE.sub(" ", _coerce_text(value)).strip()
+
+
+def _clean_tmdb_id(value):
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value > 0 else None
+    cleaned = _clean_text(value)
+    return cleaned or None
 
 
 def _language_dict(language):
@@ -349,9 +487,14 @@ def _base_params(video, languages, api_key):
     if kind == "episode":
         title = _clean_text(video.get("series"))
         imdb_id = _clean_text(video.get("series_imdb_id"))
+        series_tmdb_id = _clean_tmdb_id(video.get("series_tmdb_id"))
         params["type"] = "tv"
         if imdb_id:
             params["imdb_id"] = imdb_id
+        elif series_tmdb_id is not None:
+            # Only without an IMDb id, and never both: SubDL rejects requests
+            # whose two ids resolve to different titles.
+            params["tmdb_id"] = series_tmdb_id
         elif title:
             params["film_name"] = title
     elif kind == "movie":
@@ -470,13 +613,24 @@ def _merge_items(target, seen, data, include_ai_translated=True):
 
 
 def _movie_tmdb_fallback_params(video, primary_params):
-    tmdb_id = video.get("tmdb_id")
-    if not tmdb_id:
+    tmdb_id = _clean_tmdb_id((video or {}).get("tmdb_id"))
+    if tmdb_id is None:
         return None
     params = dict(primary_params)
     params.pop("film_name", None)
     params.pop("imdb_id", None)
     params["tmdb_id"] = tmdb_id
+    return params
+
+
+def _series_name_fallback_params(video, primary_params):
+    title = _clean_text((video or {}).get("series"))
+    if not title:
+        return None
+    params = dict(primary_params)
+    params.pop("tmdb_id", None)
+    params.pop("imdb_id", None)
+    params["film_name"] = title
     return params
 
 
@@ -522,9 +676,31 @@ def is_hearing_impaired(item, child=None):
     return any(tag in metadata for tag in hi_tags)
 
 
-def is_forced(item):
-    metadata = _joined_metadata(item)
-    return "forced" in metadata or "foreign" in metadata
+def _text_has_forced_marker(text):
+    if not isinstance(text, str) or not text:
+        return False
+    if _FORCED_MARKER_RE.search(text):
+        return True
+    return any(
+        match.group(1).lower() in _ISO3_CODES
+        for match in _LANG_FORCED_RE.finditer(text)
+    )
+
+
+def is_forced(item, child=None):
+    if not isinstance(item, dict):
+        return False
+    texts = [
+        item.get("comment"),
+        item.get("name"),
+        item.get("release_name"),
+    ]
+    if isinstance(child, dict):
+        texts.extend([child.get("name"), child.get("release_name")])
+    releases = item.get("releases")
+    if isinstance(releases, list):
+        texts.extend(releases)
+    return any(_text_has_forced_marker(text) for text in texts)
 
 
 def _episode_range_from_releases(release_names):
@@ -648,7 +824,7 @@ def _format_from_name(*names):
     return "srt"
 
 
-def _matches_for_item(video, item, child, is_pack):
+def _matches_for_item(video, item, child, is_pack, matched_id=None):
     video = video or {}
     kind = video.get("kind")
     matches = set()
@@ -670,10 +846,16 @@ def _matches_for_item(video, item, child, is_pack):
             matches.add("episode")
         elif is_pack:
             matches.add("episode")
-        if video.get("series_imdb_id"):
-            matches.add("series_imdb_id")
-        if video.get("year"):
-            matches.add("year")
+        if matched_id is None:
+            matched_id = bool(
+                _clean_text(video.get("series_imdb_id"))
+                or _clean_tmdb_id(video.get("series_tmdb_id")) is not None
+            )
+        if matched_id:
+            if video.get("series_imdb_id"):
+                matches.add("series_imdb_id")
+            if video.get("year"):
+                matches.add("year")
     elif kind == "movie":
         matches.add("title")
         if video.get("imdb_id"):
@@ -747,8 +929,11 @@ def _is_https_download_url(url):
 
 
 class _DownloadRedirectHandler(urllib.request.HTTPRedirectHandler):
+    max_redirections = MAX_DOWNLOAD_REDIRECTS
+
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        # Returning None makes urllib raise the redirect as an HTTPError.
+        # Returning None makes urllib raise the redirect as an HTTPError, so
+        # neither the request nor x-api-key can leave HTTPS subdl.com hosts.
         if not _is_https_download_url(newurl):
             return None
         return super().redirect_request(req, fp, code, msg, headers, newurl)
@@ -823,9 +1008,9 @@ def _payload_for_item(video, item, child, is_pack):
     return payload
 
 
-def _candidate_from_item(video, requested_languages, item, child=None):
+def _candidate_from_item(video, requested_languages, item, child=None, matched_id=None):
     code = _item_language_code(item, child)
-    forced = is_forced(item)
+    forced = is_forced(item, child)
     hi = is_hearing_impaired(item, child)
     language = _language_for_code(code, hi=hi, forced=forced)
     if not language:
@@ -834,7 +1019,7 @@ def _candidate_from_item(video, requested_languages, item, child=None):
         return None
 
     is_pack = _is_pack(item)
-    matches = _matches_for_item(video, item, child, is_pack)
+    matches = _matches_for_item(video, item, child, is_pack, matched_id=matched_id)
     payload = _payload_for_item(video, item, child, is_pack)
     release_info = _release_info(item, child)
     score = min(100, 40 + len(matches) * 12)
@@ -1074,15 +1259,20 @@ def _build_ai_candidates(video, requested_languages, translation, existing_candi
         if variant in seen_variants:
             continue
         seen_variants.add(variant)
+        # Prefer English sources over non-English ones so translations do not
+        # chain through another language; release overlap breaks ties within
+        # the same tier, and server order breaks remaining ties.
         selected = None
-        selected_overlap = -1
-        for source in sources:
+        selected_rank = None
+        for index, source in enumerate(sources):
             if not isinstance(source, dict) or (source.get("hi") is True) != hi:
                 continue
+            is_english = _clean_text(source.get("language")).upper() == "EN"
             overlap = _release_overlap_count(video, _source_release_names(source))
-            if overlap > selected_overlap:
+            rank = (0 if is_english else 1, -overlap, index)
+            if selected_rank is None or rank < selected_rank:
                 selected = source
-                selected_overlap = overlap
+                selected_rank = rank
         if selected is None:
             continue
         candidate = _translation_candidate(video, wanted, target_code, selected, api_key)
@@ -1197,9 +1387,10 @@ def _is_html_body(body):
 
 
 def _require_api_key(config):
-    api_key = _clean_text((config or {}).get("api_key"))
+    raw = (config or {}).get("api_key")
+    api_key = raw.strip() if isinstance(raw, str) else ""
     if not api_key:
-        raise ValueError("SubDL api_key is required")
+        raise ConfigurationError("SubDL api_key is required")
     return api_key
 
 
@@ -1572,7 +1763,8 @@ class SubDLProvider:
             key: video.get(key)
             for key in (
                 "kind", "title", "series", "year", "season", "episode",
-                "absolute_episode", "imdb_id", "series_imdb_id", "tmdb_id", "n_id",
+                "absolute_episode", "imdb_id", "series_imdb_id", "tmdb_id",
+                "series_tmdb_id", "n_id",
             )
             if video.get(key) is not None
         }
@@ -1598,29 +1790,35 @@ class SubDLProvider:
                 "User-Agent": os.environ.get("SZ_USER_AGENT") or self._user_agent,
             },
         )
+        api_key = params.get("api_key") if isinstance(params, dict) else None
         try:
             body = _urlopen_with_retry(request, HTTP_TIMEOUT_SECONDS)
         except urllib.error.HTTPError as exc:
-            _raise_semantic_http_error(exc)
-            body = exc.read().decode("utf-8", errors="replace")
-            if exc.code == 403:
-                raise ValueError("Invalid SubDL api_key") from exc
+            _raise_semantic_http_error(exc, api_key=api_key)
+            try:
+                body = exc.read().decode("utf-8", errors="replace")
+            finally:
+                exc.close()
             raise RuntimeError(f"SubDL API error {exc.code}: {body}") from exc
         return json.loads(body.decode("utf-8"))
 
-    def _http_get_bytes(self, url, timeout=HTTP_TIMEOUT_SECONDS):
+    def _http_get_bytes(self, url, timeout=HTTP_TIMEOUT_SECONDS, api_key=None):
         if not _is_https_download_url(url):
             raise ValueError("SubDL download URL must use HTTPS on a subdl.com host")
-        request = urllib.request.Request(
-            url,
-            headers={"User-Agent": os.environ.get("SZ_USER_AGENT") or self._user_agent},
-        )
+        headers = {"User-Agent": os.environ.get("SZ_USER_AGENT") or self._user_agent}
+        clean_key = api_key.strip() if isinstance(api_key, str) else ""
+        if clean_key:
+            headers["x-api-key"] = clean_key
+        request = urllib.request.Request(url, headers=headers)
         try:
             return _urlopen_with_retry(request, timeout, opener=_download_opener())
         except urllib.error.HTTPError as exc:
-            _raise_semantic_http_error(exc)
-            if exc.code == 403:
-                raise ValueError("Invalid SubDL api_key") from exc
+            _raise_semantic_http_error(exc, api_key=clean_key or None)
+            if 300 <= exc.code < 400:
+                try:
+                    raise ServiceUnavailable(f"SubDL download redirect failed: HTTP {exc.code}") from exc
+                finally:
+                    exc.close()
             raise
 
     def _http_get_account_json(self, api_key):
@@ -2037,6 +2235,7 @@ class SubDLProvider:
         all_items = []
         seen = set()
         primary_params = requests[0][1]
+        matched_id = bool(primary_params.get("imdb_id") or primary_params.get("tmdb_id"))
         primary_data = None
         translation_data = None
         account_status_advertised = False
@@ -2106,6 +2305,42 @@ class SubDLProvider:
                     return []
                 _merge_items(all_items, seen, fallback_data, include_ai_translated)
 
+        if (
+            runtime_policy["title_fallback_enabled"]
+            and not all_items
+            and video.get("kind") == "episode"
+            and primary_params.get("tmdb_id") is not None
+            and not primary_params.get("imdb_id")
+        ):
+            fallback = _series_name_fallback_params(video, primary_params)
+            if fallback:
+                page = 1
+                while True:
+                    call_params = dict(fallback)
+                    if not runtime_policy["unpack_enabled"]:
+                        call_params.pop("unpack", None)
+                    if page > 1:
+                        call_params["page"] = page
+                    self._sleep(config)
+                    fallback_data = self._http_get_json(call_params)
+                    page_items = _response_items(fallback_data)
+                    if page == 1:
+                        _apply_runtime_policy(runtime_policy, fallback_data)
+                        account_status_advertised = (
+                            account_status_advertised or _advertises_ai_translation(fallback_data)
+                        )
+                        if ai_translate_enabled and not translation_data and isinstance(fallback_data, dict):
+                            if "translation" in fallback_data:
+                                translation_data = fallback_data.get("translation")
+                    if not runtime_policy["enabled"]:
+                        return []
+                    _merge_items(all_items, seen, fallback_data, include_ai_translated)
+                    if page >= runtime_policy["max_pages"] or len(page_items) < SUBS_PER_PAGE:
+                        break
+                    page += 1
+                if all_items:
+                    matched_id = False
+
         candidates = []
         suppressors = []
 
@@ -2113,7 +2348,9 @@ class SubDLProvider:
             marked_ai = _is_ai_translated(item, child)
             if marked_ai and not include_ai_translated:
                 return
-            candidate = _candidate_from_item(video, requested_languages, item, child)
+            candidate = _candidate_from_item(
+                video, requested_languages, item, child, matched_id=matched_id,
+            )
             if candidate is None:
                 return
             if marked_ai:
@@ -2194,7 +2431,7 @@ class SubDLProvider:
             raise ValueError("SubDL download URL must be on a subdl.com host")
         if (payload.get("download_url_signed") is True or legacy_signed) and _is_signed_download_origin(request_url):
             request_url = _with_api_key(request_url, api_key)
-        body = self._http_get_bytes(request_url, timeout=HTTP_TIMEOUT_SECONDS)
+        body = self._http_get_bytes(request_url, timeout=HTTP_TIMEOUT_SECONDS, api_key=api_key)
         if not body or not body.strip():
             raise ValueError(f"SubDL empty download for {download_url}")
         if _is_html_body(body):
