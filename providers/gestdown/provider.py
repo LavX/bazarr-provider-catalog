@@ -13,6 +13,7 @@ import urllib.request
 PROVIDER_ID = "gestdown"
 _API_HOST = "api.subvault.tv"
 BASE_URL = f"https://{_API_HOST}"
+USER_AGENT = "BazarrProviderHub/1.0"
 DEFAULT_TIMEOUT_SECONDS = 30
 LOCKED_RETRY_ATTEMPTS = 3
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
@@ -532,7 +533,7 @@ class SubvaultProvider:
         except (TypeError, ValueError):
             max_bytes = MAX_RESPONSE_BYTES
         max_bytes = max(1, min(max_bytes, MAX_RESPONSE_BYTES))
-        request = urllib.request.Request(url, headers={"User-Agent": "Bazarr"})
+        request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
         opener = urllib.request.build_opener(_SameOriginRedirectHandler())
         with opener.open(request, timeout=timeout) as response:
             body = response.read(max_bytes + 1)

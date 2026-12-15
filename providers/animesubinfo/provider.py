@@ -27,7 +27,7 @@ RETRY_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 SUPPORTED_LANGUAGES = {"pol": "pl"}
 ALPHA2_TO_ALPHA3 = {value: key for key, value in SUPPORTED_LANGUAGES.items()}
 SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".sub")
-USER_AGENT = os.environ.get("SZ_USER_AGENT", "Sub-Zero/2")
+USER_AGENT = "BazarrProviderHub/1.0"
 
 _NON_ALNUM_RE = re.compile(r"[\W_]+", re.UNICODE)
 _EPISODE_RE = re.compile(r"\b(?:ep|episode)\s*0*(\d{1,4})\b", re.I)
@@ -576,7 +576,7 @@ def _looks_like_security_error(body):
 
 def _headers(referer=None):
     headers = {
-        "User-Agent": USER_AGENT,
+        "User-Agent": os.environ.get("SZ_USER_AGENT") or USER_AGENT,
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "Accept-Charset": "ISO-8859-2,utf-8;q=0.7,*;q=0.3",
         "Accept-Language": "pl,en-US;q=0.7,en;q=0.3",

@@ -3,9 +3,11 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 import urllib.error
 import urllib.parse
 import unittest
+from unittest import mock
 import zipfile
 from pathlib import Path
 
@@ -557,6 +559,40 @@ class BetaSeriesProviderTests(unittest.TestCase):
 
         self.assertTrue(result["empty"])
         self.assertEqual(base64.b64decode(result["content_b64"]), b"")
+
+    def test_user_agent_defaults_to_provider_hub_and_honors_sz_env(self):
+        self.assertEqual(self.mod.USER_AGENT, "BazarrProviderHub/1.0")
+        provider = self.mod.BetaSeriesProvider()
+        seen = []
+
+        class _FakeResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return b"{}"
+
+        def fake_urlopen(request, timeout=None):
+            del timeout
+            seen.append(request.get_header("User-agent"))
+            return _FakeResp()
+
+        with mock.patch.object(self.mod.urllib.request, "urlopen", side_effect=fake_urlopen):
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("SZ_USER_AGENT", None)
+                provider._http_get_bytes("https://api.betaseries.com/episodes/display")
+            with mock.patch.dict(os.environ, {"SZ_USER_AGENT": ""}):
+                provider._http_get_bytes("https://api.betaseries.com/episodes/display")
+            with mock.patch.dict(os.environ, {"SZ_USER_AGENT": "Bazarr+/2.8.2"}):
+                provider._http_get_bytes("https://api.betaseries.com/episodes/display")
+
+        self.assertEqual(
+            seen,
+            ["BazarrProviderHub/1.0", "BazarrProviderHub/1.0", "Bazarr+/2.8.2"],
+        )
 
 
 if __name__ == "__main__":

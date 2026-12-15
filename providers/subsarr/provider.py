@@ -16,7 +16,7 @@ HTTP_TIMEOUT_SECONDS = 30
 MAX_RESULTS = 100
 PER_PAGE = 100
 MAX_SEARCH_PAGES = 5
-USER_AGENT = "Subliminal/2 Bazarr/1"
+USER_AGENT = "BazarrProviderHub/1.0"
 
 LANGUAGE_SLUGS = {
     "abk": {"alpha2": "ab", "slug": "abkhazian"},
