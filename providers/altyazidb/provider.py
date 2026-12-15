@@ -24,7 +24,7 @@ logger = logging.getLogger(__name__)
 PROVIDER_ID = "altyazidb"
 SITE_URL = "https://altyazidb.com"
 SERVER_URL = "https://altyazidb.com/api/v1"
-USER_AGENT = "Bazarr"
+USER_AGENT = "BazarrProviderHub/1.0"
 HTTP_TIMEOUT_SECONDS = 30
 # The API caps a search page at 20 results. Paging is deliberately shallow so
 # library-wide scans stay within rate limits.

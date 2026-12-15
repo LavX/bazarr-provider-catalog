@@ -56,7 +56,7 @@ SUPPORTED_LANGUAGES = {
     "eng": "en",
 }
 ALPHA2_TO_ALPHA3 = {"el": "ell", "gr": "ell", "en": "eng"}
-USER_AGENT = "Subliminal/2.1 BazarrProviderHub"
+USER_AGENT = "BazarrProviderHub/1.0"
 
 _ROW_RE = re.compile(rb"<tr\b[^>]*>(?P<body>.*?)</tr>", re.I | re.S)
 _CELL_RE = re.compile(rb"<td\b(?P<attrs>[^>]*)>(?P<body>.*?)</td>", re.I | re.S)

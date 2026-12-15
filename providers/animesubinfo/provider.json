@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "92e38206349cfc1e82bc8c4e0d898f96bd47f7791b582ee8de730877bf1ea0bb",
+  "bundle_sha256": "945a6570b86406f04985f34dcd8a426e911fe5cd46ab23df9b72ba279c935b08",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -22,7 +22,7 @@
   "entry_class": "AnimeSubInfoProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "d9dad2f4c39781855388284f85edcab8724d64ed6db920c0e029297931bbd064"
+    "provider.py": "8fade1a79302e9ec2faa9ca3a8a15140827b3a169e4b3525b7673ae3a73f47ae"
   },
   "languages": [
     "pol"
@@ -44,5 +44,5 @@
     "movie",
     "episode"
   ],
-  "version": "0.1.4"
+  "version": "0.1.5"
 }

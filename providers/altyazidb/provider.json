@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "950df353e14fa9adad9b6f1db7b9c83279175006471fcf7c7ed83e43b92a13b0",
+  "bundle_sha256": "49f03965321206389a62c17d277d082c3adb0280f1dec280240d425d235d2857",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -32,7 +32,7 @@
   "entry_class": "AltyaziDBProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "77ff2ee7869eacd0b4699b59cb80a6251ec6d84c64014a6f898ccc868f09e6af"
+    "provider.py": "7aab276e790c13451c72a259844285d51eabc3d80fd2d8d831c81ab6ca791aa9"
   },
   "languages": [
     "eng",
@@ -57,5 +57,5 @@
     "movie",
     "episode"
   ],
-  "version": "0.1.0"
+  "version": "0.1.1"
 }
