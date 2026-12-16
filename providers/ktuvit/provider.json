@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "4e139f8c339f9fb0778b474c936aec8888cec219d886d1e3ff7f9dfa1c6c7004",
+  "bundle_sha256": "76bb4d46f997daa93287eb31b5c8b083556f4046be6d821c07619c54553abff6",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -32,7 +32,7 @@
   "entry_class": "KtuvitProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "6eb0973e83e5deaeac0821ae31afadcf6e9c9889f91ed8da758e1051b6830531"
+    "provider.py": "55824c672ce035c7bcbbc28b8947a84a382d0f3d31aeb98375be4a995116a8d9"
   },
   "languages": [
     "heb"
@@ -57,5 +57,5 @@
     "movie",
     "episode"
   ],
-  "version": "0.1.4"
+  "version": "0.1.5"
 }

@@ -620,6 +620,130 @@ class KtuvitTransportRetryTests(unittest.TestCase):
         self.assertEqual(len(self.sleeps), self.mod.RETRY_MAX_ATTEMPTS - 1)
 
 
+class KtuvitHtmlParsingTests(unittest.TestCase):
+    def setUp(self):
+        self.mod = _load_provider_module()
+
+    def test_movie_subtitles_survive_self_closing_void_tags_and_head_meta(self):
+        html = b"""<!DOCTYPE html>
+        <html>
+          <head>
+            <meta charset="utf-8" />
+            <link rel="stylesheet" href="/site.css" />
+          </head>
+          <body>
+            <table id="subtitlesList"><tbody><tr>
+              <td><div>Some.Release.1080p<br /></div><div><img src="x.gif" class="reportSubtitle" /></div></td>
+              <td>srt</td><td>90 KB</td><td>23/02/2020</td><td>1686</td>
+              <td><a data-subtitle-id="ABC123"></a></td>
+            </tr></tbody></table>
+          </body>
+        </html>"""
+
+        subtitles = self.mod.parse_movie_subtitles(html)
+
+        self.assertEqual(
+            subtitles,
+            [{"subtitle_id": "ABC123", "release_info": "Some.Release.1080p"}],
+        )
+
+    def test_movie_subtitles_exclude_small_uploader_notes_and_survive_stray_end_tags(self):
+        html = b"""
+        <table id="subtitlesList">
+          <thead><tr><th>Release</th><th>Type</th><th>Size</th><th>Date</th><th>DL</th><th>Link</th></tr></thead>
+          <tbody>
+            <tr>
+              <td>
+                <div style="float:right;">
+                  Coco.2017.1080p.BluRay.x264-GROUP<br />
+                  <small>Uploaded by Alice - synced notes</small>
+                </div>
+                <div style="float:left;">
+                  <img src="/images/errorIcon.gif" class="reportSubtitle" />
+                </div>
+                </span></b>
+              </td>
+              <td>srt</td><td>90 KB</td><td>23/02/2020</td><td>1686</td>
+              <td><a data-subtitle-id="SUB101"></a></td>
+            </tr>
+            <tr>
+              <td>
+                <div><img src="/images/icon.gif" /></div>
+                <div class="subName"><span>Coco.2017.WEB-DL.x264-TEAM</span><small>Bob</small></div>
+              </td>
+              <td>srt</td><td>85 KB</td><td>24/02/2020</td><td>420</td>
+              <td><a data-subtitle-id="SUB102"></a></td>
+            </tr>
+            <tr>
+              <td>
+                <div>Coco.2017.720p.HDTV<br />Extra trailing note</div>
+              </td>
+              <td>srt</td><td>70 KB</td><td>25/02/2020</td><td>100</td>
+              <td><a data-subtitle-id="SUB103"></a></td>
+            </tr>
+          </tbody>
+        </table>"""
+
+        subtitles = self.mod.parse_movie_subtitles(html)
+
+        self.assertEqual(
+            subtitles,
+            [
+                {"subtitle_id": "SUB101", "release_info": "Coco.2017.1080p.BluRay.x264-GROUP"},
+                {"subtitle_id": "SUB102", "release_info": "Coco.2017.WEB-DL.x264-TEAM"},
+                {"subtitle_id": "SUB103", "release_info": "Coco.2017.720p.HDTV"},
+            ],
+        )
+
+    def test_episode_subtitles_survive_void_tags_stray_end_tags_and_subtitle_id_attr(self):
+        html = b"""
+        <tr>
+          <td>
+            <div>Example.Show.S01E02.1080p.WEB-DL-GROUP<br /><small>Credit: User1</small></div>
+            <div><img src="/images/errorIcon.gif" class="reportSubtitle" /></div>
+            </span>
+          </td>
+          <td>srt</td><td>42 KB</td><td>01/03/2020</td><td>512</td>
+          <td><input data-sub-id="EP101" /></td>
+        </tr>
+        <tr>
+          <td>
+            <div>Example.Show.S01E02.720p.HDTV-TEAM<br /><small>Credit: User2</small></div>
+            <div><img src="/images/errorIcon.gif" class="reportSubtitle" /></div>
+          </td>
+          <td>srt</td><td>39 KB</td><td>02/03/2020</td><td>300</td>
+          <td><a data-subtitle-id="EP102"></a></td>
+        </tr>"""
+
+        subtitles = self.mod.parse_episode_subtitles(html)
+
+        self.assertEqual(
+            subtitles,
+            [
+                {"subtitle_id": "EP101", "release_info": "Example.Show.S01E02.1080p.WEB-DL-GROUP"},
+                {"subtitle_id": "EP102", "release_info": "Example.Show.S01E02.720p.HDTV-TEAM"},
+            ],
+        )
+
+    def test_episode_placeholder_row_returns_empty(self):
+        html = '<tr><td colspan="6">\u05d0\u05d9\u05df \u05db\u05ea\u05d5\u05d1\u05d9\u05d5\u05ea</td></tr>'.encode("utf-8")
+        self.assertEqual(self.mod.parse_episode_subtitles(html), [])
+
+    def test_movie_release_info_preserves_text_across_html_source_newlines(self):
+        html = b"""
+        <table id="subtitlesList"><tbody><tr>
+          <td><div>Example.Movie.2024
+            1080p.BluRay-GROUP<br /><small>Uploaded by Alice</small></div></td>
+          <td>srt</td><td>90 KB</td><td>23/02/2020</td><td>1686</td>
+          <td><a data-subtitle-id="NL1"></a></td>
+        </tr></tbody></table>"""
+
+        self.assertEqual(
+            self.mod.parse_movie_subtitles(html),
+            [{"subtitle_id": "NL1", "release_info": "Example.Movie.2024 1080p.BluRay-GROUP"}],
+        )
+
+
 def socket_timeout_error():
     import socket
 

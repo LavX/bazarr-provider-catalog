@@ -596,5 +596,50 @@ class KaragargaAttachmentSafetyTests(unittest.TestCase):
         self.assertEqual(base64.b64decode(result["content_b64"]), b"WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHello\n")
 
 
+class KaragargaHtmlParserTests(unittest.TestCase):
+    def setUp(self):
+        self.mod = _load_provider_module()
+
+    def test_search_and_forum_parsers_survive_self_closing_void_and_stray_end_tags(self):
+        search_html = b"""<!DOCTYPE html>
+        <html>
+          <head><meta charset="utf-8" /><link rel="stylesheet" href="/kg.css" /></head>
+          <body>
+            <table cellspacing="5">
+              <tr>
+                <td><img src="/icon.gif" />1<br /></span></td>
+                <td>Dune (2021)</td>
+                <td></td><td></td><td></td>
+                <td>English</td>
+                <td></td><td></td><td></td>
+                <td class="approved"><a href="https://forum.karagarga.in/topic/123-dune/">approved forum</a></td>
+                <td></td>
+              </tr>
+            </table>
+          </body>
+        </html>"""
+        forum_html = b"""<!DOCTYPE html>
+        <html>
+          <head><meta charset="utf-8" /></head>
+          <body>
+            <div class="post entry-content">
+              <li class="attachment">
+                <img src="/attach.gif" /><br /></span>
+                <span class="desc lighter">27 downloads</span>
+                <a href="https://forum.karagarga.in/download/file.php?id=best"><strong>Dune.2021.BluRay-GROUP</strong></a>
+              </li>
+            </div>
+          </body>
+        </html>"""
+
+        topics = self.mod.parse_search_page(search_html, 2021)
+        attachments = self.mod.parse_forum_page(forum_html)
+
+        self.assertEqual(topics, ["https://forum.karagarga.in/topic/123-dune/"])
+        self.assertEqual(len(attachments), 1)
+        self.assertEqual(attachments[0]["downloads"], 27)
+        self.assertEqual(attachments[0]["release_info"], "Dune.2021.BluRay-GROUP")
+
+
 if __name__ == "__main__":
     unittest.main()

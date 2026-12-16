@@ -851,5 +851,53 @@ class Addic7edTransportRetryTests(unittest.TestCase):
         )
 
 
+class Addic7edHtmlParserTests(unittest.TestCase):
+    def setUp(self):
+        self.mod = _load_provider_module()
+
+    def test_episode_and_show_parsers_survive_self_closing_void_and_stray_end_tags(self):
+        shows_html = b"""<!DOCTYPE html>
+        <html>
+          <head><meta charset="utf-8" /><link rel="stylesheet" href="/s.css" /></head>
+          <body>
+            <table>
+              <tr><td class="version"><img src="/icon.gif" /><h3><a href="/show/123">Example Show (2020)</a></h3></span></td></tr>
+            </table>
+          </body>
+        </html>"""
+        episodes_html = b"""<!DOCTYPE html>
+        <html>
+          <head><meta charset="utf-8" /></head>
+          <body>
+            <table>
+              <tr class="epeven">
+                <td>1<br /></td>
+                <td>2</td>
+                <td><img src="/ep.gif" /><a href="/serie/Example_Show/1/2/Pilot">Pilot</a></span></td>
+                <td>English</td>
+                <td>WEB-DL+GROUP<br /></td>
+                <td>Completed</td>
+                <td><img src="/hi.png" />HI</td>
+                <td></td>
+                <td></td>
+                <td><a href="/updated/1/2/123">Download</a></td>
+              </tr>
+            </table>
+          </body>
+        </html>"""
+
+        shows = self.mod.parse_show_ids(shows_html)
+        rows = self.mod.parse_episode_rows(
+            episodes_html,
+            "Example Show",
+            {"kind": "episode", "series": "Example Show", "season": 1, "episode": 2},
+        )
+
+        self.assertEqual(shows.get("example show 2020"), "123")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["download_link"], "updated/1/2/123")
+        self.assertEqual(rows[0]["release_info"], "WEB-DL,GROUP")
+
+
 if __name__ == "__main__":
     unittest.main()
