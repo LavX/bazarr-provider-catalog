@@ -729,6 +729,20 @@ class KtuvitHtmlParsingTests(unittest.TestCase):
         html = '<tr><td colspan="6">\u05d0\u05d9\u05df \u05db\u05ea\u05d5\u05d1\u05d9\u05d5\u05ea</td></tr>'.encode("utf-8")
         self.assertEqual(self.mod.parse_episode_subtitles(html), [])
 
+    def test_movie_release_info_preserves_text_across_html_source_newlines(self):
+        html = b"""
+        <table id="subtitlesList"><tbody><tr>
+          <td><div>Example.Movie.2024
+            1080p.BluRay-GROUP<br /><small>Uploaded by Alice</small></div></td>
+          <td>srt</td><td>90 KB</td><td>23/02/2020</td><td>1686</td>
+          <td><a data-subtitle-id="NL1"></a></td>
+        </tr></tbody></table>"""
+
+        self.assertEqual(
+            self.mod.parse_movie_subtitles(html),
+            [{"subtitle_id": "NL1", "release_info": "Example.Movie.2024 1080p.BluRay-GROUP"}],
+        )
+
 
 def socket_timeout_error():
     import socket

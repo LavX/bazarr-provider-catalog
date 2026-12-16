@@ -391,7 +391,10 @@ def _collect_release_parts(node, parts):
 
 def _collect_release_item(item, parts):
     if isinstance(item, str):
-        return _append_release_text(item, parts)
+        cleaned = " ".join(item.split())
+        if cleaned:
+            parts.append(cleaned)
+        return False
     if item.tag == "small":
         return False
     if item.tag == "br":
@@ -401,16 +404,6 @@ def _collect_release_item(item, parts):
             _collect_release_parts(item, parts)
         return bool(parts)
     return _collect_release_parts(item, parts)
-
-
-def _append_release_text(text, parts):
-    lines = text.splitlines()
-    for line in lines:
-        cleaned = " ".join(line.split())
-        if cleaned:
-            parts.append(cleaned)
-            return len(lines) > 1
-    return False
 
 
 def _candidate(item, video, is_movie):
@@ -520,9 +513,7 @@ class _TreeBuilder(HTMLParser):
 
     def handle_endtag(self, tag):
         wanted = tag.lower()
-        if wanted in self.VOID_TAGS:
-            return
-        if not any(node.tag == wanted for node in self.stack[1:]):
+        if wanted in self.VOID_TAGS or not any(node.tag == wanted for node in self.stack[1:]):
             return
         while len(self.stack) > 1:
             node = self.stack.pop()

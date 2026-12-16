@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "df9b9844ca500d0b25da9a25bda942fd5a8466ba2fefc4cbb61633c732e46f46",
+  "bundle_sha256": "8b3fd03911f3780b75024ccb2d29440ca7d70118d7127974da5b66281ad7fa9f",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -38,7 +38,7 @@
   "entry_class": "CinemaZProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "7f9e852bfab277aef83af7e8a2b265241ae8a858c168ac6715428b05ccc4729f"
+    "provider.py": "0d9740cd777060354db52e1f48ee9ba05ef58395b8c12283a2ed2de231198a85"
   },
   "languages": [
     "aar",

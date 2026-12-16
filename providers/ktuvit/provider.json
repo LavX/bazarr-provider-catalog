@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "947510eddb08e99166a2800ed3c0b59264aa975f6401d1aeb4b70b8724f12d13",
+  "bundle_sha256": "76bb4d46f997daa93287eb31b5c8b083556f4046be6d821c07619c54553abff6",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -32,7 +32,7 @@
   "entry_class": "KtuvitProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "8f3b52af9dc316e8c822c5a3c8da7cfe5e3427495a11032812ff6876b148338a"
+    "provider.py": "55824c672ce035c7bcbbc28b8947a84a382d0f3d31aeb98375be4a995116a8d9"
   },
   "languages": [
     "heb"

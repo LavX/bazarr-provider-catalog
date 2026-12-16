@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "5600378ea44a9f8c1b57a2dcdbd7c5dda3094baf7d5751b6186a26e45bbbff03",
+  "bundle_sha256": "216c6742880fd961260130941b35f136fda8ac97133dd4a8bc68bcf7eba0099b",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -53,7 +53,7 @@
   "entry_class": "KaragargaProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "bbe5d48a86ca852ab05b0c4c2861dd350dadfb99d12fce99baedc72f5dc94a95"
+    "provider.py": "0df5488acc21c571666ee8cf4a6d231704b40730d38a557b7781c37d2d4244c7"
   },
   "languages": [
     "eng"

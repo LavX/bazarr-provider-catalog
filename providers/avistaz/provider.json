@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "c17500b242e824aa9de5c12fff61edf7bf0896ede3455525b7fb9d19df6c0113",
+  "bundle_sha256": "8a3cef8f40a86f6f9cad864e8f801f221f85d286985275aa94787a9909c60cac",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -38,7 +38,7 @@
   "entry_class": "AvistazProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "c7bfbd3b074b680467ce02d7d68a77f59fbf724aa2ca0a4bda317d63fa2d3d1a"
+    "provider.py": "b37a33ea6b61b819cd16cf56bb1af1a8b8e999747f4532af09fc2b21ee4150ba"
   },
   "languages": [
     "aar",
