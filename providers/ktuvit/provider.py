@@ -359,18 +359,58 @@ def _parse_subtitle_row(row, movie):
     cells = row.direct_children("td")
     if len(cells) < 6:
         return None
-    release_info = cells[0].text().strip()
+    release_info = _extract_release_info(cells[0])
     if not release_info:
         return None
-    id_attr = "data-subtitle-id" if movie else "data-sub-id"
+    id_attrs = ("data-subtitle-id", "data-sub-id") if movie else ("data-sub-id", "data-subtitle-id")
     subtitle_id = None
     for node in cells[5].descendants_any({"a", "input"}):
-        if node.attrs.get(id_attr):
-            subtitle_id = node.attrs[id_attr]
+        for attr in id_attrs:
+            if node.attrs.get(attr):
+                subtitle_id = node.attrs[attr]
+                break
+        if subtitle_id:
             break
     if not subtitle_id:
         return None
     return {"subtitle_id": subtitle_id, "release_info": release_info}
+
+
+def _extract_release_info(cell):
+    parts = []
+    _collect_release_parts(cell, parts)
+    return " ".join(parts).strip()
+
+
+def _collect_release_parts(node, parts):
+    for item in node.contents:
+        if _collect_release_item(item, parts):
+            return True
+    return False
+
+
+def _collect_release_item(item, parts):
+    if isinstance(item, str):
+        return _append_release_text(item, parts)
+    if item.tag == "small":
+        return False
+    if item.tag == "br":
+        return bool(parts)
+    if item.tag == "div":
+        if not parts:
+            _collect_release_parts(item, parts)
+        return bool(parts)
+    return _collect_release_parts(item, parts)
+
+
+def _append_release_text(text, parts):
+    lines = text.splitlines()
+    for line in lines:
+        cleaned = " ".join(line.split())
+        if cleaned:
+            parts.append(cleaned)
+            return len(lines) > 1
+    return False
 
 
 def _candidate(item, video, is_movie):
@@ -428,9 +468,15 @@ class _Node:
         self.attrs = {key: value for key, value in (attrs or [])}
         self.children = []
         self.data = []
+        self.contents = []
 
     def append(self, child):
         self.children.append(child)
+        self.contents.append(child)
+
+    def append_text(self, text):
+        self.data.append(text)
+        self.contents.append(text)
 
     def text(self):
         parts = list(self.data)
@@ -474,6 +520,10 @@ class _TreeBuilder(HTMLParser):
 
     def handle_endtag(self, tag):
         wanted = tag.lower()
+        if wanted in self.VOID_TAGS:
+            return
+        if not any(node.tag == wanted for node in self.stack[1:]):
+            return
         while len(self.stack) > 1:
             node = self.stack.pop()
             if node.tag == wanted:
@@ -482,7 +532,7 @@ class _TreeBuilder(HTMLParser):
     def handle_data(self, data):
         text = html.unescape(data).strip()
         if text:
-            self.stack[-1].data.append(text)
+            self.stack[-1].append_text(text)
 
 
 def _parse_html(body):

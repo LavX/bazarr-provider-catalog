@@ -608,5 +608,37 @@ class AnimeKalesiTransportRetryTests(unittest.TestCase):
         self.assertLessEqual(self.mod._retry_delay(20), self.mod.RETRY_BACKOFF_CAP_SECONDS)
 
 
+class AnimeKalesiHtmlEdgeCaseTests(unittest.TestCase):
+    def setUp(self):
+        self.mod = _load_provider_module()
+
+    def test_links_inside_container_ignore_unclosed_void_and_stray_end_tags(self):
+        html = b"""<html><body><table>
+          <tr>
+            <td id="bolumler">
+              <img src="/bullet.png"><br></span>
+              <a href="bolumler-347-jujutsu-kaisen-2.html">Jujutsu Kaisen 2</a>
+            </td>
+          </tr>
+          <tr>
+            <td id="other">
+              <a href="bolumler-999-leaked.html">Leaked Outside Cell</a>
+            </td>
+          </tr>
+        </table></body></html>"""
+
+        rows = self.mod.parse_series_index(html)
+
+        self.assertEqual(
+            rows,
+            [
+                {
+                    "title": "Jujutsu Kaisen 2",
+                    "url": "https://www.animekalesi.com/bolumler-347-jujutsu-kaisen-2.html",
+                }
+            ],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

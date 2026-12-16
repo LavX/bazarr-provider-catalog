@@ -471,5 +471,53 @@ class TransportRetryTests(unittest.TestCase):
         self.assertEqual(len(self.sleeps), 2)
 
 
+class SubtitulamosHtmlEdgeCaseTests(unittest.TestCase):
+    def setUp(self):
+        self.mod = _load_provider_module()
+
+    def test_parsers_ignore_unclosed_void_and_stray_end_tags_inside_containers(self):
+        show_html = b"""<html><body>
+          <nav id="episode-choices">
+            <img src="/icon.png"><br></span>
+            <a class="choice" href="/shows/101/seasons/1/episodes/1">Episode 1</a>
+          </nav>
+          <a href="/shows/101/seasons/1/episodes/99">Episode 99</a>
+        </body></html>"""
+        episode_html = b"""<html><body>
+          <section id="episode-name">
+            <img src="/title.png"><br></span>
+            <h3>Pilot</h3>
+          </section>
+          <h3>Ignored Heading</h3>
+          <article class="language-container">
+            <div class="language-name">English</div>
+            <div class="version-container">
+              <img src="/flag.png"><br></span>
+              <p class="text tiny spaced bold">WEB-DL.x264-NTb</p>
+              <a href="/download/101/s01e01/en">
+                <div class="download-button">Download</div>
+              </a>
+            </div>
+            <div class="version-container">
+              <p class="text tiny spaced bold">HDTV.x264-LOL</p>
+              <a href="/download/101/s01e01/en-2">
+                <div class="download-button">Download</div>
+              </a>
+            </div>
+          </article>
+        </body></html>"""
+
+        choices = self.mod.parse_choice_links(show_html, "episode-choices")
+        rows = self.mod.parse_episode_page(
+            episode_html,
+            [{"alpha3": "eng", "alpha2": "en"}],
+            self.mod.BASE_URL + "/shows/101/seasons/1/episodes/1",
+        )
+
+        self.assertEqual([choice["number"] for choice in choices], [1])
+        self.assertEqual([row["title"] for row in rows], ["pilot", "pilot"])
+        self.assertEqual([row["release_info"] for row in rows], ["WEB-DL.x264-NTb", "HDTV.x264-LOL"])
+
+
 if __name__ == "__main__":
     unittest.main()
