@@ -567,6 +567,46 @@ class Subs4SeriesParserTests(unittest.TestCase):
         self.assertFalse(holds("Showname S01 1080p BluRay", 2, 1))
         self.assertFalse(holds("Showname S01E05 HDTV", 1, 5))
 
+    def test_an_episode_0_with_an_episode_title_is_one_episode_not_a_pack(self):
+        # Seen live on The Big Bang Theory's season 2 listing in December 2026: episodes 12 and
+        # 13, filed under episode 0 with their titles, and one without a title.
+        for release in (
+            "Showname S02E0- - Killer Robot Instability - HDTV FQM",
+            "Showname S02E0- - Friendship Algorithm - NoTV",
+        ):
+            with self.subTest(release=release):
+                self.assertEqual(self.mod.pack_seasons(release), set())
+                self.assertFalse(self.mod.pack_holds(release, 2, 4))
+        # Without a title, or with one that names the season, it is still a pack.
+        for release in (
+            "Showname S02E0(HDTV XviD) - - hdtv xvid",
+            "Showname S02E0 -  - 1080p-GRP",
+            "Showname S02E0Preview - - 720p HDTV",
+            "Showname S02E0 - Complete Season - HDTV",
+            "Showname S02E0 - Season 2 - HDTV",
+            "Showname S02E0 - Episodes 1-10 - HDTV",
+        ):
+            with self.subTest(release=release):
+                self.assertEqual(self.mod.pack_seasons(release), {2})
+                self.assertTrue(self.mod.pack_holds(release, 2, 4))
+
+    def test_derive_matches_tells_an_episode_0_by_its_title(self):
+        release = {"release_info": "Showname S02E0- - Killer Robot Instability - HDTV FQM"}
+        video = {"series": "Showname", "season": 2, "episode": 12}
+        # Articles aside, the episode's own title.
+        for title in ("The Killer Robot Instability", "Killer Robot Instability", "killer-robot instability"):
+            with self.subTest(title=title):
+                matches = self.mod.derive_matches({**video, "title": title}, release, show_matched=True)
+                self.assertTrue({"series", "season", "episode"}.issubset(matches))
+        self.assertTrue({"season", "episode"}.issubset(self.mod.derive_matches({**video, "episode_title": "The Killer Robot Instability"}, release)))
+        # Another title, part of it, or none: no episode.
+        for title in ("The Griffin Equivalency", "The Killer Robot", "Robot Killer Instability", None):
+            with self.subTest(title=title):
+                self.assertNotIn("episode", self.mod.derive_matches({**video, "episode": 4, "title": title}, release))
+        # An untitled episode 0 is told by no title.
+        pack = {"release_info": "Showname S02E0 - - 1080p-GRP"}
+        self.assertNotIn("episode", self.mod.derive_matches({**video, "title": "1080p GRP"}, pack))
+
     def test_listing_pages_to_read_keeps_the_last_page_past_the_cap(self):
         self.assertEqual(self.mod._listing_pages_to_read(_listing_html([])), [])
         self.assertEqual(self.mod._listing_pages_to_read(_listing_html([], last_page=1)), [1])
@@ -1699,8 +1739,8 @@ class Subs4SeriesProviderTests(unittest.TestCase):
     SHOWNAME_EPISODE_URL = "https://www.subs4series.com/tv-series/showname/s20a8bc7f2d/season-1/episode-1"
     SHOWNAME_LISTING_URL = "https://www.subs4series.com/tv-series/showname/s20a8bc7f2d/season-1"
 
-    def _showname_search(self, listing_pages, episode_rows=(("Showname S01E01 - Pilot - HDTV", "sae63f4455"),), episode_page=None, episode=1):
-        """Search Showname S01E<episode>; episode_page, when given, replaces the episode page (a body or an error)."""
+    def _showname_search(self, listing_pages, episode_rows=(("Showname S01E01 - Pilot - HDTV", "sae63f4455"),), episode_page=None, episode=1, title=None):
+        """Search Showname S01E<episode>, titled title; episode_page, when given, replaces the episode page (a body or an error)."""
         provider = self.mod.Subs4SeriesProvider()
         calls = []
         episode_url = self.SHOWNAME_EPISODE_URL.replace("/episode-1", f"/episode-{episode}")
@@ -1721,6 +1761,8 @@ class Subs4SeriesProviderTests(unittest.TestCase):
 
         provider._http_get = stub
         video = {"kind": "episode", "series": "Showname", "season": 1, "episode": episode, "release_group": "GRP", "source": "Blu-Ray"}
+        if title:
+            video["title"] = title
         results = provider.search(video, [{"alpha3": "ell", "alpha2": "el"}], {})
         return {item["release_info"]: item for item in results}, calls
 
@@ -1873,6 +1915,35 @@ class Subs4SeriesProviderTests(unittest.TestCase):
         self.assertEqual(pack["provider_payload"]["page_link"], self.SHOWNAME_LISTING_URL)
         self.assertIn(".s01e01.", pack["filename"])
         self.assertEqual(results["Showname S01E0 - - 1080p-GRP"]["score"], 100)
+
+    def test_search_takes_an_episode_filed_under_episode_0_only_for_its_title(self):
+        # Episodes 12 and 13 filed under episode 0 with their titles, beside an untitled pack.
+        listing = {
+            self.SHOWNAME_LISTING_URL: _listing_html(
+                [
+                    ("Showname S01E0- - Killer Robot Instability - HDTV FQM", "s05880ff29"),
+                    ("Showname S01E0- - Friendship Algorithm - NoTV", "sbe8ab79d4"),
+                    ("Showname S01E0 -  - 1080p-GRP", "saf95977f9"),
+                ]
+            )
+        }
+
+        results, _calls = self._showname_search(listing, title="The Griffin Equivalency")
+        self.assertEqual(set(results), {"Showname S01E01 - Pilot - HDTV", "Showname S01E0 - - 1080p-GRP"})
+
+        # Episode 12 gets its own subtitle, scored as the episode and downloaded as one, not
+        # as a pack: the archive holds that episode alone.
+        results, _calls = self._showname_search(listing, episode=12, title="The Killer Robot Instability")
+        self.assertEqual(
+            set(results),
+            {"Showname S01E01 - Pilot - HDTV", "Showname S01E0- - Killer Robot Instability - HDTV FQM", "Showname S01E0 - - 1080p-GRP"},
+        )
+        episode = results["Showname S01E0- - Killer Robot Instability - HDTV FQM"]
+        self.assertTrue({"series", "season", "episode"}.issubset(episode["matches"]))
+        self.assertEqual(episode["score"], 100)
+        self.assertNotIn("season_pack", episode["provider_payload"])
+        self.assertEqual(episode["provider_payload"]["episode"], 12)
+        self.assertIs(results["Showname S01E0 - - 1080p-GRP"]["provider_payload"]["season_pack"], True)
 
     def test_search_scores_a_pack_filed_under_the_episode_itself_but_downloads_it_as_the_episode(self):
         results, _calls = self._showname_search(

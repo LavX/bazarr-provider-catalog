@@ -6316,7 +6316,7 @@
       "manifest": {
         "anti_captcha": true,
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "07919793a07309b135f3c03ec646f170c317d5384b36a08901f7ef0d422686cc",
+        "bundle_sha256": "1740b736cfdbac7c37913316fa8b3568708aec23e5964df27d6ed7b6d14aa7aa",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -6659,7 +6659,7 @@
         "entry_class": "Subs4SeriesProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "10250ecd08d8454ffed1455b0c47a387a54f88d9f1911164b0f89a3d1cb59505"
+          "provider.py": "096376f5076c986fc957d4675db9239aa0e265da94f91e259e7dbd7c969ec620"
         },
         "flaresolverr": true,
         "languages": [
@@ -6685,7 +6685,7 @@
         "supported_media": [
           "episode"
         ],
-        "version": "0.3.3"
+        "version": "0.3.4"
       }
     },
     {

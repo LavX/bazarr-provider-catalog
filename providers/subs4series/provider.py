@@ -122,6 +122,10 @@ _EPISODE_RANGE_WORDS_RES = (
 )
 # A miniseries name that says it holds every episode: "(All Episodes)", "Complete Season".
 _WHOLE_SEASON_RE = re.compile(r"\b(?:all episodes|(?:complete|full) season)\b")
+# The episode title of a name filed under episode 0, on the raw name: "S02E0- - Killer Robot
+# Instability - HDTV FQM". A pack has none, "S01E0 - - 1080p-GRP" or "S01E0Preview - - 720p".
+_EPISODE_ZERO_TITLE_RE = re.compile(r"\bs0*\d{1,2} ?e0+(?:[^\s\d]\S*)?\s+-\s+(?P<title>[^\s-].*?)(?:\s+-\s+.*)?$", re.I)
+_TITLE_ARTICLES = frozenset({"the", "a", "an"})
 # The rest of a double episode, "S01E24-25", "Episode24,25" or "S04E01E02", or of an episode
 # range, "S01E01-E10", "S01E01-S01E10", "1x01-1x10" or "S1x01-11". This one runs on the raw
 # lowercased name. The marker before the first number must start a word or follow the season
@@ -754,8 +758,9 @@ def derive_matches(video, item, show_matched=False, season_pack=False):
     else:
         if video_season is not None and season == video_season:
             matches.append("season")
-        # A double episode, "S01E24-25", is a subtitle of both.
-        if video_episode is not None and video_episode in episodes:
+        # A double episode, "S01E24-25", is a subtitle of both. One filed under episode 0
+        # with its title is the episode of that title.
+        if video_episode is not None and (video_episode in episodes or _names_episode_by_title(release, video)):
             matches.append("episode")
     title_tokens = _tokens(video.get("title"))
     if title_tokens and all(token in normalized.split() for token in title_tokens):
@@ -863,10 +868,12 @@ class Subs4SeriesProvider:
                 # there is as often the episode's own subtitle.
                 add(item, episode_url, season_pack=pack_holds(item["release_info"], season, episode))
         # An episode page lists only the subtitles filed under that episode. The other season
-        # packs are on the season listing; the host takes the episode out of the pack.
+        # packs are on the season listing; the host takes the episode out of the pack. The
+        # episode itself can be there too, filed under episode 0 with its title: that one is
+        # downloaded as the episode's subtitle, not as a pack.
         for _url, _year, _items, _exact, show_path in selected:
             try:
-                listing_url, items = self._season_packs(show_path, season, episode, config, listings.get(show_path))
+                listing_url, items = self._season_packs(show_path, season, episode, config, listings.get(show_path), video)
             except (APIThrottled, CloudflareBlockedError, ServiceUnavailable) as error:
                 # The listing only adds packs: keep what was found rather than lose it all.
                 if not results:
@@ -874,7 +881,8 @@ class Subs4SeriesProvider:
                 logger.warning("subs4series stopped reading season listings: %s", error)
                 break
             for item in items:
-                add(item, listing_url, season_pack=True, from_listing=True)
+                pack = pack_holds(item["release_info"], season, episode)
+                add(item, listing_url, season_pack=pack, from_listing=pack)
         return sorted(results, key=lambda result: result["score"], reverse=True)
 
     def select_archive_member(self, provider_payload, language, members, config):
@@ -886,11 +894,12 @@ class Subs4SeriesProvider:
         member, decision = pick_pack_member(members, provider_payload or {})
         return {"member": member, "decision": decision}
 
-    def _season_packs(self, show_path, season, episode, config, first_page=None):
+    def _season_packs(self, show_path, season, episode, config, first_page=None, video=None):
         """(listing_url, rows) for the season packs on a show's season listing that hold the episode.
 
         first_page is the listing's first page when the search already read it. A page that
-        cannot be read ends the listing with the packs found so far.
+        cannot be read ends the listing with the packs found so far. With the video, the rows
+        also take the episode itself when the site filed it under episode 0 with its title.
         """
         listing_url = _season_url(show_path, season)
         if not listing_url:
@@ -899,12 +908,12 @@ class Subs4SeriesProvider:
             first_page = self._listing_page(listing_url, BASE_URL, config)
             if first_page is None:
                 return listing_url, []
-        packs = _season_pack_rows(first_page, season, episode)
+        packs = _season_pack_rows(first_page, season, episode, video)
         for page in _listing_pages_to_read(first_page):
             page_text = self._listing_page(f"{listing_url}/p-{page}", listing_url, config)
             if page_text is None:
                 break
-            packs.extend(_season_pack_rows(page_text, season, episode))
+            packs.extend(_season_pack_rows(page_text, season, episode, video))
         return listing_url, packs
 
     def _listing_page(self, url, referer, config):
@@ -1595,11 +1604,14 @@ def pack_seasons(release):
     episode 0) are packs of season 1, "Showname S01-S03" of seasons 1 to 3, and
     "Showname S01E01-E10" a pack of part of season 1. A name with one or two episodes, such
     as "Showname S01E24-25", "Showname Season1-Episode12" or "Showname Season 1 - 05", is
-    not a pack.
+    not a pack, nor is an episode 0 with an episode title, "Showname S02E0- - Killer Robot
+    Instability - HDTV": that is one episode filed without its number.
     """
     season, episodes = _season_episodes(release)
     if season is not None:
-        return {season} if episodes == (0,) or len(episodes) > 2 else set()
+        if episodes == (0,):
+            return set() if _episode_zero_title(release) else {season}
+        return {season} if len(episodes) > 2 else set()
     text = (_coerce_text(release) or "").lower()
     for pattern in _SEASON_RANGE_RES:
         seasons = pattern.search(text)
@@ -1631,8 +1643,57 @@ def pack_holds(release, season, episode):
     return False
 
 
-def _season_pack_rows(text, season, episode):
-    return [item for item in parse_episode_page(text) if pack_holds(item["release_info"], season, episode)]
+def _episode_zero_title(release):
+    """The episode title of a single episode the site files under episode 0, or None.
+
+    The site names a subtitle "Showname S01E05 - Episode Title - Release". Under episode 0,
+    an episode whose number the uploader left out keeps its title: "Showname S02E0- - Killer
+    Robot Instability - HDTV FQM" is season 2's episode 12. A pack there has no title,
+    "Showname S01E0 - - 1080p-GRP", or one that names the season, "Complete Season".
+    """
+    text = _coerce_text(release) or ""
+    if _season_episodes(text)[1] != (0,):
+        return None
+    match = _EPISODE_ZERO_TITLE_RE.search(text)
+    if not match:
+        return None
+    title = match.group("title").strip()
+    if (
+        not _tokens(title)
+        or _WHOLE_SEASON_RE.search(_normalize(title))
+        or pack_seasons(title)
+        or _season_episodes(title)[1]
+    ):
+        return None
+    return title
+
+
+def _names_episode_by_title(release, video):
+    """True when an episode 0 with a title is the video's episode, told by its title alone.
+
+    "Killer Robot Instability" is "The Killer Robot Instability": articles aside, the words
+    must be the same and in the same order, since the name gives no episode number to check.
+    """
+    title = _episode_zero_title(release)
+    if not title:
+        return False
+    video = video or {}
+    wanted = _title_words(video.get("episode_title") or video.get("title"))
+    return bool(wanted) and _title_words(title) == wanted
+
+
+def _title_words(value):
+    return [token for token in _tokens(value) if token not in _TITLE_ARTICLES]
+
+
+def _season_pack_rows(text, season, episode, video=None):
+    """The rows of a season listing page for the episode: packs that hold it, and the episode
+    itself when the site filed it under episode 0 with its title."""
+    return [
+        item
+        for item in parse_episode_page(text)
+        if pack_holds(item["release_info"], season, episode) or _names_episode_by_title(item["release_info"], video)
+    ]
 
 
 def _pages_for_year(pages, video_year):
