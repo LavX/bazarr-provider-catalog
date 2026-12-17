@@ -573,6 +573,8 @@ class Subs4SeriesParserTests(unittest.TestCase):
         for release in (
             "Showname S02E0- - Killer Robot Instability - HDTV FQM",
             "Showname S02E0- - Friendship Algorithm - NoTV",
+            "Showname S02E0- - The Lizard-Spock Expansion - HDTV",
+            "Showname S02E00 - Unaired Pilot - TBBT100 Unaired Pilo",
         ):
             with self.subTest(release=release):
                 self.assertEqual(self.mod.pack_seasons(release), set())
@@ -585,6 +587,13 @@ class Subs4SeriesParserTests(unittest.TestCase):
             "Showname S02E0 - Complete Season - HDTV",
             "Showname S02E0 - Season 2 - HDTV",
             "Showname S02E0 - Episodes 1-10 - HDTV",
+            # Pack or release words in the title slot are no title either.
+            "Showname S02E0 - Season Pack - HDTV",
+            "Showname S02E0 - Complete - 720p",
+            "Showname S02E0 - Full - BluRay",
+            "Showname S02E0 - 1080p BluRay x264-GRP",
+            "Showname S02E0 - HDTV XviD-LOL",
+            "Showname S02E0 - WEB-DL 1080p H264 - DD5 1",
         ):
             with self.subTest(release=release):
                 self.assertEqual(self.mod.pack_seasons(release), {2})

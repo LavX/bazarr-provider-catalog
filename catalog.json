@@ -6316,7 +6316,7 @@
       "manifest": {
         "anti_captcha": true,
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "1740b736cfdbac7c37913316fa8b3568708aec23e5964df27d6ed7b6d14aa7aa",
+        "bundle_sha256": "6dbf8af62e43758cf1d130f4b852be113c84ccf3a2eae9951be4540438d82155",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -6659,7 +6659,7 @@
         "entry_class": "Subs4SeriesProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "096376f5076c986fc957d4675db9239aa0e265da94f91e259e7dbd7c969ec620"
+          "provider.py": "c42915d48b1761ef99943cab00026d985d561d1d5753bb151dab7d4a96eda885"
         },
         "flaresolverr": true,
         "languages": [

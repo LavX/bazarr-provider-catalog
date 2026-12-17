@@ -126,6 +126,16 @@ _WHOLE_SEASON_RE = re.compile(r"\b(?:all episodes|(?:complete|full) season)\b")
 # Instability - HDTV FQM". A pack has none, "S01E0 - - 1080p-GRP" or "S01E0Preview - - 720p".
 _EPISODE_ZERO_TITLE_RE = re.compile(r"\bs0*\d{1,2} ?e0+(?:[^\s\d]\S*)?\s+-\s+(?P<title>[^\s-].*?)(?:\s+-\s+.*)?$", re.I)
 _TITLE_ARTICLES = frozenset({"the", "a", "an"})
+# Words of a pack or a release, which are no episode title: "S02E0 - Season Pack - HDTV",
+# "S02E0 - 1080p BluRay x264-GRP".
+_PACK_TITLE_WORDS = frozenset({
+    "complete", "full", "pack", "season", "seasons", "series", "all", "episodes", "eps",
+    "hdtv", "pdtv", "sdtv", "web", "dl", "webdl", "webrip", "bluray", "blu", "ray", "bdrip",
+    "brrip", "dvd", "dvdrip", "hdrip", "remux", "xvid", "divx", "hevc", "avc", "aac", "ac3",
+    "dts", "proper", "repack", "internal",
+})
+# 720p, 1080i, x264, h265, 10bit, dd5 and the like.
+_RELEASE_TOKEN_RE = re.compile(r"\d{3,4}[pi]|[hx]26[45]|\d{1,2}bit|dd\d|ddp\d|v\d", re.I)
 # The rest of a double episode, "S01E24-25", "Episode24,25" or "S04E01E02", or of an episode
 # range, "S01E01-E10", "S01E01-S01E10", "1x01-1x10" or "S1x01-11". This one runs on the raw
 # lowercased name. The marker before the first number must start a word or follow the season
@@ -1649,7 +1659,8 @@ def _episode_zero_title(release):
     The site names a subtitle "Showname S01E05 - Episode Title - Release". Under episode 0,
     an episode whose number the uploader left out keeps its title: "Showname S02E0- - Killer
     Robot Instability - HDTV FQM" is season 2's episode 12. A pack there has no title,
-    "Showname S01E0 - - 1080p-GRP", or one that names the season, "Complete Season".
+    "Showname S01E0 - - 1080p-GRP", one that names the season, "Complete Season", or one
+    made of pack and release words alone: "Season Pack", "Complete" or "1080p BluRay x264-GRP".
     """
     text = _coerce_text(release) or ""
     if _season_episodes(text)[1] != (0,):
@@ -1663,9 +1674,19 @@ def _episode_zero_title(release):
         or _WHOLE_SEASON_RE.search(_normalize(title))
         or pack_seasons(title)
         or _season_episodes(title)[1]
+        or _only_pack_or_release_words(title)
     ):
         return None
     return title
+
+
+def _only_pack_or_release_words(title):
+    """True for a title slot holding pack or release words alone, "Season Pack" or
+    "1080p BluRay x264-GRP", a release group at its end allowed."""
+    tokens = _tokens(title)
+    if len(tokens) > 1 and re.search(r"-\s*[a-z0-9]+\s*$", title, re.I):
+        tokens = tokens[:-1]
+    return all(token in _PACK_TITLE_WORDS or _RELEASE_TOKEN_RE.fullmatch(token) for token in tokens)
 
 
 def _names_episode_by_title(release, video):
