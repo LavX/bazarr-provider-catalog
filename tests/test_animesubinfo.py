@@ -2,7 +2,9 @@ import base64
 import hashlib
 import importlib.util
 import io
+import os
 import unittest
+from unittest.mock import patch
 import urllib.error
 import zipfile
 from pathlib import Path
@@ -513,6 +515,16 @@ class AnimeSubInfoTransportRetryTests(unittest.TestCase):
             provider._http_get("http://animesub.info/szukaj.php")
 
         self.assertEqual(provider._opener.calls, 3)
+
+    def test_user_agent_defaults_to_provider_hub_and_honors_sz_env(self):
+        self.assertEqual(self.mod.USER_AGENT, "BazarrProviderHub/1.0")
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("SZ_USER_AGENT", None)
+            self.assertEqual(self.mod._headers()["User-Agent"], "BazarrProviderHub/1.0")
+        with patch.dict(os.environ, {"SZ_USER_AGENT": ""}):
+            self.assertEqual(self.mod._headers()["User-Agent"], "BazarrProviderHub/1.0")
+        with patch.dict(os.environ, {"SZ_USER_AGENT": "Bazarr+/2.8.2"}):
+            self.assertEqual(self.mod._headers()["User-Agent"], "Bazarr+/2.8.2")
 
 
 if __name__ == "__main__":

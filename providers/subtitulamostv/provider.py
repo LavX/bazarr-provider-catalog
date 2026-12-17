@@ -247,14 +247,17 @@ class ChoiceParser(HTMLParser):
     def __init__(self, container_id):
         super().__init__()
         self.container_id = container_id
+        self.container_tag = None
         self.container_depth = 0
         self.current = None
         self.choices = []
 
     def handle_starttag(self, tag, attrs):
+        tag = tag.lower()
         attrs = _attrs_dict(attrs)
         if self.container_depth:
-            self.container_depth += 1
+            if tag == self.container_tag:
+                self.container_depth += 1
             if tag == "a":
                 self.current = {
                     "href": attrs.get("href", ""),
@@ -264,6 +267,7 @@ class ChoiceParser(HTMLParser):
             return
 
         if attrs.get("id") == self.container_id:
+            self.container_tag = tag
             self.container_depth = 1
 
     def handle_data(self, data):
@@ -271,6 +275,7 @@ class ChoiceParser(HTMLParser):
             self.current["text"].append(data)
 
     def handle_endtag(self, tag):
+        tag = tag.lower()
         if self.current is not None and tag == "a":
             text = _clean_text(" ".join(self.current["text"]))
             match = re.search(r"\d+", text)
@@ -285,8 +290,10 @@ class ChoiceParser(HTMLParser):
                 )
             self.current = None
 
-        if self.container_depth:
+        if self.container_depth and tag == self.container_tag:
             self.container_depth -= 1
+            if self.container_depth == 0:
+                self.container_tag = None
 
 
 def parse_choice_links(body, container_id):
@@ -300,17 +307,21 @@ class EpisodeTitleParser(HTMLParser):
         super().__init__()
         self.in_episode_name = False
         self.in_heading = False
+        self.container_tag = None
         self.depth = 0
         self.title_parts = []
 
     def handle_starttag(self, tag, attrs):
+        tag = tag.lower()
         attrs = _attrs_dict(attrs)
         if attrs.get("id") == "episode-name":
             self.in_episode_name = True
+            self.container_tag = tag
             self.depth = 1
             return
         if self.in_episode_name:
-            self.depth += 1
+            if tag == self.container_tag:
+                self.depth += 1
             if tag == "h3":
                 self.in_heading = True
 
@@ -319,12 +330,14 @@ class EpisodeTitleParser(HTMLParser):
             self.title_parts.append(data)
 
     def handle_endtag(self, tag):
+        tag = tag.lower()
         if self.in_heading and tag == "h3":
             self.in_heading = False
-        if self.in_episode_name:
+        if self.in_episode_name and tag == self.container_tag:
             self.depth -= 1
             if self.depth <= 0:
                 self.in_episode_name = False
+                self.container_tag = None
 
 
 class VersionParser(HTMLParser):
@@ -332,6 +345,7 @@ class VersionParser(HTMLParser):
         super().__init__()
         self.requested_languages = requested_languages
         self.page_url = page_url
+        self.container_tag = None
         self.depth = 0
         self.current = None
         self.capture = None
@@ -342,10 +356,12 @@ class VersionParser(HTMLParser):
         self.rows = []
 
     def handle_starttag(self, tag, attrs):
+        tag = tag.lower()
         attrs = _attrs_dict(attrs)
         classes = _class_tokens(attrs.get("class"))
         if self.depth:
-            self.depth += 1
+            if tag == self.container_tag:
+                self.depth += 1
             if tag == "a" and attrs.get("href"):
                 self.anchor_href = attrs["href"]
             if "language-name" in classes:
@@ -363,6 +379,7 @@ class VersionParser(HTMLParser):
             return
 
         if "version-container" in classes:
+            self.container_tag = tag
             self.depth = 1
             self.current = {
                 "language": [self.current_language],
@@ -378,6 +395,7 @@ class VersionParser(HTMLParser):
             self.language_parts.append(data)
 
     def handle_endtag(self, tag):
+        tag = tag.lower()
         if self.language_capture and tag in {"div", "span", "p"}:
             self.current_language = _clean_text(" ".join(self.language_parts))
             self.language_capture = False
@@ -385,11 +403,12 @@ class VersionParser(HTMLParser):
             self.capture = None
         if tag == "a":
             self.anchor_href = None
-        if self.depth:
+        if self.depth and tag == self.container_tag:
             self.depth -= 1
             if self.depth == 0 and self.current is not None:
                 self._finish_current()
                 self.current = None
+                self.container_tag = None
 
     def _finish_current(self):
         if self.current["unavailable"]:

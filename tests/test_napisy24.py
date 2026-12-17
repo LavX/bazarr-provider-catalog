@@ -293,6 +293,25 @@ class Napisy24ProviderTests(unittest.TestCase):
 
         self.assertEqual(payload["encoding"], "latin-1")
 
+    def test_user_agent_defaults_to_provider_hub_and_allows_override(self):
+        self.assertEqual(self.mod.USER_AGENT, "BazarrProviderHub/1.0")
+        provider = self.mod.Napisy24Provider()
+        seen = []
+
+        def post(url, data, headers=None, timeout=10):
+            del url, data, timeout
+            seen.append((headers or {}).get("User-Agent"))
+            return self.mod.HttpResponse(200, b"OK-0", {})
+
+        provider._http_post = post
+        video = _video("napisy24_video_dune_2021.json")
+        video["hashes"] = {"opensubtitles": "feedfacecafebeef"}
+
+        provider.search(video, [{"alpha3": "pol"}], {})
+        provider.search(video, [{"alpha3": "pol"}], {"user_agent": "CustomUA/2.0"})
+
+        self.assertEqual(seen, ["BazarrProviderHub/1.0", "CustomUA/2.0"])
+
 
 if __name__ == "__main__":
     unittest.main()

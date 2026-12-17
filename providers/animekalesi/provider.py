@@ -486,16 +486,18 @@ def _links_inside(body, tag, element_id):
 class _LinksInsideIdParser(HTMLParser):
     def __init__(self, tag, element_id):
         super().__init__(convert_charrefs=True)
-        self._tag = tag
+        self._tag = tag.lower()
         self._element_id = element_id
         self._depth = 0
         self._current = None
         self.links = []
 
     def handle_starttag(self, tag, attrs):
+        tag = tag.lower()
         attrs = dict(attrs)
         if self._depth:
-            self._depth += 1
+            if tag == self._tag:
+                self._depth += 1
             if tag == "a" and attrs.get("href"):
                 self._current = {
                     "href": html.unescape(attrs.get("href", "")),
@@ -507,11 +509,12 @@ class _LinksInsideIdParser(HTMLParser):
             self._depth = 1
 
     def handle_endtag(self, tag):
+        tag = tag.lower()
         if self._current is not None and tag == "a":
             self._current["text"] = _clean_text(" ".join(self._current.pop("text_parts")))
             self.links.append(self._current)
             self._current = None
-        if self._depth:
+        if self._depth and tag == self._tag:
             self._depth -= 1
 
     def handle_data(self, data):

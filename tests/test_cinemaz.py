@@ -157,7 +157,7 @@ class CinemaZManifestTests(unittest.TestCase):
         requirements = manifest["dependencies"]["requirements"]
         names = {item["name"].lower() for item in requirements}
 
-        self.assertEqual(manifest["version"], "0.1.7")
+        self.assertEqual(manifest["version"], "0.1.8")
         self.assertTrue(names.isdisjoint({"py7zz", "py7zr", "rarfile"}))
 
     def test_manifest_declares_every_language_the_parser_maps(self):
@@ -726,6 +726,75 @@ class CinemaZScoreTests(unittest.TestCase):
         self.assertEqual(scores, [0, 20, 40, 60, 80, 95, 95])
         self.assertTrue(all(left <= right for left, right in zip(scores, scores[1:])))
         self.assertLess(scores[0], min(scores[1:]))
+
+
+class CinemaZHtmlParserTests(unittest.TestCase):
+    def setUp(self):
+        self.mod = _load_provider_module()
+
+    def test_release_pages_survive_self_closing_void_and_stray_end_tags(self):
+        legacy_html = b"""<!DOCTYPE html>
+        <html>
+          <head><meta charset="utf-8" /><link rel="stylesheet" href="/app.css" /></head>
+          <body>
+            <section id="content-area">
+              <div class="block">
+                <div class="table-responsive">
+                  <table>
+                    <tbody>
+                      <tr><td>Title</td><td>The Cabinet of Dr Caligari 1920 1080p BluRay x264-GROUP<br /></td></tr>
+                      <tr>
+                        <td>Subtitles</td>
+                        <td>
+                          <table>
+                            <thead><tr><th>Language</th><th>Download</th><th>Uploader</th></tr></thead>
+                            <tbody>
+                              <tr>
+                                <td><img src="/flags/en.png" />English</span></td>
+                                <td><a href="https://cinemaz.to/subtitles/111/download">English ZIP</a></td>
+                                <td>alice</td>
+                              </tr>
+                            </tbody>
+                          </table>
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </section>
+          </body>
+        </html>"""
+        unit3d_html = b"""<!DOCTYPE html>
+        <html>
+          <head><meta charset="utf-8" /></head>
+          <body>
+            <h1>The Cabinet of Dr Caligari 1920 1080p BluRay x264-GROUP</h1>
+            <section id="subtitles">
+              <table>
+                <thead><tr><th>Language</th><th>Extension</th><th>Download</th><th>Uploader</th></tr></thead>
+                <tbody>
+                  <tr>
+                    <td><img src="/flags/en.png" />English<br /></span></td>
+                    <td>ASS</td>
+                    <td><a href="/subtitles/444/download">Download</a></td>
+                    <td>dana</td>
+                  </tr>
+                </tbody>
+              </table>
+            </section>
+          </body>
+        </html>"""
+
+        legacy = self.mod.parse_release_page(legacy_html, "https://cinemaz.to/torrent/1")
+        unit3d = self.mod.parse_release_page(unit3d_html, "https://cinemaz.to/torrents/1")
+
+        self.assertEqual(legacy["title"], "The Cabinet of Dr Caligari 1920 1080p BluRay x264-GROUP")
+        self.assertEqual(len(legacy["subtitles"]), 1)
+        self.assertEqual(legacy["subtitles"][0]["download_url"], "https://cinemaz.to/subtitles/111/download")
+        self.assertEqual(unit3d["title"], "The Cabinet of Dr Caligari 1920 1080p BluRay x264-GROUP")
+        self.assertEqual(len(unit3d["subtitles"]), 1)
+        self.assertEqual(unit3d["subtitles"][0]["download_url"], "https://cinemaz.to/subtitles/444/download")
 
 
 if __name__ == "__main__":

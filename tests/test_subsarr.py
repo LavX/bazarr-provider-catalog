@@ -4,6 +4,7 @@ import importlib.util
 import json
 import urllib.parse
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -387,6 +388,31 @@ class SubsarrProviderTests(unittest.TestCase):
         self.assertIn(b"Movie line", decoded)
         self.assertEqual(result["format"], "srt")
         self.assertEqual(result["content_sha256"], hashlib.sha256(decoded).hexdigest())
+
+    def test_http_get_sends_provider_hub_user_agent(self):
+        self.assertEqual(self.mod.USER_AGENT, "BazarrProviderHub/1.0")
+        provider = self.mod.SubsarrProvider()
+        seen = []
+
+        class _FakeResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return b"{}"
+
+        def fake_urlopen(request, timeout=None):
+            del timeout
+            seen.append(request.get_header("User-agent"))
+            return _FakeResp()
+
+        with mock.patch.object(self.mod.urllib.request, "urlopen", side_effect=fake_urlopen):
+            provider._http_get_bytes("https://subsarr.test/api/v1/subtitles/search")
+
+        self.assertEqual(seen, ["BazarrProviderHub/1.0"])
 
 
 if __name__ == "__main__":

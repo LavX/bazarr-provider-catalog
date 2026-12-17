@@ -19,7 +19,7 @@ PROVIDER_ID = "assrt"
 BASE_URL = "https://api.assrt.net/v1"
 HTTP_TIMEOUT_SECONDS = 15
 ARCHIVE_TIMEOUT_SECONDS = 30
-USER_AGENT = "Sub-Zero/2"
+USER_AGENT = "BazarrProviderHub/1.0"
 MEANINGLESS_VIDEO_NAMES = {"\u4e0d\u77e5\u9053"}
 SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".vtt", ".sub")
 _TITLE_CACHE_TTL = 3600
@@ -497,7 +497,7 @@ class AssrtProvider:
         request = urllib.request.Request(
             url,
             headers={
-                "User-Agent": os.environ.get("SZ_USER_AGENT", USER_AGENT),
+                "User-Agent": os.environ.get("SZ_USER_AGENT") or USER_AGENT,
                 "Accept": "application/json,*/*",
             },
         )

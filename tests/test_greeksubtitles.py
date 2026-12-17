@@ -1131,6 +1131,9 @@ class GreekSubtitlesTimeBudgetTests(unittest.TestCase):
         self.assertTrue(self.sleeps)
         self._assert_requests_fit_the_budget(opener)
 
+    def test_fallback_user_agent_constant_uses_provider_hub_branding(self):
+        self.assertEqual(self.mod.USER_AGENT, "BazarrProviderHub/1.0")
+
 
 if __name__ == "__main__":
     unittest.main()

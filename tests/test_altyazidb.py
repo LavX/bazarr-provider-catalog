@@ -102,7 +102,7 @@ class AltyaziDBManifestAndConfigTests(unittest.TestCase):
     def test_manifest_matches_contract(self):
         manifest = json.loads((PROVIDER_DIR / "provider.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["provider_id"], "altyazidb")
-        self.assertEqual(manifest["version"], "0.1.0")
+        self.assertEqual(manifest["version"], "0.1.1")
         self.assertEqual(manifest["entry_class"], "AltyaziDBProvider")
         self.assertEqual(manifest["languages"], ["eng", "tur"])
         self.assertEqual(manifest["supported_media"], ["movie", "episode"])
@@ -126,7 +126,7 @@ class AltyaziDBManifestAndConfigTests(unittest.TestCase):
                 {},
             )
 
-    def test_sends_api_key_and_bazarr_user_agent(self):
+    def test_sends_api_key_and_provider_hub_user_agent(self):
         provider = self.mod.AltyaziDBProvider()
         captured = []
 
@@ -142,7 +142,7 @@ class AltyaziDBManifestAndConfigTests(unittest.TestCase):
         req, timeout = captured[0]
         self.assertEqual(timeout, self.mod.HTTP_TIMEOUT_SECONDS)
         self.assertEqual(req.get_header("X-api-key"), "secret-key")
-        self.assertEqual(req.get_header("User-agent"), "Bazarr")
+        self.assertEqual(req.get_header("User-agent"), "BazarrProviderHub/1.0")
         parsed = urllib.parse.urlsplit(req.full_url)
         qs = urllib.parse.parse_qs(parsed.query)
         self.assertEqual(qs["imdb_id"], ["tt1160419"])

@@ -986,5 +986,31 @@ class GestdownReleaseFormattingTests(unittest.TestCase):
             self._info("LOL", series="Breaking Bad", season="TBA", episode=4), "LOL"
         )
 
+    def test_http_get_sends_provider_hub_user_agent(self):
+        self.assertEqual(self.mod.USER_AGENT, "BazarrProviderHub/1.0")
+        provider = self.mod.SubvaultProvider()
+        seen = []
+
+        class _FakeResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, _limit=-1):
+                return b"{}"
+
+        class _FakeOpener:
+            def open(self, request, timeout=None):
+                del timeout
+                seen.append(request.get_header("User-agent"))
+                return _FakeResp()
+
+        with patch.object(self.mod.urllib.request, "build_opener", return_value=_FakeOpener()):
+            provider._http_get("https://api.subvault.tv/shows/external/tvdb/81189")
+
+        self.assertEqual(seen, ["BazarrProviderHub/1.0"])
+
 if __name__ == "__main__":
     unittest.main()

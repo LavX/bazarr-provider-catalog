@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 import time
 import urllib.error
 import urllib.parse
@@ -2591,6 +2592,41 @@ class AssrtProviderTests(unittest.TestCase):
             ],
         )
         self.assertIn(b"Ep 3", base64.b64decode(result["content_b64"]))
+
+    def test_user_agent_defaults_to_provider_hub_and_honors_sz_env(self):
+        self.assertEqual(self.mod.USER_AGENT, "BazarrProviderHub/1.0")
+        provider = self.mod.AssrtProvider()
+        seen = []
+
+        class _FakeResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return b"{}"
+
+        class _FakeOpener:
+            def open(self, request, timeout=None):
+                del timeout
+                seen.append(request.get_header("User-agent"))
+                return _FakeResp()
+
+        with mock.patch.object(self.mod.urllib.request, "build_opener", return_value=_FakeOpener()):
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("SZ_USER_AGENT", None)
+                provider._http_get_bytes("https://api.assrt.net/v1/sub/search")
+            with mock.patch.dict(os.environ, {"SZ_USER_AGENT": ""}):
+                provider._http_get_bytes("https://api.assrt.net/v1/sub/search")
+            with mock.patch.dict(os.environ, {"SZ_USER_AGENT": "Bazarr+/2.8.2"}):
+                provider._http_get_bytes("https://api.assrt.net/v1/sub/search")
+
+        self.assertEqual(
+            seen,
+            ["BazarrProviderHub/1.0", "BazarrProviderHub/1.0", "Bazarr+/2.8.2"],
+        )
 
 
 if __name__ == "__main__":
