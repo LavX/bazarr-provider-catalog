@@ -1,14 +1,14 @@
 {
   "channel": "main",
-  "expires": "2027-03-14T00:08:56Z",
+  "expires": "2027-03-17T10:46:24Z",
   "name": "Bazarr Provider Catalog",
-  "not_before": "2026-12-14T00:08:56Z",
+  "not_before": "2026-12-17T10:46:24Z",
   "plugins": [],
   "providers": [
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "7db27720e7edd1bdcb5353d564c40b6453e1836ac684f56bf216d56cfd3f0459",
+        "bundle_sha256": "0196cbc86cf95e80766f77c1e2bd992813a782768aa725ec0083cb0f82a0aba9",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -63,7 +63,7 @@
         "entry_class": "Addic7edProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "ba59a39937b7148576a5205471685f14e96ce54749b4d3e9ed485ba305acff05"
+          "provider.py": "70b0364e0a1a5d396142f37483c3505599f80076c5332bfdb827c186a1699159"
         },
         "languages": [
           "ara",
@@ -135,13 +135,13 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.6"
+        "version": "0.1.7"
       }
     },
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "950df353e14fa9adad9b6f1db7b9c83279175006471fcf7c7ed83e43b92a13b0",
+        "bundle_sha256": "49f03965321206389a62c17d277d082c3adb0280f1dec280240d425d235d2857",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -173,7 +173,7 @@
         "entry_class": "AltyaziDBProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "77ff2ee7869eacd0b4699b59cb80a6251ec6d84c64014a6f898ccc868f09e6af"
+          "provider.py": "7aab276e790c13451c72a259844285d51eabc3d80fd2d8d831c81ab6ca791aa9"
         },
         "languages": [
           "eng",
@@ -198,13 +198,13 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.0"
+        "version": "0.1.1"
       }
     },
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "2bbc5401410b9db5a3bbf56b124cad471ea868fb93e260629e60e87677a3675a",
+        "bundle_sha256": "ef581b5cf5ceedb6a0f52543bb51f7f878585446aefdfb9bd56e35415010e40e",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -234,7 +234,7 @@
         "entry_class": "AnimeKalesiProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "7ea2e3001548be3f5cffabcce38138b83fb81385841615cccf9f59002009456d"
+          "provider.py": "571b68b3ceb30071d8527f5b2d187916d6beeca1bb9b4c331e16d77662a9f9e9"
         },
         "languages": [
           "tur"
@@ -255,13 +255,13 @@
         "supported_media": [
           "episode"
         ],
-        "version": "0.1.7"
+        "version": "0.1.8"
       }
     },
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "92e38206349cfc1e82bc8c4e0d898f96bd47f7791b582ee8de730877bf1ea0bb",
+        "bundle_sha256": "945a6570b86406f04985f34dcd8a426e911fe5cd46ab23df9b72ba279c935b08",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -283,7 +283,7 @@
         "entry_class": "AnimeSubInfoProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "d9dad2f4c39781855388284f85edcab8724d64ed6db920c0e029297931bbd064"
+          "provider.py": "8fade1a79302e9ec2faa9ca3a8a15140827b3a169e4b3525b7673ae3a73f47ae"
         },
         "languages": [
           "pol"
@@ -305,7 +305,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.4"
+        "version": "0.1.5"
       }
     },
     {
@@ -477,7 +477,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "daff12d013e21f7c9b0b849bb084e981dd4f7dd4c958095e22a38510dcc75586",
+        "bundle_sha256": "f95c694c3e841b3a260f829185b1fc70735858c69272ff3c2370b60f3f34ef10",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -499,7 +499,7 @@
         "entry_class": "AssrtProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "902f5af9589fd10e14ed6ecf6c09d3e8018a0a767c37a1216cd9fe737d979feb"
+          "provider.py": "1816a5c978a66121813a96e94ebbf2575dcd514eab023f0dca9163efff3a9197"
         },
         "languages": [
           "eng",
@@ -526,7 +526,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.9"
+        "version": "0.1.10"
       }
     },
     {
@@ -812,7 +812,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "bda2bdf5c355f0c9b7459fb7b3a391eecfb451e36e6a6374f8501106c0db3bec",
+        "bundle_sha256": "8a3cef8f40a86f6f9cad864e8f801f221f85d286985275aa94787a9909c60cac",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -850,7 +850,7 @@
         "entry_class": "AvistazProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "ea075649aadd6cf6a92daa4e404805f8084019c9fbb1a938477a586c1b0572cd"
+          "provider.py": "b37a33ea6b61b819cd16cf56bb1af1a8b8e999747f4532af09fc2b21ee4150ba"
         },
         "languages": [
           "aar",
@@ -1057,7 +1057,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.6"
+        "version": "0.1.7"
       }
     },
     {
@@ -1221,7 +1221,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "3aa969bf55c6afa67deaf36acbbf62b99c64c0ac538e774e67910c3a76774258",
+        "bundle_sha256": "0cbf05ba1cc1adb1b22fd7fd7f5e49a0e6af70938288880c1060815275d5f40a",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -1243,7 +1243,7 @@
         "entry_class": "BetaSeriesProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "5640b7777cc0fd006530830a744ba0b520c5d76566190a48fb0e1a3cc4850508"
+          "provider.py": "12aa38b5086bc01d207dc39015b33a32cd533b8b3f05d9b4b761c918209d76f0"
         },
         "languages": [
           "eng",
@@ -1267,7 +1267,7 @@
         "supported_media": [
           "episode"
         ],
-        "version": "0.1.6"
+        "version": "0.1.7"
       }
     },
     {
@@ -1460,7 +1460,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "8be6f00bcf4bb81ed237097f9603af6723b082bdd3d315196f69aa98ca8fb55f",
+        "bundle_sha256": "8b3fd03911f3780b75024ccb2d29440ca7d70118d7127974da5b66281ad7fa9f",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -1498,7 +1498,7 @@
         "entry_class": "CinemaZProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "0a5dcc435f1e8ad66a63d8fc60920d4b2c7ce446421e7dcb2af91be451a864f6"
+          "provider.py": "0d9740cd777060354db52e1f48ee9ba05ef58395b8c12283a2ed2de231198a85"
         },
         "languages": [
           "aar",
@@ -1705,7 +1705,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.7"
+        "version": "0.1.8"
       }
     },
     {
@@ -1969,7 +1969,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "e340caf07180b8ea007116c9e58425b8b6eefc86bff89f155d6ac36c1f043cfe",
+        "bundle_sha256": "bc69594eb2ca45da38ea3da1109a86964213fb177018a26ff3eef54b72910c43",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -1999,7 +1999,7 @@
         "entry_class": "SubvaultProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "d65da721de90eba1ab2b396e17eb8110d2b6a4859d71cda3e97eb06df43381d2"
+          "provider.py": "11c8a7d41dcd9cdfe54c7f796ed419ec57d39147bf8757df28897106619ba8dd"
         },
         "languages": [
           "ara",
@@ -2065,7 +2065,7 @@
         "supported_media": [
           "episode"
         ],
-        "version": "0.2.0"
+        "version": "0.2.1"
       }
     },
     {
@@ -2129,7 +2129,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "2f391421335e7c0bf8a0d388516e1ae738f152b9aa3f65b6731b2e94dda86ac4",
+        "bundle_sha256": "9a27851bb0c8a8be608c96d60fa32b3a2a05f226a22df64c45e07e56e631ab1c",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -2159,7 +2159,7 @@
         "entry_class": "GreekSubtitlesProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "2a5d4f560bdca3796dd69236719f63eabd1baf01fc9d64c6e8cf5a5da7996947"
+          "provider.py": "d6392692a72b486d0a0175ee0ba1cfef9914af64e857ccbacf50325c106e08ce"
         },
         "languages": [
           "ell",
@@ -2182,7 +2182,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.8"
+        "version": "0.1.9"
       }
     },
     {
@@ -2682,7 +2682,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "04c2b311812623237d6e511c004265f69000df9ba5623d1d6b20d9ebdae5e9f8",
+        "bundle_sha256": "216c6742880fd961260130941b35f136fda8ac97133dd4a8bc68bcf7eba0099b",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -2735,7 +2735,7 @@
         "entry_class": "KaragargaProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "c7120be0390ae1998c920efc93e9fcc884d371c68daf4ce98e8301d2796677f2"
+          "provider.py": "0df5488acc21c571666ee8cf4a6d231704b40730d38a557b7781c37d2d4244c7"
         },
         "languages": [
           "eng"
@@ -2760,7 +2760,7 @@
         "supported_media": [
           "movie"
         ],
-        "version": "0.1.7"
+        "version": "0.1.8"
       }
     },
     {
@@ -2825,7 +2825,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "4e139f8c339f9fb0778b474c936aec8888cec219d886d1e3ff7f9dfa1c6c7004",
+        "bundle_sha256": "76bb4d46f997daa93287eb31b5c8b083556f4046be6d821c07619c54553abff6",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -2857,7 +2857,7 @@
         "entry_class": "KtuvitProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "6eb0973e83e5deaeac0821ae31afadcf6e9c9889f91ed8da758e1051b6830531"
+          "provider.py": "55824c672ce035c7bcbbc28b8947a84a382d0f3d31aeb98375be4a995116a8d9"
         },
         "languages": [
           "heb"
@@ -2882,7 +2882,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.4"
+        "version": "0.1.5"
       }
     },
     {
@@ -3887,7 +3887,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "6a1d6dd74c62d443483172363f3f4ffcda62f77c417456e82b2aae13ab226823",
+        "bundle_sha256": "d8568bcdb964973619bc57cdd84e251effcf39402e466bf53c296ac9c4092c04",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -3920,7 +3920,7 @@
         "entry_class": "Napisy24Provider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "02fed2cbbab4935522f9074de5c9528d6e3646a47fcee3dd7e62f2f03302b3b6"
+          "provider.py": "c09dc14ec8d1fc1e659493d361e68fb491c4d259330ddae2d8ea675d35f3bf28"
         },
         "languages": [
           "pol"
@@ -3945,7 +3945,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.3"
+        "version": "0.1.4"
       }
     },
     {
@@ -6695,7 +6695,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "095fdee8a8c9eb7fed7d9a90af114e6655d4e2be03bf1f1974f8cdd525d6ccca",
+        "bundle_sha256": "925eb29ff931ee83ca97bf4d72c56eb362b809bee07cf0c42e522edcb9fa163a",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -6725,7 +6725,7 @@
         "entry_class": "SubsarrProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "03a826e32f15d35b58dd88282fe5c92b1502a86cee0b8aebd1a542f73e7cd201"
+          "provider.py": "0c28ab426fa5d4967a7157297c7abac3b925fc495e71f79a1bfc16f3b9c0513f"
         },
         "languages": [
           "abk",
@@ -6837,7 +6837,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.2"
+        "version": "0.1.3"
       }
     },
     {
@@ -7734,7 +7734,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "97179832cad0863223b5d2d692757f8a41fafc61b9c6a7dd818b7016975ce288",
+        "bundle_sha256": "6915d016dab9e3babeb1db3d032afb958a73d86048e3b9ab311db2cbe0b0c9ce",
         "config_schema": {
           "additionalProperties": false,
           "properties": {},
@@ -7755,7 +7755,7 @@
         "entry_class": "SubtitulamosTVProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "d6ffcff334142a5276108f5db510b5e495294f806448a00b5346b51d8edf72a7"
+          "provider.py": "dc688d52933092c81f9549fef8940cccd1875eca0e65f206443e50c4f0913e8d"
         },
         "languages": [
           "ca",
@@ -7802,7 +7802,7 @@
         "supported_media": [
           "episode"
         ],
-        "version": "0.1.4"
+        "version": "0.1.5"
       }
     },
     {
@@ -9946,6 +9946,6 @@
     }
   ],
   "schema_version": 2,
-  "signed_version": 1797206936,
-  "source_commit": "749bc0528660e8cc572052d1ffd6f48608fbcff2"
+  "signed_version": 1797504384,
+  "source_commit": "a51a3f26011dddafe24f5b01f51dd357a71169ee"
 }
