@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "b01cc06ecc6783e98595b4fb02c34068336f0845ec9f9e90d3f1278a83c36f99",
+  "bundle_sha256": "bfd8877f3de8451fd17108982f1b4cb7f24545d3ba5a6d3f0afe6a99d16fd472",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -36,7 +36,7 @@
   "entry_class": "WorkflowProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "3dbdeed34a33d950eeb02691141b5f36e4366ea12bed0c6cd9ade00bed1dfabd"
+    "provider.py": "416fdf89521b2acb13e9b6f49e08472ae20d4cc348616b5c62e379833b5364e1"
   },
   "generated_subtitle": true,
   "host_workflow": true,

@@ -559,6 +559,18 @@ def _is_allowed_workflow(plugin_id, workflow_id, allowset):
     return workflow_id in allowset or f"{plugin_id}:{workflow_id}" in allowset
 
 
+def _filter_plugins_by_allowlist(plugin_ids, allowlist):
+    if not allowlist or any(":" not in item for item in allowlist):
+        return plugin_ids
+    allowed_plugins = set()
+    for item in allowlist:
+        plugin_part, workflow_part = item.split(":", 1)
+        plugin_name = plugin_part.strip()
+        if plugin_name and workflow_part.strip():
+            allowed_plugins.add(plugin_name)
+    return [plugin_id for plugin_id in plugin_ids if plugin_id in allowed_plugins]
+
+
 def _plugin_allowlist(plugin_id, allowlist):
     if not allowlist:
         return []
@@ -755,6 +767,15 @@ class WorkflowProvider:
         plugin_ids = _extract_plugin_ids(list_response)
         if not plugin_ids:
             return []
+
+        cfg = dict(config or {})
+        allowlist = _as_list(cfg.get("workflow_ids"))
+        allowset = set(allowlist)
+        allow_upgrades = _as_bool(cfg.get("allow_upgrades"), default=False)
+
+        plugin_ids = _filter_plugins_by_allowlist(plugin_ids, allowlist)
+        if not plugin_ids:
+            return []
         if len(plugin_ids) > MAX_WORKFLOW_PLUGINS:
             logger.warning(
                 "Workflow Provider found %d workflow plugins; querying the first %d to stay within the host call limit",
@@ -762,11 +783,6 @@ class WorkflowProvider:
                 MAX_WORKFLOW_PLUGINS,
             )
             plugin_ids = plugin_ids[:MAX_WORKFLOW_PLUGINS]
-
-        cfg = dict(config or {})
-        allowlist = _as_list(cfg.get("workflow_ids"))
-        allowset = set(allowlist)
-        allow_upgrades = _as_bool(cfg.get("allow_upgrades"), default=False)
 
         video_meta = _video_metadata(video)
         video_digest = _video_hash(video, video_meta)
@@ -826,8 +842,8 @@ class WorkflowProvider:
             if not isinstance(search_ctx, dict):
                 search_ctx = {}
             resp_pin = _clean_optional_str(
-                response.get("pinned_workflow_id") or search_ctx.get("pinned_workflow_id")
-            )
+                response.get("pinned_workflow_id")
+            ) or _clean_optional_str(search_ctx.get("pinned_workflow_id"))
             if resp_pin:
                 observed_pins.add(resp_pin)
             resp_is_upgrade = (
@@ -857,9 +873,11 @@ class WorkflowProvider:
                 item_ctx = item.get("search_context")
                 if not isinstance(item_ctx, dict):
                     item_ctx = {}
-                item_pin = _clean_optional_str(
-                    item.get("pinned_workflow_id") or item_ctx.get("pinned_workflow_id")
-                ) or resp_pin
+                item_pin = (
+                    _clean_optional_str(item.get("pinned_workflow_id"))
+                    or _clean_optional_str(item_ctx.get("pinned_workflow_id"))
+                    or resp_pin
+                )
                 if item_pin:
                     observed_pins.add(item_pin)
                 item_is_upgrade = (
@@ -885,17 +903,18 @@ class WorkflowProvider:
                 if dedupe_key in seen_candidates:
                     continue
                 seen_candidates.add(dedupe_key)
-                results.append(
-                    _build_candidate(
-                        plugin_id,
-                        workflow_id,
-                        item,
-                        video,
-                        video_meta,
-                        video_digest,
-                        lang_payload,
-                    )
+                candidate = _build_candidate(
+                    plugin_id,
+                    workflow_id,
+                    item,
+                    video,
+                    video_meta,
+                    video_digest,
+                    lang_payload,
                 )
+                if item_is_upgrade:
+                    candidate["provider_payload"]["is_upgrade"] = True
+                results.append(candidate)
         return results
 
     def download(self, provider_payload, language, config):
@@ -912,11 +931,20 @@ class WorkflowProvider:
             raise ValueError("WorkflowProvider download requires workflow_id")
 
         cfg = dict(config or {})
-        allowset = set(_as_list(cfg.get("workflow_ids")))
+        allowlist = _as_list(cfg.get("workflow_ids"))
+        allowset = set(allowlist)
+        allow_upgrades = _as_bool(cfg.get("allow_upgrades"), default=False)
         if not _is_allowed_workflow(plugin_id, workflow_id, allowset):
             raise ConfigurationError(
                 f"Workflow '{plugin_id}:{workflow_id}' is not permitted by workflow_ids"
             )
+        if _as_bool(payload.get("is_upgrade"), default=False) and not allow_upgrades:
+            logger.debug(
+                "Workflow Provider skipping upgrade download for %s:%s because allow_upgrades is disabled",
+                plugin_id,
+                workflow_id,
+            )
+            return {"empty": True}
 
         has_explicit_lang = (
             isinstance(language, dict)
@@ -948,6 +976,10 @@ class WorkflowProvider:
             "target_language": alpha3,
             "hi": is_hi,
             "forced": is_forced,
+            "provider_config": {
+                "workflow_ids": _plugin_allowlist(plugin_id, allowlist),
+                "allow_upgrades": allow_upgrades,
+            },
         }
         if lang_payload.get("country_alpha2"):
             run_request["country_alpha2"] = lang_payload["country_alpha2"]

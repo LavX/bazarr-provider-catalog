@@ -442,6 +442,54 @@ class WorkflowProviderSearchTests(unittest.TestCase):
             )
         self.assertEqual(len(host.calls), 16)
 
+    def test_search_filters_qualified_allowlist_before_capping_plugins(self):
+        plugins = [{"id": f"plugin{i:02d}"} for i in range(1, 21)]
+        queried = []
+
+        def handler(_cap, payload):
+            if payload["op"] == "list":
+                return {"plugins": list(plugins)}
+            queried.append(payload["plugin_id"])
+            if payload["plugin_id"] == "plugin16":
+                return {"candidates": [{"workflow_id": "foo", "language": "hun"}]}
+            return {"candidates": []}
+
+        host = _FakeHost(handler=handler)
+        provider = self.mod.WorkflowProvider(host_module=host)
+        results = provider.search(
+            MOVIE_VIDEO,
+            [{"alpha3": "hun"}],
+            {"workflow_ids": "plugin16:foo", "allow_upgrades": False},
+        )
+        self.assertEqual(queried, ["plugin16"])
+        self.assertEqual(len(host.calls), 2)
+        self.assertEqual(host.calls[1][1]["request"]["provider_config"]["workflow_ids"], ["foo"])
+        self.assertEqual(
+            [(r["provider_payload"]["workflow_plugin_id"], r["provider_payload"]["workflow_id"]) for r in results],
+            [("plugin16", "foo")],
+        )
+
+        # Qualified allowlist naming no active plugin (or malformed empty workflow) makes zero match calls.
+        for raw_ids in ("plugin99:foo", "plugin16:", ":foo"):
+            with self.subTest(workflow_ids=raw_ids):
+                queried.clear()
+                self.assertEqual(
+                    provider.search(MOVIE_VIDEO, [{"alpha3": "hun"}], {"workflow_ids": raw_ids}),
+                    [],
+                )
+                self.assertEqual(queried, [])
+
+        # Presence of any bare slug keeps all plugins before slicing to MAX_WORKFLOW_PLUGINS.
+        queried.clear()
+        with self.assertLogs(self.mod.logger, level="WARNING"):
+            provider.search(
+                MOVIE_VIDEO,
+                [{"alpha3": "hun"}],
+                {"workflow_ids": "plugin16:foo, shared"},
+            )
+        self.assertEqual(len(queried), 15)
+        self.assertNotIn("plugin16", queried)
+
     def test_workflow_ids_allowlist_forwards_and_filters_bare_and_qualified(self):
         seen_requests = {}
 
@@ -477,15 +525,15 @@ class WorkflowProviderSearchTests(unittest.TestCase):
         self.assertEqual(seen_requests["wf_b"]["config"]["workflow_ids"], ["shared"])
         self.assertEqual(seen_requests["wf_b"]["provider_config"]["workflow_ids"], ["shared"])
 
-        # Qualified allowlist targeting only wf_a never collapses to [] on wf_b.
+        # Qualified-only allowlist targeting wf_a skips wf_b entirely.
         seen_requests.clear()
         only_a = provider.search(
             MOVIE_VIDEO,
             [{"alpha3": "hun"}],
             {"workflow_ids": "wf_a:clean"},
         )
+        self.assertEqual(set(seen_requests.keys()), {"wf_a"})
         self.assertEqual(seen_requests["wf_a"]["provider_config"]["workflow_ids"], ["clean"])
-        self.assertEqual(seen_requests["wf_b"]["provider_config"]["workflow_ids"], ["wf_a:clean"])
         self.assertEqual(
             [(r["provider_payload"]["workflow_plugin_id"], r["provider_payload"]["workflow_id"]) for r in only_a],
             [("wf_a", "clean")],
@@ -525,6 +573,25 @@ class WorkflowProviderSearchTests(unittest.TestCase):
             [r["provider_payload"]["workflow_id"] for r in allowed],
             ["upgrade_ok"],
         )
+        self.assertTrue(allowed[0]["provider_payload"]["is_upgrade"])
+
+        # Top-level is_upgrade flag (outside search_context) is also honored.
+        top_level_host = _FakeHost(
+            handler=lambda _cap, payload: (
+                {"plugins": [{"id": "workflow"}]}
+                if payload["op"] == "list"
+                else {
+                    "is_upgrade": True,
+                    "candidates": [{"workflow_id": "upgrade_ok", "language": "hun", "allow_upgrades": True}],
+                }
+            )
+        )
+        self.assertEqual(
+            self.mod.WorkflowProvider(host_module=top_level_host).search(
+                MOVIE_VIDEO, [{"alpha3": "hun"}], {"allow_upgrades": False}
+            ),
+            [],
+        )
 
     def test_ambiguous_bare_pinned_workflow_fails_closed_across_plugins(self):
         def handler(_cap, payload):
@@ -549,14 +616,52 @@ class WorkflowProviderSearchTests(unittest.TestCase):
             )
         self.assertEqual(results, [])
 
-        # Still fails closed when workflow_ids names only one plugin, matching host enforcement.
+        # Bare allowlist still queries both plugins and fails closed on ambiguous bare pin.
         with self.assertLogs(self.mod.logger, level="WARNING"):
-            narrowed = provider.search(
+            bare_narrowed = provider.search(
+                MOVIE_VIDEO,
+                [{"alpha3": "hun"}],
+                {"workflow_ids": "clean"},
+            )
+        self.assertEqual(bare_narrowed, [])
+
+        # Whitespace-only top-level pinned_workflow_id falls back to search_context.pinned_workflow_id.
+        ws_host = _FakeHost(
+            handler=lambda _cap, payload: (
+                {"plugins": [{"id": "wf_a"}, {"id": "wf_b"}]}
+                if payload["op"] == "list"
+                else {
+                    "pinned_workflow_id": "   ",
+                    "search_context": {"pinned_workflow_id": "clean"},
+                    "candidates": [{"workflow_id": "clean", "language": "hun"}],
+                }
+            )
+        )
+        with self.assertLogs(self.mod.logger, level="WARNING"):
+            self.assertEqual(
+                self.mod.WorkflowProvider(host_module=ws_host).search(
+                    MOVIE_VIDEO, [{"alpha3": "hun"}], BASE_CONFIG
+                ),
+                [],
+            )
+
+        # Qualified allowlist skips wf_b; host-reported ambiguous: True on wf_a fails closed immediately.
+        queried_ambig = []
+
+        def host_ambig_handler(_cap, payload):
+            if payload["op"] == "list":
+                return {"plugins": [{"id": "wf_a"}, {"id": "wf_b"}]}
+            queried_ambig.append(payload["plugin_id"])
+            return {"candidates": [], "ambiguous": True, "pinned_workflow_id": "clean"}
+
+        with self.assertLogs(self.mod.logger, level="WARNING"):
+            narrowed = self.mod.WorkflowProvider(host_module=_FakeHost(handler=host_ambig_handler)).search(
                 MOVIE_VIDEO,
                 [{"alpha3": "hun"}],
                 {"workflow_ids": "wf_a:clean"},
             )
         self.assertEqual(narrowed, [])
+        self.assertEqual(queried_ambig, ["wf_a"])
 
     def test_ambiguity_metadata_fails_closed_and_falsy_metadata_does_not(self):
         def ambiguous_handler(_cap, payload):
@@ -573,6 +678,27 @@ class WorkflowProviderSearchTests(unittest.TestCase):
                 provider.search(MOVIE_VIDEO, [{"alpha3": "hun"}], BASE_CONFIG),
                 [],
             )
+
+        # ambiguous: True on a later plugin drops earlier plugin candidates and stops immediately.
+        seen_plugins = []
+
+        def later_ambiguous_handler(_cap, payload):
+            if payload["op"] == "list":
+                return {"plugins": [{"id": "wf_a"}, {"id": "wf_b"}, {"id": "wf_c"}]}
+            seen_plugins.append(payload["plugin_id"])
+            if payload["plugin_id"] == "wf_a":
+                return {"candidates": [{"workflow_id": "clean", "language": "hun"}]}
+            if payload["plugin_id"] == "wf_b":
+                return {"candidates": [], "ambiguous": True, "pinned_workflow_id": "clean"}
+            raise AssertionError("wf_c should not be queried after wf_b returns ambiguous")
+
+        later_provider = self.mod.WorkflowProvider(host_module=_FakeHost(handler=later_ambiguous_handler))
+        with self.assertLogs(self.mod.logger, level="WARNING"):
+            self.assertEqual(
+                later_provider.search(MOVIE_VIDEO, [{"alpha3": "hun"}], BASE_CONFIG),
+                [],
+            )
+        self.assertEqual(seen_plugins, ["wf_a", "wf_b"])
 
         def benign_handler(_cap, payload):
             if payload["op"] == "list":
@@ -709,6 +835,10 @@ class WorkflowProviderDownloadTests(unittest.TestCase):
                                     "target_language": "hun",
                                     "hi": True,
                                     "forced": False,
+                                    "provider_config": {
+                                        "workflow_ids": [],
+                                        "allow_upgrades": False,
+                                    },
                                 },
                                 "timeout": 900,
                             },
@@ -761,6 +891,34 @@ class WorkflowProviderDownloadTests(unittest.TestCase):
 
         provider.download(self.payload, {"alpha3": "hun"}, {"timeout": True})
         self.assertEqual(host.calls[-1][1]["timeout"], 1800)
+
+    def test_download_forwards_provider_config_and_guards_is_upgrade(self):
+        srt_b64 = base64.b64encode(b"1\n00:00:01,000 --> 00:00:02,000\nUpgraded\n").decode("ascii")
+        host = _FakeHost(handler=lambda _cap, _payload: {"content_b64": srt_b64})
+        provider = self.mod.WorkflowProvider(host_module=host)
+
+        upgrade_payload = {**self.payload, "is_upgrade": True}
+        self.assertEqual(
+            provider.download(
+                upgrade_payload,
+                {"alpha3": "hun"},
+                {"workflow_ids": "workflow:transcribe_repair", "allow_upgrades": False},
+            ),
+            {"empty": True},
+        )
+        self.assertEqual(host.calls, [])
+
+        result = provider.download(
+            upgrade_payload,
+            {"alpha3": "hun"},
+            {"workflow_ids": "workflow:transcribe_repair, other:foo", "allow_upgrades": True},
+        )
+        self.assertFalse(result["empty"])
+        self.assertEqual(len(host.calls), 1)
+        self.assertEqual(
+            host.calls[0][1]["request"]["provider_config"],
+            {"workflow_ids": ["transcribe_repair"], "allow_upgrades": True},
+        )
 
     def test_download_returns_empty_and_rejects_invalid_inputs_or_base64(self):
         for reply in ({"empty": True}, {}, {"srt_b64": ""}, {"content_b64": base64.b64encode(b"").decode("ascii")}):
