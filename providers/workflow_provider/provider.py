@@ -289,7 +289,7 @@ def _require_host_plugins(host_module=None):
     granted = tuple(granted_fn() or ())
     if HOST_PLUGINS_CAPABILITY not in granted:
         raise ConfigurationError(
-            "Workflow Provider requires the trusted host.plugins.v1 capability"
+            "Workflow Provider requires the host.plugins.v1 capability"
         )
     return host
 
