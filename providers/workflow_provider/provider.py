@@ -987,16 +987,27 @@ class WorkflowProvider:
             run_request["script"] = lang_payload["script"]
 
         timeout_seconds = _timeout(cfg.get("timeout"), default=DEFAULT_TIMEOUT_SECONDS)
-        result = _host_call(
-            host,
-            {
-                "op": "call",
-                "plugin_id": plugin_id,
-                "target_op": "run",
-                "request": run_request,
-                "timeout": timeout_seconds,
-            },
-        )
+        try:
+            result = _host_call(
+                host,
+                {
+                    "op": "call",
+                    "plugin_id": plugin_id,
+                    "target_op": "run",
+                    "request": run_request,
+                    "timeout": timeout_seconds,
+                },
+            )
+        except ProviderError as exc:
+            if getattr(exc, "code", None) == "not_found":
+                logger.info(
+                    "Workflow %s:%s produced no subtitle: %s",
+                    plugin_id,
+                    workflow_id,
+                    exc,
+                )
+                return {"empty": True}
+            raise
         if result.get("empty") is True:
             return {"empty": True}
 

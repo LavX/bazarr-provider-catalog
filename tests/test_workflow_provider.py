@@ -981,6 +981,18 @@ class WorkflowProviderDownloadTests(unittest.TestCase):
             timed_out.download(self.payload, {"alpha3": "hun"}, BASE_CONFIG)
         self.assertNotIsInstance(ctx.exception, self.mod.ConfigurationError)
 
+        not_found = self.mod.WorkflowProvider(
+            host_module=_FakeHost(
+                handler=lambda _cap, _payload: (_ for _ in ()).throw(
+                    _FakeHostCallError("no matching track", code="not_found")
+                )
+            )
+        )
+        self.assertEqual(
+            not_found.download(self.payload, {"alpha3": "hun"}, BASE_CONFIG),
+            {"empty": True},
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
