@@ -110,8 +110,8 @@ class WorkflowProviderManifestTests(unittest.TestCase):
         self.assertEqual(manifest["dependencies"], {"requirements": []})
         self.assertFalse(sdk_cli.SCHEMA_2_ONLY_FIELDS & set(manifest))
         self.assertNotIn("requires", manifest)
-        self.assertNotIn("requires_provides", manifest)
-        self.assertNotIn("requires_option_slot", manifest)
+        self.assertEqual(manifest["requires_provides"], ["workflow.v1"])
+        self.assertEqual(manifest["requires_option_slot"], "fallback_workflow")
         self.assertFalse((PROVIDER_DIR / "wheels").exists())
         self.assertEqual(manifest["languages"], autotranslate["languages"])
 
@@ -599,7 +599,7 @@ class WorkflowProviderSearchTests(unittest.TestCase):
                 return {"plugins": [{"id": "wf_a"}, {"id": "wf_b"}]}
             if payload["plugin_id"] == "wf_a":
                 return {
-                    "pinned_workflow_id": "clean",
+                    "search_context": {"profile_options": {"fallback_workflow": "clean"}},
                     "candidates": [{"workflow_id": "clean", "language": "hun"}],
                 }
             return {
@@ -625,21 +625,46 @@ class WorkflowProviderSearchTests(unittest.TestCase):
             )
         self.assertEqual(bare_narrowed, [])
 
-        # Whitespace-only top-level pinned_workflow_id falls back to search_context.pinned_workflow_id.
-        ws_host = _FakeHost(
+        # Legacy pinned_workflow_id is ignored when profile_options.fallback_workflow is absent.
+        legacy_host = _FakeHost(
             handler=lambda _cap, payload: (
                 {"plugins": [{"id": "wf_a"}, {"id": "wf_b"}]}
                 if payload["op"] == "list"
                 else {
-                    "pinned_workflow_id": "   ",
+                    "pinned_workflow_id": "clean",
                     "search_context": {"pinned_workflow_id": "clean"},
                     "candidates": [{"workflow_id": "clean", "language": "hun"}],
                 }
             )
         )
+        self.assertEqual(
+            len(
+                self.mod.WorkflowProvider(host_module=legacy_host).search(
+                    MOVIE_VIDEO, [{"alpha3": "hun"}], BASE_CONFIG
+                )
+            ),
+            2,
+        )
+
+        # Candidate-level search_context.profile_options.fallback_workflow also applies.
+        item_ctx_host = _FakeHost(
+            handler=lambda _cap, payload: (
+                {"plugins": [{"id": "wf_a"}, {"id": "wf_b"}]}
+                if payload["op"] == "list"
+                else {
+                    "candidates": [
+                        {
+                            "workflow_id": "clean",
+                            "language": "hun",
+                            "search_context": {"profile_options": {"fallback_workflow": "  clean  "}},
+                        }
+                    ],
+                }
+            )
+        )
         with self.assertLogs(self.mod.logger, level="WARNING"):
             self.assertEqual(
-                self.mod.WorkflowProvider(host_module=ws_host).search(
+                self.mod.WorkflowProvider(host_module=item_ctx_host).search(
                     MOVIE_VIDEO, [{"alpha3": "hun"}], BASE_CONFIG
                 ),
                 [],
@@ -652,7 +677,11 @@ class WorkflowProviderSearchTests(unittest.TestCase):
             if payload["op"] == "list":
                 return {"plugins": [{"id": "wf_a"}, {"id": "wf_b"}]}
             queried_ambig.append(payload["plugin_id"])
-            return {"candidates": [], "ambiguous": True, "pinned_workflow_id": "clean"}
+            return {
+                "candidates": [],
+                "ambiguous": True,
+                "search_context": {"profile_options": {"fallback_workflow": "clean"}},
+            }
 
         with self.assertLogs(self.mod.logger, level="WARNING"):
             narrowed = self.mod.WorkflowProvider(host_module=_FakeHost(handler=host_ambig_handler)).search(
@@ -689,7 +718,11 @@ class WorkflowProviderSearchTests(unittest.TestCase):
             if payload["plugin_id"] == "wf_a":
                 return {"candidates": [{"workflow_id": "clean", "language": "hun"}]}
             if payload["plugin_id"] == "wf_b":
-                return {"candidates": [], "ambiguous": True, "pinned_workflow_id": "clean"}
+                return {
+                    "candidates": [],
+                    "ambiguous": True,
+                    "search_context": {"profile_options": {"fallback_workflow": "clean"}},
+                }
             raise AssertionError("wf_c should not be queried after wf_b returns ambiguous")
 
         later_provider = self.mod.WorkflowProvider(host_module=_FakeHost(handler=later_ambiguous_handler))
@@ -710,7 +743,7 @@ class WorkflowProviderSearchTests(unittest.TestCase):
                     {"workflow_id": "clean", "language": "hun", "ambiguity": None},
                     {"workflow_id": "clean", "language": "eng", "ambiguity": {}},
                 ],
-                "pinned_workflow_id": "clean",
+                "search_context": {"profile_options": {"fallback_workflow": "clean"}},
             }
 
         benign_provider = self.mod.WorkflowProvider(host_module=_FakeHost(handler=benign_handler))
@@ -724,7 +757,7 @@ class WorkflowProviderSearchTests(unittest.TestCase):
             if payload["op"] == "list":
                 return {"plugins": [{"id": "wf_a"}, {"id": "wf_b"}]}
             return {
-                "search_context": {"pinned_workflow_id": "wf_b:clean"},
+                "search_context": {"profile_options": {"fallback_workflow": "wf_b:clean"}},
                 "candidates": [{"workflow_id": "clean", "language": "hun"}],
             }
 
@@ -739,7 +772,7 @@ class WorkflowProviderSearchTests(unittest.TestCase):
             if payload["op"] == "list":
                 return {"plugins": [{"id": "wf_a"}]}
             return {
-                "pinned_workflow_id": "missing_slug",
+                "search_context": {"profile_options": {"fallback_workflow": "missing_slug"}},
                 "candidates": [{"workflow_id": "clean", "language": "hun"}],
             }
 
@@ -754,7 +787,10 @@ class WorkflowProviderSearchTests(unittest.TestCase):
             if payload["op"] == "list":
                 return {"plugins": [{"id": "wf_a"}, {"id": "wf_b"}]}
             pin = "pin_a" if payload["plugin_id"] == "wf_a" else "pin_b"
-            return {"pinned_workflow_id": pin, "candidates": [{"workflow_id": pin, "language": "hun"}]}
+            return {
+                "search_context": {"profile_options": {"fallback_workflow": pin}},
+                "candidates": [{"workflow_id": pin, "language": "hun"}],
+            }
 
         with self.assertLogs(self.mod.logger, level="WARNING"):
             self.assertEqual(
@@ -829,7 +865,7 @@ class WorkflowProviderDownloadTests(unittest.TestCase):
                                 "plugin_id": "workflow",
                                 "target_op": "run",
                                 "request": {
-                                    "workflow_id": "transcribe_repair",
+                                    "action_id": "transcribe_repair",
                                     "mode": "provider",
                                     "write": False,
                                     "target_language": "hun",

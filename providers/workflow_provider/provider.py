@@ -705,12 +705,24 @@ def _extract_plugin_ids(list_response):
     return plugin_ids
 
 
+def _pinned_workflow_from_context(container):
+    if not isinstance(container, dict):
+        return None
+    search_ctx = container.get("search_context")
+    if not isinstance(search_ctx, dict):
+        return None
+    profile_options = search_ctx.get("profile_options")
+    if not isinstance(profile_options, dict):
+        return None
+    return _clean_optional_str(profile_options.get("fallback_workflow"))
+
+
 def _resolve_pinned_candidates(collected, observed_pins):
     if not observed_pins:
         return collected
     if len(observed_pins) > 1:
         logger.warning(
-            "Workflow Provider: conflicting pinned_workflow_id values (%s); failing closed",
+            "Workflow Provider: conflicting pinned fallback_workflow values (%s); failing closed",
             ", ".join(sorted(observed_pins)),
         )
         return None
@@ -841,9 +853,7 @@ class WorkflowProvider:
             search_ctx = response.get("search_context")
             if not isinstance(search_ctx, dict):
                 search_ctx = {}
-            resp_pin = _clean_optional_str(
-                response.get("pinned_workflow_id")
-            ) or _clean_optional_str(search_ctx.get("pinned_workflow_id"))
+            resp_pin = _pinned_workflow_from_context(response)
             if resp_pin:
                 observed_pins.add(resp_pin)
             resp_is_upgrade = (
@@ -873,11 +883,7 @@ class WorkflowProvider:
                 item_ctx = item.get("search_context")
                 if not isinstance(item_ctx, dict):
                     item_ctx = {}
-                item_pin = (
-                    _clean_optional_str(item.get("pinned_workflow_id"))
-                    or _clean_optional_str(item_ctx.get("pinned_workflow_id"))
-                    or resp_pin
-                )
+                item_pin = _pinned_workflow_from_context(item) or resp_pin
                 if item_pin:
                     observed_pins.add(item_pin)
                 item_is_upgrade = (
@@ -970,7 +976,7 @@ class WorkflowProvider:
             )
 
         run_request = {
-            "workflow_id": workflow_id,
+            "action_id": workflow_id,
             "mode": "provider",
             "write": False,
             "target_language": alpha3,

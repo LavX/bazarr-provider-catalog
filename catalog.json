@@ -9408,7 +9408,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "ebcc9f6abace8983a6def47c022c13a30c13d386eb5ba8b8a3c319f90976c7cf",
+        "bundle_sha256": "4fabaeb32ee5dbf1121b15de68b76af4e7c2d0a81e36eed8f4244f2aa00bf203",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -9444,7 +9444,7 @@
         "entry_class": "WorkflowProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "8b9273e3c885c4c1e20eea514a68f77f92a9b4de63d58700328a7a17589c0a0d"
+          "provider.py": "be95f232802c8506ac65d1caaf78ac2e193b35b17a96555295b63c9be38dd9e5"
         },
         "generated_subtitle": true,
         "host_workflow": true,
@@ -9640,6 +9640,10 @@
         "name": "Workflow Provider",
         "provider_id": "workflow_provider",
         "provider_tier": "fallback",
+        "requires_option_slot": "fallback_workflow",
+        "requires_provides": [
+          "workflow.v1"
+        ],
         "schema_version": 1,
         "secret_fields": [],
         "skip_auto_translate": true,
