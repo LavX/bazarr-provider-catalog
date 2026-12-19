@@ -89,6 +89,7 @@ If you run **Bazarr+ alongside Sonarr / Radarr / Plex / Jellyfin / Emby**, insta
 | [`vladoon`](providers/vladoon/) | 0.1.3 | Searches the [Vladoon](https://vladoon.com) JSON API for Bulgarian movie and episode subtitles, including season packs, and hands its ZIP downloads to Bazarr for member extraction. No login or API key. |
 | [`wizdom`](providers/wizdom/) | 0.1.7 | Uses [wizdom.xyz](https://wizdom.xyz) for Hebrew movie and episode subtitles, with TMDB lookup when an IMDb id is not supplied. Uses ai-cloudscraper with inline Anubis solving and optional FlareSolverr fallback for Cloudflare browser challenges. |
 | [`whisperai`](providers/whisperai/) | 0.1.3 | Generates subtitles through a user-supplied Whisper web service by extracting local audio with ffmpeg. Requires endpoint configuration. |
+| [`workflow_provider`](providers/workflow_provider/) | 0.1.0 | Fallback subtitle provider that matches and runs workflows from installed workflow plugins over the host plugin broker. |
 | [`yifysubtitles`](providers/yifysubtitles/) | 0.1.6 | Scrapes [YIFYSubtitles](https://yifysubtitles.ch) for movie subtitles in broad multilingual coverage. No login or API key. |
 | [`zimuku`](providers/zimuku/) | 0.1.13 | Scrapes [Zimuku](https://zimuku.org) for Chinese and English movie and episode subtitles. Includes native Yunsuo image verification with optional helper fallback. |
 | [`smoke`](providers/smoke/) | 0.2.0 | Deterministic no-network fixture for install / worker sanity checks. Not a real subtitle source. |
@@ -179,6 +180,7 @@ Browser-style providers generate a current desktop User-Agent once per provider 
 - `providers/vladoon/`: searches the Vladoon JSON API for Bulgarian movie and episode subtitles, including season packs, with ZIP archive downloads.
 - `providers/wizdom/`: uses wizdom.xyz for Hebrew movie and episode subtitles, with TMDB lookup when an IMDb id is missing. Uses ai-cloudscraper with inline Anubis solving and optional FlareSolverr fallback for Cloudflare browser challenges.
 - `providers/whisperai/`: generates subtitles through a configured Whisper web service after extracting local audio with ffmpeg.
+- `providers/workflow_provider/`: fallback subtitle provider backed by active workflow plugins over Bazarr+'s host plugin broker.
 - `providers/yifysubtitles/`: scrapes YIFYSubtitles movie subtitle pages and ZIP downloads.
 - `providers/zimuku/`: scrapes Zimuku (zimuku.org) for Chinese and English movie and episode subtitles, with native Yunsuo image verification and optional helper settings.
 - Non-provider plugins (translators and managed services) now live in [LavX/bazarr-plugin-catalog](https://github.com/LavX/bazarr-plugin-catalog). This repository publishes subtitle providers only.
