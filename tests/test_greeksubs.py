@@ -1,11 +1,12 @@
 import base64
 import hashlib
 import importlib.util
-import socket
+import io
 import urllib.error
 import urllib.parse
 import urllib.request
 import unittest
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,6 +27,12 @@ MOVIE_HTML = (FIXTURE_DIR / "greeksubs_movie_dune.html").read_bytes()
 SERIES_HTML = (FIXTURE_DIR / "greeksubs_series_game_of_thrones.html").read_bytes()
 EPISODE_HTML = (FIXTURE_DIR / "greeksubs_episode_game_of_thrones_s01e01.html").read_bytes()
 DOWNLOAD_GATE_HTML = (FIXTURE_DIR / "greeksubs_download_gate.html").read_bytes()
+# Live GreekSubs.net markup, trimmed: greekmtdb pages carry no IMDb id.
+SEARCH_MAMMA_ROMA_HTML = (FIXTURE_DIR / "greeksubs_search_mamma_roma.html").read_bytes()
+SEARCH_LOVE_LEGEND_HTML = (FIXTURE_DIR / "greeksubs_search_love_legend.html").read_bytes()
+GREEKMTDB_MOVIE_HTML = (FIXTURE_DIR / "greeksubs_greekmtdb_movie_mamma_roma.html").read_bytes()
+GREEKMTDB_SERIES_HTML = (FIXTURE_DIR / "greeksubs_greekmtdb_series_love_legend.html").read_bytes()
+GREEKMTDB_EPISODE_HTML = (FIXTURE_DIR / "greeksubs_greekmtdb_episode_love_legend_s01e01.html").read_bytes()
 
 
 class GreekSubsParserTests(unittest.TestCase):
@@ -100,6 +107,8 @@ class GreekSubsProviderTests(unittest.TestCase):
             requests.append(url)
             if url == "https://greeksubs.net/en/view/tt1160419":
                 return MOVIE_HTML
+            if url == "https://greeksubs.net/search/Dune/all":
+                return b"<html><body></body></html>"
             raise AssertionError(f"unexpected URL: {url}")
 
         provider._http_request = stub
@@ -115,7 +124,7 @@ class GreekSubsProviderTests(unittest.TestCase):
             {},
         )
 
-        self.assertEqual(requests, ["https://greeksubs.net/en/view/tt1160419"])
+        self.assertEqual(requests, ["https://greeksubs.net/en/view/tt1160419", "https://greeksubs.net/search/Dune/all"])
         self.assertEqual(results[0]["provider"], "greeksubs")
         self.assertEqual(results[0]["language"]["alpha3"], "ell")
         self.assertEqual(results[0]["filename"], "greeksubs.DUNE.2021.el.srt")
@@ -620,6 +629,233 @@ class GreekSubsProviderTests(unittest.TestCase):
         self.assertEqual(calls, [stale_url, page_url])
 
 
+class GreekSubsGreekmtdbTests(unittest.TestCase):
+    # GreekSubs.net files much of what it carries under its own catalogue,
+    # /view/greekmtdb:<id>, which the IMDb lookup never reaches.
+    MAMMA_ROMA_IMDB = "https://greeksubs.net/en/view/tt0056215"
+    MAMMA_ROMA_SEARCH = "https://greeksubs.net/search/Mamma+Roma/all"
+    MAMMA_ROMA_GREEKMTDB = "https://greeksubs.net/en/view/greekmtdb:157805"
+    LOVE_LEGEND_SEARCH = "https://greeksubs.net/search/Love+Legend/all"
+    LOVE_LEGEND_SERIES = "https://greeksubs.net/en/view/greekmtdb:343913"
+    LOVE_LEGEND_E01 = (
+        "https://greeksubs.net/en/view/greekmtdb:episode:763587/"
+        "subtitle-for-love-legend-s01-episode-1-season-1-episode-1"
+    )
+
+    def setUp(self):
+        self.mod = _load_provider_module()
+
+    def _search(self, video, pages):
+        provider = self.mod.GreekSubsProvider()
+        requests = []
+
+        def stub(url, data=None, timeout=20, referer=None):
+            del data, timeout, referer
+            requests.append(url)
+            if url not in pages:
+                raise urllib.error.HTTPError(url, 404, "not found", {}, None)
+            return pages[url]
+
+        provider._http_request = stub
+        return provider.search(video, [{"alpha3": "ell", "alpha2": "el"}], {}), requests
+
+    def test_parse_search_results_keeps_greekmtdb_title_pages_only(self):
+        self.assertEqual(
+            self.mod.parse_search_results(SEARCH_MAMMA_ROMA_HTML),
+            [{"url": self.MAMMA_ROMA_GREEKMTDB, "title": "Mamma Roma", "year": 1962, "kind": "movie"}],
+        )
+        # The series card stays; its greekmtdb:episode card is reached through the series.
+        self.assertEqual(
+            self.mod.parse_search_results(SEARCH_LOVE_LEGEND_HTML),
+            [{"url": self.LOVE_LEGEND_SERIES, "title": "Love Legend (S01)", "year": 2026, "kind": "series"}],
+        )
+
+    def test_movie_search_adds_the_greekmtdb_page_to_the_imdb_page(self):
+        # Live: Mamma Roma's IMDb page lists two subtitles, and its greekmtdb page a third.
+        results, requests = self._search(
+            {"kind": "movie", "title": "Mamma Roma", "year": 1962, "imdb_id": "tt0056215"},
+            {
+                self.MAMMA_ROMA_IMDB: MOVIE_HTML,
+                self.MAMMA_ROMA_SEARCH: SEARCH_MAMMA_ROMA_HTML,
+                self.MAMMA_ROMA_GREEKMTDB: GREEKMTDB_MOVIE_HTML,
+            },
+        )
+
+        self.assertEqual(requests, [self.MAMMA_ROMA_IMDB, self.MAMMA_ROMA_SEARCH, self.MAMMA_ROMA_GREEKMTDB])
+        by_id = {result["provider_payload"]["subtitle_id"]: result for result in results}
+        self.assertIn("Keylo-616ed4e09f037", by_id)
+        greekmtdb = by_id["lLf9C-6b2421ead74ac"]
+        self.assertEqual(greekmtdb["release_info"], "Mamma Roma (1962) ITALIAN 1080p WEBRip H265")
+        self.assertEqual(greekmtdb["page_link"], self.MAMMA_ROMA_GREEKMTDB)
+        self.assertEqual(
+            greekmtdb["provider_payload"]["download_url"],
+            "https://greeksubs.net/dll/lLf9C-6b2421ead74ac/0/eLYReRj85",
+        )
+        self.assertEqual(greekmtdb["display"]["uploader"], "Magico Team")
+        self.assertEqual(greekmtdb["display"]["uploaded"], "Dec 17, 2026")
+        self.assertEqual(greekmtdb["matches"][:2], ["title", "year"])
+
+    def test_movie_search_finds_a_movie_filed_only_under_greekmtdb(self):
+        # Live: Crossplot, Hands Across the Table and others answer 404 by IMDb id.
+        results, requests = self._search(
+            {"kind": "movie", "title": "Mamma Roma", "year": 1962, "imdb_id": "tt0056215"},
+            {self.MAMMA_ROMA_SEARCH: SEARCH_MAMMA_ROMA_HTML, self.MAMMA_ROMA_GREEKMTDB: GREEKMTDB_MOVIE_HTML},
+        )
+
+        self.assertEqual(requests, [self.MAMMA_ROMA_IMDB, self.MAMMA_ROMA_SEARCH, self.MAMMA_ROMA_GREEKMTDB])
+        self.assertEqual([r["provider_payload"]["subtitle_id"] for r in results], ["lLf9C-6b2421ead74ac"])
+
+    def test_movie_search_skips_a_greekmtdb_page_of_another_title_or_year(self):
+        cases = {
+            "another year": {"title": "Mamma Roma", "year": 1988},
+            "another title": {"title": "Roma", "year": 1962},
+        }
+        for name, video in cases.items():
+            with self.subTest(name):
+                search_url = f"https://greeksubs.net/search/{video['title'].replace(' ', '+')}/all"
+                results, requests = self._search(
+                    {"kind": "movie", "imdb_id": "tt0056215", **video},
+                    {search_url: SEARCH_MAMMA_ROMA_HTML, self.MAMMA_ROMA_GREEKMTDB: GREEKMTDB_MOVIE_HTML},
+                )
+
+                self.assertEqual(results, [])
+                self.assertEqual(requests, [self.MAMMA_ROMA_IMDB, search_url])
+
+    def test_movie_search_matches_an_alternative_title(self):
+        results, requests = self._search(
+            {
+                "kind": "movie", "title": "Mamma Roma", "year": 1963, "imdb_id": "tt0056215",
+                "alternative_titles": ["Mama Roma"],
+            },
+            {self.MAMMA_ROMA_SEARCH: SEARCH_MAMMA_ROMA_HTML, self.MAMMA_ROMA_GREEKMTDB: GREEKMTDB_MOVIE_HTML},
+        )
+
+        # A year off by one, as release and festival dates can be, still matches.
+        self.assertEqual(requests[-1], self.MAMMA_ROMA_GREEKMTDB)
+        self.assertEqual(len(results), 1)
+
+    def test_episode_search_finds_a_series_filed_only_under_greekmtdb(self):
+        results, requests = self._search(
+            {"kind": "episode", "series": "Love Legend", "year": 2026, "series_imdb_id": "tt38000000", "season": 1, "episode": 1},
+            {
+                self.LOVE_LEGEND_SEARCH: SEARCH_LOVE_LEGEND_HTML,
+                self.LOVE_LEGEND_SERIES: GREEKMTDB_SERIES_HTML,
+                self.LOVE_LEGEND_E01: GREEKMTDB_EPISODE_HTML,
+            },
+        )
+
+        self.assertEqual(
+            requests,
+            ["https://greeksubs.net/en/view/tt38000000", self.LOVE_LEGEND_SEARCH, self.LOVE_LEGEND_SERIES, self.LOVE_LEGEND_E01],
+        )
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["page_link"], self.LOVE_LEGEND_E01)
+        self.assertEqual(results[0]["matches"][:3], ["series", "season", "episode"])
+        self.assertEqual(results[0]["provider_payload"]["season"], 1)
+        self.assertEqual(results[0]["provider_payload"]["episode"], 1)
+
+    def test_episode_search_skips_greekmtdb_when_the_imdb_series_has_the_episode(self):
+        _results, requests = self._search(
+            {"kind": "episode", "series": "Game of Thrones", "series_imdb_id": "tt0944947", "season": 1, "episode": 1},
+            {
+                "https://greeksubs.net/en/view/tt0944947": SERIES_HTML,
+                "https://greeksubs.net/en/view/tt1480055/subtitle-for-game-of-thrones-winter-is-coming-season-1-episode-1": EPISODE_HTML,
+            },
+        )
+
+        self.assertEqual(len(requests), 2)
+
+    def test_a_failed_title_search_keeps_the_imdb_page_results(self):
+        provider = self.mod.GreekSubsProvider()
+
+        def stub(url, data=None, timeout=20, referer=None):
+            del data, timeout, referer
+            if url == self.MAMMA_ROMA_IMDB:
+                return MOVIE_HTML
+            raise urllib.error.HTTPError(url, 500, "error", {}, None)
+
+        provider._http_request = stub
+        results = provider.search(
+            {"kind": "movie", "title": "Mamma Roma", "year": 1962, "imdb_id": "tt0056215"},
+            [{"alpha3": "ell", "alpha2": "el"}],
+            {},
+        )
+
+        self.assertEqual([r["provider_payload"]["subtitle_id"] for r in results], ["Keylo-616ed4e09f037"])
+
+    def test_search_query_spells_the_title_as_the_site_redirects_to(self):
+        cases = {
+            "Mamma Roma": "Mamma+Roma",
+            "Mission: Impossible": "Mission:+Impossible",
+            "Tom & Jerry": "Tom+&+Jerry",
+            "Face/Off": "Face+Off",  # the site answers 404 for an encoded slash
+            "Amélie": "Am%C3%A9lie",
+        }
+        for title, query in cases.items():
+            with self.subTest(title=title):
+                self.assertEqual(self.mod._search_query(title), query)
+
+    def test_card_titles_compare_without_season_span_year_or_punctuation(self):
+        cases = {
+            "Love Legend (S01)": "love legend",
+            "Abbott Elementary (έως S06E07)": "abbott elementary",
+            "Black Mirror (S01 - S07)": "black mirror",
+            "Dune (2021)": "dune",
+            "Law &amp; Order: Toronto": "law and order toronto",
+            "Amélie": "amelie",
+        }
+        for title, key in cases.items():
+            with self.subTest(title=title):
+                self.assertEqual(self.mod._title_key(self.mod._strip_title_suffix(title)), key)
+
+
+class GreekSubsArchiveDownloadTests(unittest.TestCase):
+    def setUp(self):
+        self.mod = _load_provider_module()
+
+    def _download(self, body, payload=None):
+        provider = self.mod.GreekSubsProvider()
+        provider._http_fetch = lambda *args, **kwargs: self.mod.HttpResponse(
+            200, body, _headers("application/zip", 'attachment; filename="pack.zip.zip"')
+        )
+        return provider.download(
+            {"download_url": "https://greeksubs.net/dll/x/0/code", "page_url": "https://greeksubs.net/en/view/tt1", **(payload or {})},
+            {"alpha3": "ell", "alpha2": "el"},
+            {},
+        )
+
+    def test_download_hands_a_zip_to_the_host_with_the_episode(self):
+        # GreekSubs.net serves its season packs as zips of every episode's subtitles.
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("Game.of.Thrones.S03E01.720p.HDTV.x264-EVOLVE.srt", "1\n")
+            archive.writestr("Game.of.Thrones.S03E02.720p.HDTV.x264-IMMERSE.srt", "1\n")
+        body = buffer.getvalue()
+
+        result = self._download(body, {"season": 3, "episode": 2})
+
+        self.assertEqual(
+            result,
+            {
+                "archive_b64": base64.b64encode(body).decode("ascii"),
+                "archive_sha256": hashlib.sha256(body).hexdigest(),
+                "episode": 2,
+            },
+        )
+
+    def test_download_hands_a_rar_to_the_host(self):
+        body = b"Rar!\x1a\x07\x01\x00" + b"\x00" * 32
+
+        result = self._download(body)
+
+        self.assertEqual(base64.b64decode(result["archive_b64"]), body)
+        self.assertIsNone(result["episode"])
+
+    def test_download_rejects_a_7z_archive(self):
+        with self.assertRaisesRegex(ValueError, "7z"):
+            self._download(b"7z\xbc\xaf\x27\x1c" + b"\x00" * 32)
+
+
 def _headers(content_type, disposition=None, location=None):
     headers = {"Content-Type": content_type}
     if disposition:
@@ -671,7 +907,7 @@ class GreekSubsMissingTitleTests(unittest.TestCase):
         results, requests = self._search({"kind": "movie", "title": "Nonexistent", "imdb_id": "tt9999999"}, {})
 
         self.assertEqual(results, [])
-        self.assertEqual(requests, ["https://greeksubs.net/en/view/tt9999999"])
+        self.assertEqual(requests, ["https://greeksubs.net/en/view/tt9999999", "https://greeksubs.net/search/Nonexistent/all"])
 
     def test_search_returns_nothing_for_a_series_the_site_lacks(self):
         # The British Shameless, which GreekSubs does not carry.
@@ -690,7 +926,10 @@ class GreekSubsMissingTitleTests(unittest.TestCase):
         )
 
         self.assertEqual(results, [])
-        self.assertEqual(requests, ["https://greeksubs.net/en/view/tt0944947", episode_url])
+        self.assertEqual(
+            requests,
+            ["https://greeksubs.net/en/view/tt0944947", episode_url, "https://greeksubs.net/search/Game+of+Thrones/all"],
+        )
 
     def test_search_returns_nothing_when_the_episode_fallback_page_is_missing(self):
         # S01E03 is not linked from the series page, so the episode's own IMDb page is tried.
@@ -707,7 +946,7 @@ class GreekSubsMissingTitleTests(unittest.TestCase):
         )
 
         self.assertEqual(results, [])
-        self.assertEqual(requests[-1], "https://greeksubs.net/en/view/tt1480057")
+        self.assertEqual(requests[1], "https://greeksubs.net/en/view/tt1480057")
 
     def test_search_still_raises_other_http_errors(self):
         for code in (403, 500):
@@ -789,7 +1028,7 @@ class GreekSubsTransportRetryTests(unittest.TestCase):
         def fake_open(request, timeout=None):
             attempts.append(1)
             if len(attempts) == 1:
-                raise socket.timeout("timed out")
+                raise TimeoutError("timed out")
             return _FakeResponse(b"ok")
 
         provider._opener.open = fake_open

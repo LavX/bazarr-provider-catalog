@@ -8,8 +8,8 @@ import html
 import http.cookiejar
 import os
 import re
-import socket
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -26,6 +26,8 @@ RETRY_BACKOFF_SECONDS = 0.5
 RETRY_BACKOFF_CAP_SECONDS = 8
 RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
 MAX_RESULTS = 25
+# Title pages filed under GreekSubs.net's own catalogue (greekmtdb) fetched per search.
+MAX_GREEKMTDB_PAGES = 2
 
 GREEK_LANGUAGE = {
     "alpha3": "ell",
@@ -35,6 +37,11 @@ GREEK_LANGUAGE = {
 }
 LANGUAGE_BY_ALPHA2 = {"el": "ell", "gr": "ell"}
 SUBTITLE_FORMATS = {"srt", "ass", "ssa", "sub", "vtt"}
+ZIP_SIGNATURE = b"PK\x03\x04"
+RAR_SIGNATURE = b"Rar!\x1a\x07"
+SEVEN_ZIP_SIGNATURE = b"7z\xbc\xaf\x27\x1c"
+# The kind badge on a search result card.
+CARD_KINDS = {"ταινια": "movie", "σειρα": "series"}
 
 _WS_RE = re.compile(r"\s+")
 _NON_WORD_RE = re.compile(r"[\W_]+", re.UNICODE)
@@ -46,6 +53,12 @@ _SEASON_EPISODE_RE = re.compile(r"\bseason\s+(\d+)\s+episode\s+(\d+)\b", re.I)
 _GREEK_SUBS_SUFFIX_RE = re.compile(r"\|\s*greek\s+subs$", re.I)
 _IMDB_RE = re.compile(r"/view/(tt\d+)", re.I)
 _TAG_RE = re.compile(r"<[^>]+>")
+# A greekmtdb title page, not one of its episodes (greekmtdb:episode:<id>) or season packs.
+_GREEKMTDB_TITLE_RE = re.compile(r"/view/greekmtdb:(\d+)(?![\d:])")
+_YEAR_RE = re.compile(r"(?:19|20)\d\d")
+# "Love Legend (S01)", "Abbott Elementary (έως S06E07)", "Black Mirror (S01 - S07)".
+_SEASON_SPAN_SUFFIX_RE = re.compile(r"\(\s*(?:έως\s+)?s\d+[^()]*\)\s*$", re.I)
+_YEAR_SUFFIX_RE = re.compile(r"\(\s*(?:19|20)\d\d\s*\)\s*$")
 
 
 class _SubtitlePageParser(HTMLParser):
@@ -66,6 +79,8 @@ class _SubtitlePageParser(HTMLParser):
         self._row = {}
         self._in_user = False
         self._user_text = []
+        self._in_date = False
+        self._date_text = []
 
     def handle_starttag(self, tag, attrs):
         attrs_dict = dict(attrs)
@@ -102,6 +117,9 @@ class _SubtitlePageParser(HTMLParser):
         if self._in_row and tag == "div" and "userNameBox" in (attrs_dict.get("class") or "").split():
             self._in_user = True
             self._user_text = []
+        if self._in_row and tag == "div" and "dateBox" in (attrs_dict.get("class") or "").split():
+            self._in_date = True
+            self._date_text = []
 
     def handle_data(self, data):
         if self._in_title:
@@ -110,6 +128,8 @@ class _SubtitlePageParser(HTMLParser):
             self._cell_text.append(data)
         if self._in_user:
             self._user_text.append(data)
+        if self._in_date:
+            self._date_text.append(data)
 
     def handle_endtag(self, tag):
         if tag == "title" and self._in_title:
@@ -123,6 +143,11 @@ class _SubtitlePageParser(HTMLParser):
             user = _clean_text(" ".join(self._user_text))
             if user:
                 self._row["uploader"] = user
+        if tag == "div" and self._in_date:
+            self._in_date = False
+            uploaded = _clean_text(" ".join(self._date_text))
+            if uploaded:
+                self._row["uploaded"] = uploaded
         if tag == "tr" and self._in_row:
             self._in_row = False
             row = self._finalize_row()
@@ -151,9 +176,60 @@ class _SubtitlePageParser(HTMLParser):
                 "release": release,
                 "downloads": downloads,
                 "uploader": row.get("uploader", ""),
+                "uploaded": row.get("uploaded", ""),
             }
         )
         return row
+
+
+class _SearchResultParser(HTMLParser):
+    """The result cards of /search/<query>/all: link, title, year and kind of each."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.cards = []
+        self._card = None
+        self._depth = 0
+        self._field = None
+        self._text = []
+
+    def handle_starttag(self, tag, attrs):
+        attrs_dict = dict(attrs)
+        if self._card is None:
+            classes = (attrs_dict.get("class") or "").split()
+            if tag == "a" and "group" in classes and attrs_dict.get("href"):
+                self._card = {"url": html.unescape(attrs_dict["href"]), "title": "", "year": None, "kind": ""}
+                self._depth = 1
+            return
+        if tag == "a":
+            self._depth += 1
+        if tag in ("h3", "span"):
+            self._field = tag
+            self._text = []
+
+    def handle_data(self, data):
+        if self._card is not None and self._field:
+            self._text.append(data)
+
+    def handle_endtag(self, tag):
+        if self._card is None:
+            return
+        if tag == self._field:
+            text = _clean_text(" ".join(self._text))
+            self._field = None
+            if tag == "h3" and not self._card["title"]:
+                self._card["title"] = text
+            elif tag == "span":
+                kind = CARD_KINDS.get(_fold(text))
+                if kind:
+                    self._card["kind"] = kind
+                elif self._card["year"] is None and _YEAR_RE.fullmatch(text):
+                    self._card["year"] = int(text)
+        if tag == "a":
+            self._depth -= 1
+            if self._depth <= 0:
+                self.cards.append(self._card)
+                self._card = None
 
 
 class _InputParser(HTMLParser):
@@ -213,6 +289,36 @@ def parse_episode_links(body):
             "episode_imdb_id": imdb_match.group(1) if imdb_match else "",
         }
     return episodes
+
+
+def parse_search_results(body):
+    """The greekmtdb title pages among GreekSubs.net search results.
+
+    GreekSubs.net files much of what it carries under its own catalogue, at
+    /view/greekmtdb:<id>, with no IMDb id anywhere on the page. The site search is the
+    only way to reach such a page from a title. Results already on an IMDb page, and
+    greekmtdb episodes and season packs, are left out: the IMDb lookup covers the first,
+    and an episode is reached through its series page.
+    """
+    parser = _SearchResultParser()
+    parser.feed(_decode(body))
+    results = []
+    seen = set()
+    for card in parser.cards:
+        path = urllib.parse.urlsplit(card["url"]).path
+        match = _GREEKMTDB_TITLE_RE.search(path)
+        if not match or match.group(1) in seen:
+            continue
+        seen.add(match.group(1))
+        results.append(
+            {
+                "url": f"{BASE_URL}/en/view/greekmtdb:{match.group(1)}",
+                "title": card["title"],
+                "year": card["year"],
+                "kind": card["kind"],
+            }
+        )
+    return results
 
 
 def extract_download_form(body):
@@ -290,7 +396,7 @@ class GreekSubsProvider:
                 if error.code not in RETRYABLE_STATUS or attempt >= HTTP_MAX_ATTEMPTS:
                     raise
                 _retry_sleep(attempt, error.headers.get("Retry-After") if error.code == 429 else None)
-            except (urllib.error.URLError, socket.timeout, TimeoutError):
+            except (urllib.error.URLError, TimeoutError):
                 if attempt >= HTTP_MAX_ATTEMPTS:
                     raise
                 _retry_sleep(attempt, None)
@@ -306,41 +412,125 @@ class GreekSubsProvider:
         if kind not in {"movie", "episode"} or not imdb_id:
             return []
         config = config or {}
-        start_url = f"{BASE_URL}/en/view/{imdb_id}"
-        _sleep(config)
-        start_body = self._view_page(start_url)
-        if start_body is None:
-            return []
-        page_url = start_url
-        page_body = start_body
-        if kind == "episode":
-            episode_page_url = _episode_page_url(start_body, video)
-            if episode_page_url:
-                _sleep(config)
-                page_url = episode_page_url
-                page_body = self._view_page(page_url, referer=start_url)
-            elif video.get("imdb_id") and _normalize_imdb_id(video.get("imdb_id")) != imdb_id:
-                _sleep(config)
-                page_url = f"{BASE_URL}/en/view/{_normalize_imdb_id(video.get('imdb_id'))}"
-                page_body = self._view_page(page_url, referer=start_url)
-            if page_body is None:
-                return []
-        page = parse_subtitle_page(page_body, page_url)
-        if not page["sec_code"]:
-            return []
+        if kind == "movie":
+            pages = self._movie_pages(video, imdb_id, config)
+        else:
+            pages = self._episode_pages(video, imdb_id, config)
         results = []
         seen = set()
-        for row in page["rows"]:
-            if row["language"] != "ell":
+        for page_url, page_body in pages:
+            page = parse_subtitle_page(page_body, page_url)
+            if not page["sec_code"]:
                 continue
-            key = row["subtitle_id"]
-            if key in seen:
-                continue
-            seen.add(key)
-            results.append(_result(video, page, row, language))
+            for row in page["rows"]:
+                if row["language"] != "ell":
+                    continue
+                key = row["subtitle_id"]
+                if key in seen:
+                    continue
+                seen.add(key)
+                results.append(_result(video, page, row, language))
+                if len(results) >= MAX_RESULTS:
+                    break
             if len(results) >= MAX_RESULTS:
                 break
         return sorted(results, key=lambda item: item.get("score", 0), reverse=True)
+
+    def _movie_pages(self, video, imdb_id, config):
+        """(url, body) of the movie's IMDb page and its greekmtdb pages, whichever exist.
+
+        A movie can have both: Mamma Roma's IMDb page lists two subtitles and its greekmtdb
+        page a third, uploaded later. Crossplot has only a greekmtdb page.
+        """
+        pages = []
+        start_url = f"{BASE_URL}/en/view/{imdb_id}"
+        _sleep(config)
+        body = self._view_page(start_url)
+        if body is not None:
+            pages.append((start_url, body))
+        try:
+            for page_url in self._greekmtdb_title_urls(video, "movie", config):
+                _sleep(config)
+                body = self._view_page(page_url)
+                if body is not None:
+                    pages.append((page_url, body))
+        except (urllib.error.URLError, TimeoutError):
+            # The greekmtdb lookup only adds to the IMDb page: its failure keeps what that found.
+            if not pages:
+                raise
+        return pages
+
+    def _episode_pages(self, video, series_imdb_id, config):
+        """[(url, body)] of the episode's page, from the IMDb series page or else greekmtdb.
+
+        Episodes a series' IMDb page lists under greekmtdb ids (Abbott Elementary's sixth
+        season) are reached through that page. A series filed only under greekmtdb (Love
+        Legend) is found by title, and its episode through its own series page.
+        """
+        start_url = f"{BASE_URL}/en/view/{series_imdb_id}"
+        _sleep(config)
+        start_body = self._view_page(start_url)
+        # A series page that links no page for the episode is parsed itself, as before,
+        # unless greekmtdb has the episode.
+        fallback = []
+        if start_body is not None:
+            page_url = _episode_page_url(start_body, video)
+            if not page_url:
+                episode_imdb_id = _normalize_imdb_id(video.get("imdb_id"))
+                if episode_imdb_id and episode_imdb_id != series_imdb_id:
+                    page_url = f"{BASE_URL}/en/view/{episode_imdb_id}"
+            if page_url:
+                _sleep(config)
+                body = self._view_page(page_url, referer=start_url)
+                if body is not None:
+                    return [(page_url, body)]
+            else:
+                fallback = [(start_url, start_body)]
+        try:
+            for series_url in self._greekmtdb_title_urls(video, "series", config):
+                _sleep(config)
+                series_body = self._view_page(series_url)
+                if series_body is None:
+                    continue
+                page_url = _episode_page_url(series_body, video)
+                if not page_url:
+                    continue
+                _sleep(config)
+                body = self._view_page(page_url, referer=series_url)
+                if body is not None:
+                    return [(page_url, body)]
+        except (urllib.error.URLError, TimeoutError):
+            if not fallback:
+                raise
+        return fallback
+
+    def _greekmtdb_title_urls(self, video, kind, config):
+        """URLs of the greekmtdb pages whose title, year and kind match the video's."""
+        names = _video_names(video, kind)
+        if not names:
+            return []
+        query = _search_query(names[0])
+        if not query:
+            return []
+        _sleep(config)
+        body = self._view_page(f"{BASE_URL}/search/{query}/all")
+        if body is None:
+            return []
+        wanted = {_title_key(name) for name in names}
+        wanted.discard("")
+        year = _int_or_none(video.get("year"))
+        urls = []
+        for card in parse_search_results(body):
+            if card["kind"] and card["kind"] != kind:
+                continue
+            if _title_key(_strip_title_suffix(card["title"])) not in wanted:
+                continue
+            if year and card["year"] and abs(card["year"] - year) > 1:
+                continue
+            urls.append(card["url"])
+            if len(urls) >= MAX_GREEKMTDB_PAGES:
+                break
+        return urls
 
     def download(self, provider_payload, language, config):
         del language, config
@@ -358,6 +548,17 @@ class GreekSubsProvider:
             if fetched is None:
                 raise ValueError("greeksubs refused the download even after a token refresh")
         subtitle_body, served_name = fetched
+        if subtitle_body.startswith(SEVEN_ZIP_SIGNATURE):
+            raise ValueError("greeksubs served a 7z archive, which the host cannot extract")
+        if subtitle_body.startswith((ZIP_SIGNATURE, RAR_SIGNATURE)):
+            # Host-side extraction: the host lists the archive, picks the member by
+            # episode, and detects its encoding. GreekSubs.net serves its season packs this
+            # way, and an uploader can attach a zip where a single file is expected.
+            return {
+                "archive_b64": base64.b64encode(subtitle_body).decode("ascii"),
+                "archive_sha256": hashlib.sha256(subtitle_body).hexdigest(),
+                "episode": payload.get("episode"),
+            }
         normalized = _normalize_line_endings(_utf8_from_wide_unicode(subtitle_body))
         if not normalized:
             raise ValueError("greeksubs download returned an empty subtitle")
@@ -420,6 +621,18 @@ def _result(video, page, row, language):
     filename = f"greeksubs.{_slug(release)}.{language['alpha2']}.srt"
     download_url = f"{BASE_URL}/dll/{row['subtitle_id']}/0/{page['sec_code']}"
     matches = _derive_matches(video, page.get("title") or "", release)
+    payload = {
+        "provider": PROVIDER_ID,
+        "schema": 1,
+        "download_url": download_url,
+        "page_url": row["page_url"],
+        "subtitle_id": row["subtitle_id"],
+        "filename": filename,
+    }
+    if video.get("kind") == "episode":
+        # The host picks the episode's member when the download is an archive.
+        payload["season"] = _int_or_none(video.get("season"))
+        payload["episode"] = _int_or_none(video.get("episode"))
     return {
         "provider": PROVIDER_ID,
         "id": f"greeksubs-{row['subtitle_id']}",
@@ -440,15 +653,9 @@ def _result(video, page, row, language):
             "title": page.get("title") or "",
             "uploader": row.get("uploader") or "",
             "downloads": row["downloads"],
+            "uploaded": row.get("uploaded") or "",
         },
-        "provider_payload": {
-            "provider": PROVIDER_ID,
-            "schema": 1,
-            "download_url": download_url,
-            "page_url": row["page_url"],
-            "subtitle_id": row["subtitle_id"],
-            "filename": filename,
-        },
+        "provider_payload": payload,
     }
 
 
@@ -488,6 +695,58 @@ def _ascii_url(url):
     return urllib.parse.quote(str(url), safe=":/?#[]@!$&'()*+,;=%~")
 
 
+def _video_names(video, kind):
+    """The video's title (movie) or series name (episode) first, then its alternatives."""
+    if kind == "movie":
+        primary, alternatives = video.get("title"), video.get("alternative_titles")
+    else:
+        primary, alternatives = video.get("series"), video.get("alternative_series")
+    names = []
+    for name in [primary, *(alternatives if isinstance(alternatives, (list, tuple)) else [])]:
+        name = _clean_text(name)
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+def _search_query(title):
+    """title as a /search/<query>/all path segment, spelled the way the site redirects to.
+
+    The site answers 404 for an encoded "/", so it becomes a space; spaces become "+".
+    """
+    text = _clean_text(str(title or "").replace("/", " "))
+    return urllib.parse.quote_plus(text, safe=":&")
+
+
+def _fold(value):
+    """value lowercased with its accents dropped: "ΤΑΙΝΙΑ" and "Ταινία" both "ταινια"."""
+    decomposed = unicodedata.normalize("NFKD", html.unescape(str(value or "")))
+    return "".join(char for char in decomposed if not unicodedata.combining(char)).lower().strip()
+
+
+def _title_key(value):
+    """A title compared by its words alone: case, accents, punctuation and "&" ignored."""
+    folded = _fold(value).replace("&", " and ").replace("'", "").replace("\u2019", "")
+    return " ".join(_tokens(folded))
+
+
+def _strip_title_suffix(value):
+    """A card title without the season span or year the site appends to it."""
+    value = _clean_text(value)
+    for pattern in (_SEASON_SPAN_SUFFIX_RE, _YEAR_SUFFIX_RE):
+        match = pattern.search(value)
+        if match:
+            value = value[:match.start()].rstrip()
+    return value
+
+
+def _int_or_none(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def _episode_page_url(body, video):
     try:
         season = int(video.get("season"))
@@ -501,9 +760,10 @@ def _derive_matches(video, page_title, release):
     video = video or {}
     haystack = f"{page_title} {release}"
     tokens = set(_tokens(haystack))
-    # Every page comes from the video's IMDb id, so it is the video's movie or series even
-    # when its title is not the one Bazarr+ sends: the site titles "Vis a vis" (Sonarr's
-    # "Locked Up") in French, "Derrière les barreaux", and its releases "Vis.a.vis".
+    # Every page comes from the video's IMDb id, or from a greekmtdb page whose title and
+    # year matched the video's, so it is the video's movie or series even when its title is
+    # not the one Bazarr+ sends: the site titles "Vis a vis" (Sonarr's "Locked Up") in
+    # French, "Derrière les barreaux", and its releases "Vis.a.vis".
     matches = []
     if video.get("kind") == "movie":
         matches.append("title")

@@ -2067,7 +2067,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "a29e6628ab16c353e8f28c1bdd5f9c04ce8c0ca07c5e8c0782d52c9a09017c95",
+        "bundle_sha256": "ec5180ba0b6ab7676a99266f231f254e75347f77ec03c3339327b5a45deba664",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -2093,11 +2093,11 @@
             }
           ]
         },
-        "description": "Scrapes greeksubs.net for Greek movie and episode subtitles by IMDb id. No login or API key required.",
+        "description": "Scrapes greeksubs.net for Greek movie and episode subtitles by IMDb id, and by title for pages the site files without one. No login or API key required.",
         "entry_class": "GreekSubsProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "b85a1ed58cee3bf4730ab2592adee220cf398626892bd8fe1774271c083eb55d"
+          "provider.py": "7650c0fb20767bf8468847c499cf9c0900e877fc6886d58a14b92d549fefdef5"
         },
         "languages": [
           "ell"
@@ -2119,7 +2119,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.2.1"
+        "version": "0.3.0"
       }
     },
     {
