@@ -1,0 +1,301 @@
+
+
+
+<!DOCTYPE html>
+
+
+
+<html lang="en">
+
+
+
+<head>
+
+
+
+    <meta charset="UTF-8">
+
+
+
+    <title>Login - Movie Subtitles</title>
+
+
+
+    
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=Bebas+Neue&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/5.15.4/css/all.min.css">
+    <link rel="stylesheet" href="css/cinema-tokens.css?v=20261004pagesearch">
+    <link rel="stylesheet" href="css/style.css?v=20261004pagesearch">
+    <link rel="stylesheet" href="css/site-ops.css?v=20261004pagesearch">
+                    <meta name="csrf-token" content="0000000000000000000000000000000000000000000000000000000000000000"></head>
+
+
+
+<body>
+
+
+
+    
+
+
+<nav class="navbar" style="position: fixed; top: 0; left: 0; right: 0; width: 100%; z-index: 1000;">
+
+
+
+    <div class="nav-content">
+
+
+
+        <a href="/index.php" class="nav-logo">GreekSubs</a>
+
+        <div class="nav-links">
+
+
+
+            <a href="/movies.php">Ταινίες</a>
+
+
+
+            <a href="/tv_shows.php">Σειρές</a>
+
+
+
+            <a href="/subtitles.php">Υπότιτλοι</a>
+
+
+
+            <a href="/forum/index.php">Forum</a>
+
+
+
+            
+
+
+            
+
+
+                <a href="/login.php">Σύνδεση</a>
+
+
+
+                <a href="/register.php">Εγγραφή</a>
+
+
+
+            
+
+
+        </div>
+
+
+
+    </div>
+
+
+
+</nav>
+<section class="hero-section page-global-search">
+    <div class="search-box">
+        <input type="text"
+               id="globalSearch"
+               placeholder="Αναζήτηση ταινιών και στα ελληνικά..σειρών μόνο στα αγγλικά..."
+               value=""
+               autocomplete="off"
+               spellcheck="false">
+        <div id="searchResults" class="search-results"></div>
+    </div>
+</section>
+<script src="/js/global-search.js?v=20261004pagesearch"></script>
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+    const navbar = document.querySelector('.navbar');
+    const body = document.body;
+
+    if (!navbar) {
+        return;
+    }
+
+    const syncNavbarOffset = function () {
+        body.style.paddingTop = navbar.offsetHeight + 'px';
+    };
+
+    const syncNavbarScrollState = function () {
+        if (window.scrollY > 12) {
+            navbar.style.background = 'rgba(10, 18, 30, 0.55)';
+            navbar.style.borderBottom = '1px solid rgba(255, 255, 255, 0.12)';
+            navbar.style.backdropFilter = 'blur(8px)';
+            navbar.style.webkitBackdropFilter = 'blur(8px)';
+            navbar.style.boxShadow = '0 10px 30px rgba(0, 0, 0, 0.18)';
+        } else {
+            navbar.style.background = 'rgba(10, 18, 30, 0)';
+            navbar.style.borderBottom = '1px solid rgba(255, 255, 255, 0)';
+            navbar.style.backdropFilter = 'blur(0)';
+            navbar.style.webkitBackdropFilter = 'blur(0)';
+            navbar.style.boxShadow = '0 2px 4px rgba(0,0,0,0.1)';
+        }
+    };
+
+    syncNavbarOffset();
+    syncNavbarScrollState();
+
+    window.addEventListener('scroll', syncNavbarScrollState, { passive: true });
+    window.addEventListener('resize', syncNavbarOffset);
+
+    // Back-to-top control (sitewide)
+    if (!document.getElementById('backToTopBtn')) {
+        const backBtn = document.createElement('button');
+        backBtn.type = 'button';
+        backBtn.id = 'backToTopBtn';
+        backBtn.className = 'back-to-top';
+        backBtn.setAttribute('aria-label', 'Πίσω στην κορυφή');
+        backBtn.title = 'Πίσω στην κορυφή';
+        backBtn.innerHTML = '<i class="fas fa-chevron-up" aria-hidden="true"></i>';
+        document.body.appendChild(backBtn);
+
+        const syncBackToTop = function () {
+            if (window.scrollY > 320) {
+                backBtn.classList.add('is-visible');
+            } else {
+                backBtn.classList.remove('is-visible');
+            }
+        };
+
+        backBtn.addEventListener('click', function () {
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+        });
+
+        syncBackToTop();
+        window.addEventListener('scroll', syncBackToTop, { passive: true });
+    }
+});
+</script>
+
+
+
+
+
+
+
+
+
+
+    <div class="container">
+
+
+
+        <div class="auth-form">
+
+
+
+            <h2>Login</h2>
+
+
+
+            
+
+
+                <div class="message error">Invalid username or password</div>
+
+
+
+            
+
+
+
+
+
+
+            <form method="post" action="login.php">
+
+
+
+                <input type="hidden" name="csrf_token" value="0000000000000000000000000000000000000000000000000000000000000000">
+
+
+                <input type="hidden" name="redirect" value="index.php">
+
+
+
+                <div class="form-group">
+
+
+
+                    <label for="username">Username</label>
+
+
+
+                    <input type="text" id="username" name="username" required>
+
+
+
+                </div>
+
+
+
+                <div class="form-group">
+
+
+
+                    <label for="password">Password</label>
+
+
+
+                    <input type="password" id="password" name="password" required>
+
+
+
+                </div>
+
+
+
+                <button type="submit" class="btn btn-primary">Login</button>
+
+
+
+            </form>
+
+
+
+            <p class="auth-links">
+
+
+
+                Don't have an account? <a href="register.php">Register</a>
+
+
+
+            </p>
+
+
+
+            <p class="auth-links">
+
+
+
+                <a href="forgot_password.php"><i class="fas fa-key"></i> Forgot Password?</a>
+
+
+
+            </p>
+
+
+
+        </div>
+
+
+
+    </div>
+
+
+
+</body>
+
+
+
+</html>
+
+
+

@@ -42,6 +42,13 @@ PROVIDER_CASES = {
             ("_http_request", ("https://greeksubs.net/second", b"x=1"), {}),
         ],
     ),
+    "greeksubspro": (
+        "GreekSubsProProvider",
+        [
+            ("_http_request", ("https://greeksubs.pro/first",), {}),
+            ("_http_request", ("https://greeksubs.pro/second", b"x=1"), {}),
+        ],
+    ),
     "isubtitles": (
         "ISubtitlesProvider",
         [
@@ -124,6 +131,7 @@ PROVIDER_CASES = {
 COOKIE_PROVIDERS = {
     "animekalesi",
     "greeksubs",
+    "greeksubspro",
     "pipocas",
     "regielive",
     "soustitreseu",
