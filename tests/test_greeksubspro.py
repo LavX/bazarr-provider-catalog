@@ -616,6 +616,50 @@ class GreekSubsProDownloadTests(unittest.TestCase):
         )
         self.assertEqual(base64.b64decode(payload["content_b64"]), SRT)
 
+    def test_a_session_another_call_renewed_is_not_renewed_again(self):
+        stub = _StubbedProvider(self.mod, _login_routes())
+        provider = stub.provider
+
+        first = provider._ensure_logged_in(dict(CONFIG))
+        renewed = provider._ensure_logged_in(dict(CONFIG), expired_generation=first)
+        again = provider._ensure_logged_in(dict(CONFIG), expired_generation=first)
+
+        self.assertEqual((first, renewed, again), (1, 2, 2))
+        self.assertEqual(sum(1 for method, url in stub.urls() if method == "POST"), 2)
+
+    def test_concurrent_downloads_refused_together_renew_the_session_once(self):
+        expired = _Route(status=302, headers={"Location": "login.php"})
+        routes = _login_routes()
+        routes[("GET", _download_url(5374))] = [expired, expired, _subtitle_route()]
+        stub = _StubbedProvider(self.mod, routes)
+        stub.provider._ensure_logged_in(dict(CONFIG))
+        fetch = stub.provider._http_fetch
+        route_lock = threading.Lock()
+        both_refused = threading.Barrier(2, timeout=5)
+
+        def fetch_then_wait(url, *args, **kwargs):
+            with route_lock:
+                response = fetch(url, *args, **kwargs)
+            if url == _download_url(5374) and response.status == 302:
+                both_refused.wait()
+            return response
+
+        stub.provider._http_fetch = fetch_then_wait
+        payloads = []
+
+        def download():
+            payloads.append(stub.provider.download(self.payload, GREEK, dict(CONFIG)))
+
+        workers = [threading.Thread(target=download) for _ in range(2)]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(timeout=10)
+
+        self.assertEqual([payload["format"] for payload in payloads], ["srt", "srt"])
+        # The first login, then one renewal for both refused downloads.
+        self.assertEqual(sum(1 for method, url in stub.urls() if method == "POST"), 2)
+
     def test_download_gives_up_when_a_fresh_login_is_refused_too(self):
         routes = _login_routes()
         routes[("GET", _download_url(5374))] = _Route(status=302, headers={"Location": "login.php"})

@@ -11,6 +11,7 @@ import http.cookiejar
 import json
 import os
 import re
+import threading
 import time
 import types
 import unicodedata
@@ -500,7 +501,13 @@ class GreekSubsProProvider:
         cookies = urllib.request.HTTPCookieProcessor(self._cookie_jar)
         self._opener = urllib.request.build_opener(cookies)
         self._no_redirect_opener = urllib.request.build_opener(cookies, _NoRedirectHandler())
+        # Calls that may run at once on one provider share the login, so checking,
+        # resetting and renewing it happen under one lock. Each login starts a new
+        # session generation: a call refused on an older one renews the session only
+        # if no other call already has.
+        self._session_lock = threading.Lock()
         self._login_key = None
+        self._session_generation = 0
 
     def search(self, video, languages, config):
         want_normal, want_hi = _requested_variants(languages)
@@ -564,13 +571,12 @@ class GreekSubsProProvider:
         referer = _same_site_url(payload.get("page_url")) or BASE_URL + "/"
 
         with self._call():
-            self._ensure_logged_in(config)
+            generation = self._ensure_logged_in(config)
             _sleep(config)
             response = self._http_fetch(url, referer=referer, allow_redirects=False)
             if _redirects_to_login(response):
-                # The site ended the session (expiry, a login elsewhere): log in again, once.
-                self._reset_session()
-                self._ensure_logged_in(config)
+                # The site ended the session: log in again, once.
+                self._ensure_logged_in(config, expired_generation=generation)
                 _sleep(config)
                 response = self._http_fetch(url, referer=referer, allow_redirects=False)
                 if _redirects_to_login(response):
@@ -642,11 +648,23 @@ class GreekSubsProProvider:
                 return None
         return None
 
-    def _ensure_logged_in(self, config):
+    def _ensure_logged_in(self, config, expired_generation=None):
+        """The generation of a live session for these credentials, logging in if needed.
+
+        With ``expired_generation`` the site refused that session: log in again, unless
+        another call already renewed it.
+        """
         login_key = _login_key(config)
-        if self._login_key == login_key:
-            return
-        self._reset_session()
+        with self._session_lock:
+            if self._login_key == login_key and self._session_generation != expired_generation:
+                return self._session_generation
+            self._reset_session()
+            self._log_in(config)
+            self._login_key = login_key
+            self._session_generation += 1
+            return self._session_generation
+
+    def _log_in(self, config):
         login_page = self._http_fetch(LOGIN_URL)
         token = parse_csrf_token(login_page.body)
         if not token:
@@ -661,7 +679,6 @@ class GreekSubsProProvider:
         ).encode()
         response = self._http_fetch(LOGIN_URL, data=form, referer=LOGIN_URL, allow_redirects=False)
         if 300 <= response.status < 400 and not _redirects_to_login(response):
-            self._login_key = login_key
             return
         if LOGIN_REJECTED_MARKER in response.body:
             raise AuthenticationError("GreekSubs.pro login failed, check username and password")

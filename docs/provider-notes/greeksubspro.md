@@ -7,7 +7,7 @@ GreekSubs.pro is a Greek-only movie and episode subtitle site. It is not the sam
 - Search needs no account: title pages and their subtitle ids are public.
 - Downloads need a GreekSubs.pro account. The provider asks for `username` and `password` (both secret fields) and raises `ConfigurationError` before any request when either is missing, so a result is never offered that cannot be downloaded.
 - Login is a form POST to `/login.php` with the page's `csrf_token`, `redirect`, `username` and `password`. Success is a `302` to `index.php` with a `PHPSESSID` session cookie; wrong credentials get a `200` page saying `Invalid username or password`, reported as an `AuthenticationError`.
-- The provider logs in lazily, on the first download, and reuses the session. Changed credentials force a fresh login. When `/download.php` redirects to `login.php` (the session expired), it logs in again once and retries; a second refusal is an `AuthenticationError`, as are rejected credentials.
+- The provider logs in lazily, on the first download, and reuses the session. Changed credentials force a fresh login. When `/download.php` redirects to `login.php` (the session expired), it logs in again once and retries; a second refusal is an `AuthenticationError`, as are rejected credentials. Downloads that run at once and are refused on the same session renew it once between them.
 
 ## Lookup
 
