@@ -2109,7 +2109,7 @@
         "source": {
           "catalog_url": "https://github.com/LavX/bazarr-provider-catalog/blob/main/catalog.json",
           "commit": "0000000000000000000000000000000000000000",
-          "path": "providers/greeksubs",
+          "path": "providers/greeksubsnet",
           "ref": "main",
           "repo": "LavX/bazarr-provider-catalog",
           "trusted": true,

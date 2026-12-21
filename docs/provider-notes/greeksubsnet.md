@@ -1,6 +1,6 @@
 # GreekSubs.net Provider Notes
 
-GreekSubs.net is a Greek-only movie and episode subtitle source. It is not the same site as greeksubs.pro. The provider id stays `greeksubs` because it replaces the Bazarr built-in provider of that name.
+GreekSubs.net is a Greek-only movie and episode subtitle source. It is not the same site as greeksubs.pro. Its folder is `providers/greeksubsnet`, so the two are not mistaken for each other, while the provider id stays `greeksubs` because it replaces the Bazarr built-in provider of that name; renaming the id would orphan the settings of everyone who uses it.
 
 ## Behavior Preserved
 

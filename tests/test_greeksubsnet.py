@@ -10,29 +10,29 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PROVIDER_DIR = ROOT / "providers" / "greeksubs"
+PROVIDER_DIR = ROOT / "providers" / "greeksubsnet"
 FIXTURE_DIR = ROOT / "tests" / "fixtures"
 
 
 def _load_provider_module():
     spec = importlib.util.spec_from_file_location(
-        "greeksubs_provider", PROVIDER_DIR / "provider.py"
+        "greeksubsnet_provider", PROVIDER_DIR / "provider.py"
     )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-MOVIE_HTML = (FIXTURE_DIR / "greeksubs_movie_dune.html").read_bytes()
-SERIES_HTML = (FIXTURE_DIR / "greeksubs_series_game_of_thrones.html").read_bytes()
-EPISODE_HTML = (FIXTURE_DIR / "greeksubs_episode_game_of_thrones_s01e01.html").read_bytes()
-DOWNLOAD_GATE_HTML = (FIXTURE_DIR / "greeksubs_download_gate.html").read_bytes()
+MOVIE_HTML = (FIXTURE_DIR / "greeksubsnet_movie_dune.html").read_bytes()
+SERIES_HTML = (FIXTURE_DIR / "greeksubsnet_series_game_of_thrones.html").read_bytes()
+EPISODE_HTML = (FIXTURE_DIR / "greeksubsnet_episode_game_of_thrones_s01e01.html").read_bytes()
+DOWNLOAD_GATE_HTML = (FIXTURE_DIR / "greeksubsnet_download_gate.html").read_bytes()
 # Live GreekSubs.net markup, trimmed: greekmtdb pages carry no IMDb id.
-SEARCH_MAMMA_ROMA_HTML = (FIXTURE_DIR / "greeksubs_search_mamma_roma.html").read_bytes()
-SEARCH_LOVE_LEGEND_HTML = (FIXTURE_DIR / "greeksubs_search_love_legend.html").read_bytes()
-GREEKMTDB_MOVIE_HTML = (FIXTURE_DIR / "greeksubs_greekmtdb_movie_mamma_roma.html").read_bytes()
-GREEKMTDB_SERIES_HTML = (FIXTURE_DIR / "greeksubs_greekmtdb_series_love_legend.html").read_bytes()
-GREEKMTDB_EPISODE_HTML = (FIXTURE_DIR / "greeksubs_greekmtdb_episode_love_legend_s01e01.html").read_bytes()
+SEARCH_MAMMA_ROMA_HTML = (FIXTURE_DIR / "greeksubsnet_search_mamma_roma.html").read_bytes()
+SEARCH_LOVE_LEGEND_HTML = (FIXTURE_DIR / "greeksubsnet_search_love_legend.html").read_bytes()
+GREEKMTDB_MOVIE_HTML = (FIXTURE_DIR / "greeksubsnet_greekmtdb_movie_mamma_roma.html").read_bytes()
+GREEKMTDB_SERIES_HTML = (FIXTURE_DIR / "greeksubsnet_greekmtdb_series_love_legend.html").read_bytes()
+GREEKMTDB_EPISODE_HTML = (FIXTURE_DIR / "greeksubsnet_greekmtdb_episode_love_legend_s01e01.html").read_bytes()
 
 
 class GreekSubsParserTests(unittest.TestCase):
