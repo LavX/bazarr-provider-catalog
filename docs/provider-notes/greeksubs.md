@@ -19,14 +19,14 @@ GreekSubs.net is a Greek-only movie and episode subtitle source. It is not the s
 - GreekSubs.net answers `404` for a title or episode it does not carry. The search returns no results for it rather than failing, since the SDK counts a valid empty response as a success. Any other HTTP error still fails the search.
 - Extracts `secCode` and one-use subtitle ids from the page before building `/dll/<subtitle_id>/0/<secCode>` download URLs.
 - A `secCode` is single-use and bound to the `PHPSESSID` session that loaded the page. A valid one makes the `/dll/` GET serve the subtitle file itself (`Content-Disposition: attachment`); a used or foreign-session one gets a 302 to the home page. The gate GET does not follow redirects, so that refusal is recognized.
-- The older gate page, whose hidden form fields had to be POSTed back for the bytes, is still handled if GreekSubs.net serves it. The POST does not follow redirects either: a redirect or an HTML page in reply is a refusal, which refreshes the token, rather than a subtitle.
+- The older gate page, whose hidden form fields had to be POSTed back for the bytes, is kept on purpose, in case GreekSubs.net serves it again. The POST does not follow redirects either: a redirect or an HTML page in reply is a refusal, which refreshes the token, rather than a subtitle.
 - When the token is refused (a cached search result, an earlier download, another worker's session), reloads only the stored GreekSubs.net detail page in the current session, confirms the same subtitle id is still listed, then retries once with the new token.
 - Leaves the encoding to the host, as the catalog guide asks. For Greek the host tries UTF-8 and then `windows-1253` first, which covers the live sample of 58 GreekSubs.net subtitles: 43 were `windows-1253` and 14 UTF-8. The worker used to report its own guess, with a `latin-1` fallback the host would have trusted over its own detection.
 - Converts a subtitle served as UTF-16 or UTF-32 with a BOM to UTF-8 before normalizing its line endings. The one UTF-16 file in that sample ("Gladiator (2000) EXTENDED") used to come back with every line break doubled.
 - A zip or rar download is handed to the host as `archive_b64`, with the episode, for host-side extraction. GreekSubs.net serves its season packs (`/view/legacy:season:<ttid>:<n>`, `/view/greekmtdb:season:<id>:<n>`) as zips. A 7z download is refused.
 - Season packs are not offered as results. They are built automatically by the `AutoSeasonPack` and `AutoLegacySeasonPack` users, and in a live check (Game of Thrones seasons 3 and 8) each episode's files were exactly the rows of its own episode page.
 - GreekSubs.net does not flag hearing-impaired subtitles; a release name with a standalone `HI` or `SDH` tag (not `non-SDH`) is reported as one, and is all a hearing-impaired-only request gets. The site has no forced subtitles, so a forced request returns nothing.
-- Preserves uploader, upload date, download count, release info, and movie/episode match signals in Provider Hub result payloads.
+- Preserves uploader, upload date, download count, release info, and movie/episode match signals in Provider Hub result payloads. Release quality (source, resolution, codecs, release group) is matched by the host, which runs guessit on the release name.
 
 ## Validation Targets
 

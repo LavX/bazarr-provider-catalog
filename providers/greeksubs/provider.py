@@ -111,7 +111,6 @@ class _SubtitlePageParser(HTMLParser):
             alpha3 = LANGUAGE_BY_ALPHA2.get(alpha2)
             if alpha3:
                 self._row["language"] = alpha3
-                self._row["alpha2"] = "el"
         if self._in_row and tag == "button":
             onclick = attrs_dict.get("onclick") or ""
             match = _DOWNLOAD_ID_RE.search(onclick)
@@ -173,16 +172,7 @@ class _SubtitlePageParser(HTMLParser):
         release = cells[release_index]
         if not release:
             return None
-        row = dict(self._row)
-        row.update(
-            {
-                "release": release,
-                "downloads": downloads,
-                "uploader": row.get("uploader", ""),
-                "uploaded": row.get("uploaded", ""),
-            }
-        )
-        return row
+        return dict(self._row, release=release, downloads=downloads)
 
 
 class _SearchResultParser(HTMLParser):
@@ -288,7 +278,6 @@ def parse_episode_links(body):
         url = _ascii_url(urllib.parse.urljoin(BASE_URL + "/", href))
         episodes[(int(season_episode.group(1)), int(season_episode.group(2)))] = {
             "url": url,
-            "label": label,
             "episode_imdb_id": imdb_match.group(1) if imdb_match else "",
         }
     return episodes
@@ -603,7 +592,7 @@ class GreekSubsProvider:
         """(bytes, served filename), or None when GreekSubs.net refuses the token.
 
         GreekSubs.net now serves the file straight from the GET; the older gate page, whose hidden
-        form had to be POSTed back, is still handled in case it returns.
+        form had to be POSTed back, is kept on purpose in case it returns.
         """
         response = self._http_fetch(download_url, referer=page_url, allow_redirects=False)
         if 300 <= response.status < 400:
@@ -814,7 +803,7 @@ def _int_or_none(value):
 
 
 def _episode_link(body, video):
-    """The series page's link to the video's episode ({url, label, episode_imdb_id}), or None."""
+    """The series page's link to the video's episode ({url, episode_imdb_id}), or None."""
     try:
         season = int(video.get("season"))
         episode = int(video.get("episode"))
@@ -826,7 +815,8 @@ def _episode_link(body, video):
 def _derive_matches(video, page_title, release, page_matches=()):
     """The match keys of a row: from its page, and from its page title and release name.
 
-    page_matches are what the way to the page proves. The page of the video's IMDb id
+    Release quality (source, resolution, codecs, release group) is left to the host, which
+    matches the release name with guessit. page_matches are what the way to the page proves. The page of the video's IMDb id
     gives imdb_id (series_imdb_id for an episode's series), which Bazarr+ scores as the
     title, or series, and year; an episode link, labelled with its season and number, gives
     season and episode; a title search card whose year equals the video's gives year.
@@ -845,7 +835,6 @@ def _derive_matches(video, page_title, release, page_matches=()):
         matches.append("title")
         if year_matches:
             matches.append("year")
-        _append_release_match(matches, video, release)
         if "imdb_id" in page_matches:
             matches.append("imdb_id")
     elif video.get("kind") == "episode":
@@ -861,21 +850,10 @@ def _derive_matches(video, page_title, release, page_matches=()):
             matches.append("season")
         if year_matches:
             matches.append("year")
-        _append_release_match(matches, video, release)
         for key in ("series_imdb_id", "imdb_id"):
             if key in page_matches:
                 matches.append(key)
     return matches
-
-
-def _append_release_match(matches, video, release):
-    source = _clean_text(video.get("source") or "").lower()
-    resolution = _clean_text(video.get("resolution") or "").lower()
-    release_lower = _clean_text(release).lower()
-    if source and source in release_lower:
-        matches.append("source")
-    if resolution and resolution in release_lower:
-        matches.append("resolution")
 
 
 def _season_episode_markers(text):
@@ -898,8 +876,6 @@ def _score(matches, row):
         "series": 15,
         "season": 10,
         "episode": 15,
-        "source": 5,
-        "resolution": 5,
     }
     return min(100, score + sum(weights.get(match, 0) for match in matches))
 
