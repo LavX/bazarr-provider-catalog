@@ -57,11 +57,15 @@ _TAG_RE = re.compile(r"<[^>]+>")
 _GREEKMTDB_TITLE_RE = re.compile(r"/view/greekmtdb:(\d+)(?![\d:])")
 _IMDB_TITLE_RE = re.compile(r"/view/(tt\d+)(?!\d)")
 _YEAR_RE = re.compile(r"(?:19|20)\d\d")
-# "Love Legend (S01)", "Abbott Elementary (έως S06E07)", "Black Mirror (S01 - S07)".
-_SEASON_SPAN_SUFFIX_RE = re.compile(r"\(\s*(?:έως\s+)?s\d+[^()]*\)\s*$", re.I)
-_YEAR_SUFFIX_RE = re.compile(r"\(\s*(?:19|20)\d\d\s*\)\s*$")
+# What a trailing "(...)" may hold, matched whole by _strip_paren_suffix, which finds the
+# parentheses without a regex so no pattern scans the title from every position.
+# The season span the site appends: "Love Legend (S01)", "Abbott Elementary (έως S06E07)",
+# "Black Mirror (S01 - S07)". After the digits, a non-digit must come first, so the two
+# parts never compete for the same characters.
+_SEASON_SPAN_RE = re.compile(r"\s*(?:έως\s+)?s\d+(?:[^()\d][^()]*)?", re.I)
+_PAREN_YEAR_RE = re.compile(r"\s*(?:19|20)\d\d\s*")
 # What Sonarr and Radarr append to tell namesakes apart: "Doctor Who (2005)", "Shameless (US)".
-_NAME_SUFFIX_RE = re.compile(r"\s*\(\s*(?:(?:19|20)\d\d|[A-Za-z]{2})\s*\)\s*$")
+_NAMESAKE_RE = re.compile(r"\s*(?:(?:19|20)\d\d|[A-Za-z]{2})\s*")
 
 
 class _SubtitlePageParser(HTMLParser):
@@ -473,6 +477,7 @@ class GreekSubsProvider:
         series page.
         """
         fallback = []
+        start_body = None
         if start_imdb_id:
             series_imdb_id = _normalize_imdb_id(video.get("series_imdb_id"))
             episode_imdb_id = _normalize_imdb_id(video.get("imdb_id"))
@@ -519,7 +524,9 @@ class GreekSubsProvider:
                 if body is not None:
                     return [(link["url"], body, series_matches + ["season", "episode"])]
         except (urllib.error.URLError, TimeoutError):
-            if not fallback:
+            # The title lookup only adds to the IMDb series page: once that page answered,
+            # its failure keeps what the page gave, even when the episode's page was missing.
+            if start_body is None:
                 raise
         return fallback
 
@@ -758,7 +765,7 @@ def _video_names(video, kind):
     names = []
     for name in [primary, *(alternatives if isinstance(alternatives, (list, tuple)) else [])]:
         name = _clean_text(name)
-        for variant in (_NAME_SUFFIX_RE.sub("", name).strip(), name):
+        for variant in (_strip_paren_suffix(name, _NAMESAKE_RE), name):
             if variant and variant not in names:
                 names.append(variant)
     return names
@@ -788,11 +795,20 @@ def _title_key(value):
 def _strip_title_suffix(value):
     """A card title without the season span or year the site appends to it."""
     value = _clean_text(value)
-    for pattern in (_SEASON_SPAN_SUFFIX_RE, _YEAR_SUFFIX_RE):
-        match = pattern.search(value)
-        if match:
-            value = value[:match.start()].rstrip()
+    for inside in (_SEASON_SPAN_RE, _PAREN_YEAR_RE):
+        value = _strip_paren_suffix(value, inside)
     return value
+
+
+def _strip_paren_suffix(value, inside):
+    """value without a trailing "(...)" whose content inside matches whole, else unchanged."""
+    stripped = value.rstrip()
+    if not stripped.endswith(")"):
+        return value
+    start = stripped.rfind("(")
+    if start < 0 or not inside.fullmatch(stripped[start + 1:-1]):
+        return value
+    return stripped[:start].rstrip()
 
 
 def _int_or_none(value):

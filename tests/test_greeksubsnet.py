@@ -874,6 +874,40 @@ class GreekSubsGreekmtdbTests(unittest.TestCase):
 
         self.assertEqual([r["provider_payload"]["subtitle_id"] for r in results], ["Keylo-616ed4e09f037"])
 
+    def test_a_failed_title_search_after_a_missing_episode_page_is_no_result(self):
+        # The IMDb series page answered and links the episode, whose page is missing: that is
+        # an empty result, as before, even when the title lookup then fails.
+        provider = self.mod.GreekSubsProvider()
+        episode_url = "https://greeksubs.net/en/view/tt1480055/subtitle-for-game-of-thrones-winter-is-coming-season-1-episode-1"
+
+        def stub(url, data=None, timeout=20, referer=None):
+            del data, timeout, referer
+            if url == "https://greeksubs.net/en/view/tt0944947":
+                return SERIES_HTML
+            code = 404 if url == episode_url else 500
+            raise urllib.error.HTTPError(url, code, "error", {}, None)
+
+        provider._http_request = stub
+        video = {"kind": "episode", "series": "Game of Thrones", "series_imdb_id": "tt0944947", "season": 1, "episode": 1}
+
+        self.assertEqual(provider.search(video, [{"alpha3": "ell", "alpha2": "el"}], {}), [])
+
+    def test_a_failed_title_search_after_a_missing_series_page_still_fails(self):
+        # The title lookup is then the only one left, so its failure is the search's.
+        provider = self.mod.GreekSubsProvider()
+
+        def stub(url, data=None, timeout=20, referer=None):
+            del data, timeout, referer
+            code = 404 if url == "https://greeksubs.net/en/view/tt0944947" else 500
+            raise urllib.error.HTTPError(url, code, "error", {}, None)
+
+        provider._http_request = stub
+        video = {"kind": "episode", "series": "Game of Thrones", "series_imdb_id": "tt0944947", "season": 1, "episode": 1}
+
+        with self.assertRaises(urllib.error.HTTPError) as raised:
+            provider.search(video, [{"alpha3": "ell", "alpha2": "el"}], {})
+        self.assertEqual(raised.exception.code, 500)
+
     def test_search_query_spells_the_title_as_the_site_redirects_to(self):
         cases = {
             "Mamma Roma": "Mamma+Roma",
