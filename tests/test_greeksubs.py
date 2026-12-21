@@ -74,12 +74,18 @@ class GreekSubsParserTests(unittest.TestCase):
         )
 
 
-    def test_encoding_names_greek_legacy_codepage_only_for_greek_text(self):
-        self.assertEqual(self.mod._encoding_for("Καλημέρα".encode("utf-8")), "utf-8")
-        self.assertEqual(self.mod._encoding_for("Καλημέρα".encode("windows-1253")), "windows-1253")
-        # 0xD2 is unassigned in both Greek codepages; 0x80 and 0x85 are only punctuation there.
-        self.assertEqual(self.mod._encoding_for(b"caf\xd2"), "latin-1")
-        self.assertEqual(self.mod._encoding_for(b"\x80 5 \x85"), "latin-1")
+    def test_hearing_impaired_is_told_by_a_standalone_hi_or_sdh_tag(self):
+        cases = {
+            "Dune.2021.1080p.WEB-DL.SDH": True,
+            "Dune (2021) HI 1080p": True,
+            "Dune.2021.non-SDH.1080p": False,
+            "Dune.2021.NonSDH.1080p": False,
+            "Chihiro.2001.1080p": False,
+            "Hide.and.Seek.2005": False,
+        }
+        for release, expected in cases.items():
+            with self.subTest(release=release):
+                self.assertIs(self.mod.is_hearing_impaired(release), expected)
 
     def test_response_filename_reads_plain_and_rfc2231_content_disposition(self):
         def response(value):
@@ -130,6 +136,8 @@ class GreekSubsProviderTests(unittest.TestCase):
         self.assertEqual(results[0]["filename"], "greeksubs.DUNE.2021.el.srt")
         self.assertIn("title", results[0]["matches"])
         self.assertIn("year", results[0]["matches"])
+        # The page is the one for the video's IMDb id, which Bazarr+ scores as title and year.
+        self.assertIn("imdb_id", results[0]["matches"])
         self.assertEqual(results[0]["provider_payload"]["download_url"], "https://greeksubs.net/dll/Keylo-616ed4e09f037/0/8Iza7aiF9")
 
     def test_search_episode_fetches_series_page_then_episode_page(self):
@@ -151,6 +159,7 @@ class GreekSubsProviderTests(unittest.TestCase):
                 "kind": "episode",
                 "series": "Game of Thrones",
                 "series_imdb_id": "tt0944947",
+                "imdb_id": "tt1480055",
                 "season": 1,
                 "episode": 1,
             },
@@ -159,6 +168,9 @@ class GreekSubsProviderTests(unittest.TestCase):
         )
 
         self.assertEqual(len(requests), 2)
+        # The series page is the series IMDb id's, and the episode link is the episode's.
+        self.assertIn("series_imdb_id", results[0]["matches"])
+        self.assertIn("imdb_id", results[0]["matches"])
         self.assertEqual(results[0]["provider_payload"]["page_url"], requests[1])
         self.assertEqual(results[0]["release_info"], "Game_of_thrones_-_01x01_-_winter_is_coming.hdtv.xvid-fever")
         self.assertIn("series", results[0]["matches"])
@@ -297,7 +309,7 @@ class GreekSubsProviderTests(unittest.TestCase):
             with self.subTest(url=url):
                 self.assertEqual(self.mod._ascii_url(url), url)
 
-    def test_search_requires_greek_language_and_imdb_id(self):
+    def test_search_requires_unforced_greek_and_an_imdb_id_or_a_title(self):
         provider = self.mod.GreekSubsProvider()
         provider._http_request = lambda *args, **kwargs: (_ for _ in ()).throw(
             AssertionError("network should not be called")
@@ -313,8 +325,17 @@ class GreekSubsProviderTests(unittest.TestCase):
         )
         self.assertEqual(
             provider.search(
-                {"kind": "movie", "title": "Dune", "year": 2021},
+                {"kind": "movie", "year": 2021},
                 [{"alpha3": "ell", "alpha2": "el"}],
+                {},
+            ),
+            [],
+        )
+        # GreekSubs.net has no forced subtitles.
+        self.assertEqual(
+            provider.search(
+                {"kind": "movie", "title": "Dune", "year": 2021, "imdb_id": "tt1160419"},
+                [{"alpha3": "ell", "alpha2": "el", "forced": True}],
                 {},
             ),
             [],
@@ -350,8 +371,9 @@ class GreekSubsProviderTests(unittest.TestCase):
         self.assertEqual(calls, [(download_url, None, page_url, False)])
         self.assertEqual(decoded, subtitle.replace(b"\r\n", b"\n"))
         self.assertEqual(result["format"], "srt")
-        self.assertEqual(result["encoding"], "windows-1253")
-        self.assertEqual(decoded.decode(result["encoding"]).splitlines()[2], "Τα όνειρα είναι μηνύματα.")
+        # The host detects the encoding; it tries windows-1253 first for Greek.
+        self.assertNotIn("encoding", result)
+        self.assertEqual(decoded.decode("windows-1253").splitlines()[2], "Τα όνειρα είναι μηνύματα.")
         self.assertEqual(result["content_sha256"], hashlib.sha256(decoded).hexdigest())
         self.assertFalse(result["empty"])
 
@@ -375,7 +397,6 @@ class GreekSubsProviderTests(unittest.TestCase):
                 )
 
                 decoded = base64.b64decode(result["content_b64"])
-                self.assertEqual(result["encoding"], "utf-8")
                 self.assertEqual(decoded.decode("utf-8"), expected)
                 self.assertEqual(result["content_sha256"], hashlib.sha256(decoded).hexdigest())
 
@@ -427,7 +448,6 @@ class GreekSubsProviderTests(unittest.TestCase):
         self.assertEqual(decoded, b"1\n00:00:01,000 --> 00:00:02,000\nGreek line\n")
         self.assertEqual(result["format"], "srt")
         self.assertEqual(result["content_type"], "application/x-subrip")
-        self.assertEqual(result["encoding"], "utf-8")
         self.assertEqual(result["content_sha256"], hashlib.sha256(decoded).hexdigest())
         self.assertFalse(result["empty"])
 
@@ -730,9 +750,12 @@ class GreekSubsGreekmtdbTests(unittest.TestCase):
             {self.MAMMA_ROMA_SEARCH: SEARCH_MAMMA_ROMA_HTML, self.MAMMA_ROMA_GREEKMTDB: GREEKMTDB_MOVIE_HTML},
         )
 
-        # A year off by one, as release and festival dates can be, still matches.
+        # A year off by one, as release and festival dates can be, still matches the page,
+        # but it is no year match: the release says 1962.
         self.assertEqual(requests[-1], self.MAMMA_ROMA_GREEKMTDB)
         self.assertEqual(len(results), 1)
+        self.assertNotIn("year", results[0]["matches"])
+        self.assertNotIn("imdb_id", results[0]["matches"])
 
     def test_episode_search_finds_a_series_filed_only_under_greekmtdb(self):
         results, requests = self._search(
@@ -750,7 +773,8 @@ class GreekSubsGreekmtdbTests(unittest.TestCase):
         )
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0]["page_link"], self.LOVE_LEGEND_E01)
-        self.assertEqual(results[0]["matches"][:3], ["series", "season", "episode"])
+        self.assertEqual(results[0]["matches"][:4], ["series", "season", "episode", "year"])
+        self.assertNotIn("series_imdb_id", results[0]["matches"])
         self.assertEqual(results[0]["provider_payload"]["season"], 1)
         self.assertEqual(results[0]["provider_payload"]["episode"], 1)
 
@@ -764,6 +788,73 @@ class GreekSubsGreekmtdbTests(unittest.TestCase):
         )
 
         self.assertEqual(len(requests), 2)
+
+    def test_movie_search_without_an_imdb_id_finds_both_pages_by_title(self):
+        results, requests = self._search(
+            {"kind": "movie", "title": "Mamma Roma", "year": 1962},
+            {
+                self.MAMMA_ROMA_SEARCH: SEARCH_MAMMA_ROMA_HTML,
+                self.MAMMA_ROMA_GREEKMTDB: GREEKMTDB_MOVIE_HTML,
+                self.MAMMA_ROMA_IMDB: MOVIE_HTML,
+            },
+        )
+
+        self.assertEqual(requests, [self.MAMMA_ROMA_SEARCH, self.MAMMA_ROMA_GREEKMTDB, self.MAMMA_ROMA_IMDB])
+        self.assertEqual(len(results), 2)
+        for result in results:
+            # Found by title and year, not by IMDb id.
+            self.assertEqual(result["matches"][:2], ["title", "year"])
+            self.assertNotIn("imdb_id", result["matches"])
+
+    def test_episode_search_without_an_imdb_id_finds_the_series_by_title(self):
+        # Sonarr names a namesake with its year; the site search finds nothing for that.
+        results, requests = self._search(
+            {"kind": "episode", "series": "Love Legend (2026)", "year": 2026, "season": 1, "episode": 1},
+            {
+                self.LOVE_LEGEND_SEARCH: SEARCH_LOVE_LEGEND_HTML,
+                self.LOVE_LEGEND_SERIES: GREEKMTDB_SERIES_HTML,
+                self.LOVE_LEGEND_E01: GREEKMTDB_EPISODE_HTML,
+            },
+        )
+
+        self.assertEqual(requests, [self.LOVE_LEGEND_SEARCH, self.LOVE_LEGEND_SERIES, self.LOVE_LEGEND_E01])
+        self.assertEqual(len(results), 1)
+
+    def test_video_names_drop_the_namesake_suffix_first(self):
+        self.assertEqual(
+            self.mod._video_names({"series": "Doctor Who (2005)", "alternative_series": ["Shameless (US)"]}, "series"),
+            ["Doctor Who", "Doctor Who (2005)", "Shameless", "Shameless (US)"],
+        )
+        self.assertEqual(self.mod._video_names({"title": "Dune"}, "movie"), ["Dune"])
+
+    def test_hearing_impaired_request_gets_only_tagged_releases(self):
+        sdh_page = GREEKMTDB_MOVIE_HTML.replace(b"H265</td>", b"H265 SDH</td>")
+        pages = {self.MAMMA_ROMA_IMDB: MOVIE_HTML, self.MAMMA_ROMA_SEARCH: SEARCH_MAMMA_ROMA_HTML, self.MAMMA_ROMA_GREEKMTDB: sdh_page}
+        video = {"kind": "movie", "title": "Mamma Roma", "year": 1962, "imdb_id": "tt0056215"}
+        provider = self.mod.GreekSubsProvider()
+        provider._http_request = lambda url, data=None, timeout=20, referer=None: pages[url]
+
+        hi_only = provider.search(video, [{"alpha3": "ell", "alpha2": "el", "hi": True}], {})
+        both = provider.search(video, [{"alpha3": "ell", "alpha2": "el"}], {})
+
+        self.assertEqual([r["provider_payload"]["subtitle_id"] for r in hi_only], ["lLf9C-6b2421ead74ac"])
+        self.assertTrue(hi_only[0]["hearing_impaired"])
+        self.assertTrue(hi_only[0]["language"]["hi"])
+        self.assertEqual(
+            {r["provider_payload"]["subtitle_id"]: r["hearing_impaired"] for r in both},
+            {"Keylo-616ed4e09f037": False, "lLf9C-6b2421ead74ac": True},
+        )
+
+    def test_an_episode_link_proves_season_and_episode_the_release_does_not_name(self):
+        # Live releases: "Astrid et Raphaelle - Saison 7 Episode 5", "The Chosen: ... | Season 6 | Episode 5".
+        video = {"kind": "episode", "series": "Astrid", "season": 7, "episode": 5}
+        release = "Astrid et Raphaelle - Saison 7 Episode 5"
+
+        self.assertEqual(self.mod._derive_matches(video, "", release), ["series"])
+        self.assertEqual(
+            self.mod._derive_matches(video, "", release, ["series_imdb_id", "season", "episode"]),
+            ["series", "season", "episode", "series_imdb_id"],
+        )
 
     def test_a_failed_title_search_keeps_the_imdb_page_results(self):
         provider = self.mod.GreekSubsProvider()
