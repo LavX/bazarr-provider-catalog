@@ -301,6 +301,7 @@ class SubsRoProvider:
             download_url = _api_url(f"subtitle/{subtitle_id}/download")
         if not download_url:
             raise ValueError("subsro download requires download_url or subtitle_id")
+        download_url = _require_subsro_url(download_url)
         body = self._request_bytes(download_url, dict(config or {}))
         filename = payload.get("filename") or urllib.parse.urlparse(download_url).path.rsplit("/", 1)[-1]
         return _download_payload(body, filename, payload)
@@ -358,9 +359,15 @@ class SubsRoProvider:
         return self._http_request(url, api_key, timeout=timeout)
 
     def _http_request(self, url, api_key, timeout=HTTP_TIMEOUT_SECONDS):
-        request = urllib.request.Request(url, headers=auth_headers(api_key))
+        url = _require_subsro_url(url)
+        headers = auth_headers(api_key) if _is_subsro_auth_url(url) else {
+            "Accept": "application/json",
+            "User-Agent": USER_AGENT,
+        }
+        request = urllib.request.Request(url, headers=headers)
+        opener = urllib.request.build_opener(_SubsRoRedirectHandler())
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            with opener.open(request, timeout=timeout) as response:
                 return response.read()
         except urllib.error.HTTPError as exc:
             body = exc.read()
@@ -374,6 +381,52 @@ class SubsRoProvider:
             raise RuntimeError(f"Subs.ro request failed with status {exc.code}") from exc
         except urllib.error.URLError as exc:
             raise RuntimeError(f"Subs.ro request failed: {exc.reason}") from exc
+
+
+def _subsro_url_parts(url):
+    try:
+        parts = urllib.parse.urlsplit(str(url or ""))
+        port = parts.port
+    except ValueError:
+        return None
+    host = (parts.hostname or "").lower()
+    if (
+        parts.scheme.lower() != "https"
+        or port not in (None, 443)
+        or parts.username is not None
+        or parts.password is not None
+        or not (host == "subs.ro" or host.endswith(".subs.ro"))
+    ):
+        return None
+    return parts
+
+
+def _require_subsro_url(url):
+    if _subsro_url_parts(url) is None:
+        raise ValueError("Subs.ro URL must use https://subs.ro")
+    return str(url)
+
+
+def _is_subsro_auth_url(url):
+    parts = _subsro_url_parts(url)
+    return bool(parts is not None and (parts.hostname or "").lower() in {"subs.ro", "api.subs.ro"})
+
+
+class _SubsRoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follow HTTPS redirects only within subs.ro and strip API keys across hosts."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        _require_subsro_url(resolved)
+        redirected = super().redirect_request(req, fp, code, msg, headers, resolved)
+        if redirected is not None:
+            orig_host = (urllib.parse.urlsplit(req.full_url).hostname or "").lower()
+            dest_host = (urllib.parse.urlsplit(resolved).hostname or "").lower()
+            if orig_host != dest_host or not _is_subsro_auth_url(resolved):
+                for header_name in list(redirected.headers):
+                    if header_name.lower() in {"x-subs-api-key", "authorization"}:
+                        redirected.remove_header(header_name)
+        return redirected
 
 
 def _url_with_params(url, params):

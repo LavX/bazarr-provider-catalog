@@ -4,9 +4,9 @@ import base64
 import hashlib
 import html
 import io
+import logging
 import os
 import re
-import ssl
 import time
 import unicodedata
 import urllib.error
@@ -16,6 +16,8 @@ import zipfile
 
 import ua_generator
 from ua_generator.options import Options
+
+logger = logging.getLogger(__name__)
 
 
 def _new_user_agent():
@@ -255,9 +257,37 @@ def parse_download_url(body, page_url):
     return urllib.parse.urljoin(page_url, html.unescape(_decode(match.group("href"))))
 
 
+def _require_subf2m_url(url):
+    try:
+        parts = urllib.parse.urlsplit(str(url or ""))
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError("subf2m URL must use https://subf2m.co") from exc
+    host = (parts.hostname or "").lower()
+    if (
+        parts.scheme.lower() != "https"
+        or port not in (None, 443)
+        or parts.username is not None
+        or parts.password is not None
+        or not (host == "subf2m.co" or host.endswith(".subf2m.co"))
+    ):
+        raise ValueError("subf2m URL must use https://subf2m.co")
+    return str(url)
+
+
+class _SubF2MRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follow HTTPS redirects only within subf2m.co."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        _require_subf2m_url(resolved)
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
 class SubF2MProvider:
     def __init__(self):
         self._user_agent = _new_user_agent()
+        self._opener = urllib.request.build_opener(_SubF2MRedirectHandler())
 
     def search(self, video, languages, config):
         video = dict(video or {})
@@ -441,6 +471,7 @@ class SubF2MProvider:
         return build_download_payload(body, payload)
 
     def _http_get(self, url, timeout=HTTP_TIMEOUT_SECONDS, referer=None, config=None):
+        url = _require_subf2m_url(url)
         config = dict(config or {})
         headers = {
             "User-Agent": _user_agent(config, self._user_agent),
@@ -449,14 +480,13 @@ class SubF2MProvider:
         }
         if referer:
             headers["Referer"] = referer
-        context = None
         if config.get("verify_ssl") is False:
-            context = ssl._create_unverified_context()
+            logger.warning("subf2m verify_ssl=False is ignored; TLS certificate verification is always enforced")
         request = urllib.request.Request(url, headers=headers)
         last_error = None
         for attempt in range(3):
             try:
-                with urllib.request.urlopen(request, timeout=timeout, context=context) as response:
+                with self._opener.open(request, timeout=timeout) as response:
                     return response.read()
             except urllib.error.HTTPError as error:
                 last_error = error

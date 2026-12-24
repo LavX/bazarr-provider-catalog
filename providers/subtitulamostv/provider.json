@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "6915d016dab9e3babeb1db3d032afb958a73d86048e3b9ab311db2cbe0b0c9ce",
+  "bundle_sha256": "e344f4aacf128c4acb3c143cef54e6c5898ec8f250a22f9a2c1f8bbcb52b382a",
   "config_schema": {
     "additionalProperties": false,
     "properties": {},
@@ -21,7 +21,7 @@
   "entry_class": "SubtitulamosTVProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "dc688d52933092c81f9549fef8940cccd1875eca0e65f206443e50c4f0913e8d"
+    "provider.py": "78ec009b077e8928f849a8b392ff719696453ee28343bb071c666ea2ba90e98b"
   },
   "languages": [
     "ca",
@@ -68,5 +68,5 @@
   "supported_media": [
     "episode"
   ],
-  "version": "0.1.5"
+  "version": "0.1.6"
 }

@@ -160,6 +160,33 @@ def compute_score(video, candidate, directory_score):
     return directory_score
 
 
+def _require_kitsunekko_url(url):
+    try:
+        parts = urllib.parse.urlsplit(str(url or ""))
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError("kitsunekko URL must use https://kitsunekko.net") from exc
+    host = (parts.hostname or "").lower()
+    if (
+        parts.scheme.lower() != "https"
+        or port not in (None, 443)
+        or parts.username is not None
+        or parts.password is not None
+        or not (host == "kitsunekko.net" or host.endswith(".kitsunekko.net"))
+    ):
+        raise ValueError("kitsunekko URL must use https://kitsunekko.net")
+    return str(url)
+
+
+class _KitsunekkoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follow HTTPS redirects only within kitsunekko.net."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        _require_kitsunekko_url(resolved)
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
 class KitsunekkoProvider:
     def __init__(self):
         self._user_agent = ua_generator.generate(
@@ -168,8 +195,10 @@ class KitsunekkoProvider:
             browser=("firefox", "chrome"),
             options=Options(latest_versions=True),
         ).text
+        self._opener = urllib.request.build_opener(_KitsunekkoRedirectHandler())
 
     def _http_get(self, url, timeout=HTTP_TIMEOUT_SECONDS, referer=None):
+        url = _require_kitsunekko_url(url)
         headers = {
             "User-Agent": self._user_agent,
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -180,7 +209,7 @@ class KitsunekkoProvider:
         request = urllib.request.Request(url, headers=headers)
         for attempt in range(HTTP_RETRIES + 1):
             try:
-                with urllib.request.urlopen(request, timeout=timeout) as response:
+                with self._opener.open(request, timeout=timeout) as response:
                     return response.read()
             except urllib.error.HTTPError:
                 raise

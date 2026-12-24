@@ -761,6 +761,33 @@ def _candidate_scoring_title(video, candidate_title, details):
     return scoring_title
 
 
+def _require_subtitlestar_url(url):
+    try:
+        parts = urllib.parse.urlsplit(str(url or ""))
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError("subtitlestar URL must use https://subtitlestar.com") from exc
+    host = (parts.hostname or "").lower()
+    if (
+        parts.scheme.lower() != "https"
+        or port not in (None, 443)
+        or parts.username is not None
+        or parts.password is not None
+        or not (host == "subtitlestar.com" or host.endswith(".subtitlestar.com"))
+    ):
+        raise ValueError("subtitlestar URL must use https://subtitlestar.com")
+    return str(url)
+
+
+class _SubtitlestarRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follow HTTPS redirects only within subtitlestar.com."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        _require_subtitlestar_url(resolved)
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
 class SubtitlestarProvider:
     def __init__(self):
         self._user_agent = ua_generator.generate(
@@ -769,8 +796,10 @@ class SubtitlestarProvider:
             browser=("firefox", "chrome"),
             options=Options(latest_versions=True),
         ).text
+        self._opener = urllib.request.build_opener(_SubtitlestarRedirectHandler())
 
     def _http_get(self, url, timeout=HTTP_TIMEOUT_SECONDS):
+        url = _require_subtitlestar_url(url)
         request = urllib.request.Request(
             url,
             headers={
@@ -778,7 +807,7 @@ class SubtitlestarProvider:
                 "Accept-Language": "fa,en;q=0.8",
             },
         )
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with self._opener.open(request, timeout=timeout) as response:
             return response.read()
 
     def search(self, video, languages, config):

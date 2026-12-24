@@ -5,6 +5,7 @@ import hashlib
 import html
 import io
 import json
+import logging
 import os
 import re
 import time
@@ -28,6 +29,7 @@ def _new_user_agent():
 
 
 PROVIDER_ID = "sub_scene"
+logger = logging.getLogger(__name__)
 BASE_URL = "https://sub-scene.com"
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -492,10 +494,16 @@ def _extract_anubis_challenge(html_text, headers=None):
         }
     if not isinstance(challenge, dict) or "randomData" not in challenge or "id" not in challenge:
         return None
+    try:
+        difficulty = int(challenge.get("difficulty", rules.get("difficulty", 4)))
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if difficulty < 0:
+        return None
     return {
         "id": challenge["id"],
         "randomData": challenge["randomData"],
-        "difficulty": int(challenge.get("difficulty", rules.get("difficulty", 4))),
+        "difficulty": difficulty,
         "method": challenge.get(
             "method",
             challenge.get(
@@ -504,6 +512,12 @@ def _extract_anubis_challenge(html_text, headers=None):
             ),
         ),
     }
+
+
+ANUBIS_MAX_POW_DIFFICULTY = 24
+ANUBIS_MAX_POW_ITERATIONS = 5_000_000
+ANUBIS_MAX_POW_SECONDS = 15.0
+ANUBIS_MAX_DELAY_SECONDS = 10.0
 
 
 def _leading_zero_bits(digest):
@@ -520,13 +534,21 @@ def _leading_zero_bits(digest):
     return count
 
 
-def _solve_pow(random_data, difficulty):
+def _solve_pow(random_data, difficulty, deadline=None, max_iterations=ANUBIS_MAX_POW_ITERATIONS):
     try:
-        target_bits = max(0, min(int(difficulty), 64))
-    except (TypeError, ValueError):
-        target_bits = 4
+        target_bits = int(difficulty)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("Invalid Anubis proof-of-work difficulty") from exc
+    if target_bits < 0 or target_bits > ANUBIS_MAX_POW_DIFFICULTY:
+        raise ValueError(f"Anubis proof-of-work difficulty {target_bits} exceeds cap {ANUBIS_MAX_POW_DIFFICULTY}")
+    if deadline is None:
+        deadline = time.monotonic() + ANUBIS_MAX_POW_SECONDS
     nonce = 0
     while True:
+        if nonce >= max_iterations:
+            raise TimeoutError("Anubis proof-of-work iteration limit exceeded")
+        if time.monotonic() >= deadline:
+            raise TimeoutError("Anubis proof-of-work timed out")
         digest = hashlib.sha256(f"{random_data}{nonce}".encode("utf-8")).hexdigest()
         if _leading_zero_bits(digest) >= target_bits:
             return nonce, digest
@@ -534,7 +556,24 @@ def _solve_pow(random_data, difficulty):
 
 
 def _solve_preact(random_data, difficulty):
-    return hashlib.sha256(random_data.encode("utf-8")).hexdigest(), difficulty * 0.125
+    try:
+        raw_delay = float(difficulty) * 0.125
+    except (TypeError, ValueError, OverflowError):
+        raw_delay = 0.5
+    delay = min(max(raw_delay, 0.0), ANUBIS_MAX_DELAY_SECONDS)
+    return hashlib.sha256(random_data.encode("utf-8")).hexdigest(), delay
+
+
+def _same_anubis_origin(base_url, target_url):
+    base_parts = urllib.parse.urlsplit(str(base_url or ""))
+    target_parts = urllib.parse.urlsplit(str(target_url or ""))
+    return (
+        target_parts.scheme.lower() in {"http", "https"}
+        and bool(target_parts.hostname)
+        and target_parts.username is None
+        and target_parts.password is None
+        and (target_parts.hostname or "").lower() == (base_parts.hostname or "").lower()
+    )
 
 
 def solve_anubis_challenge(session, challenge_url, original_url, timeout=30):
@@ -545,6 +584,7 @@ def solve_anubis_challenge(session, challenge_url, original_url, timeout=30):
     base = f"{parsed.scheme}://{parsed.netloc}"
     challenge_page_url = challenge_url if challenge_url.startswith("http") else base + challenge_url
     started = time.monotonic()
+    pow_deadline = started + min(max(float(timeout or 30), 0.1), ANUBIS_MAX_POW_SECONDS)
 
     response = session.get(challenge_page_url, timeout=(10, timeout), allow_redirects=True)
     challenge = _extract_anubis_challenge(
@@ -558,14 +598,19 @@ def solve_anubis_challenge(session, challenge_url, original_url, timeout=30):
     if method == "metarefresh":
         redirect_url = challenge["redirect_url"]
         if not redirect_url.startswith("http"):
-            redirect_url = base + redirect_url
-        time.sleep(challenge.get("delay", 1))
+            redirect_url = urllib.parse.urljoin(base + "/", redirect_url)
+        if not _same_anubis_origin(challenge_page_url, redirect_url):
+            raise ValueError("Anubis metarefresh redirect left challenge origin")
+        delay = min(max(float(challenge.get("delay", 1) or 0), 0.0), ANUBIS_MAX_DELAY_SECONDS)
+        if delay > 0:
+            time.sleep(delay)
         solved = session.get(redirect_url, timeout=(10, timeout), allow_redirects=True)
         if getattr(solved, "cookies", None):
             session.cookies.update(solved.cookies)
     elif method == "preact":
         result, delay = _solve_preact(challenge["randomData"], challenge["difficulty"])
-        time.sleep(delay)
+        if delay > 0:
+            time.sleep(delay)
         params = {
             "id": challenge["id"],
             "result": result,
@@ -580,7 +625,7 @@ def solve_anubis_challenge(session, challenge_url, original_url, timeout=30):
         if getattr(solved, "cookies", None):
             session.cookies.update(solved.cookies)
     else:
-        nonce, digest = _solve_pow(challenge["randomData"], challenge["difficulty"])
+        nonce, digest = _solve_pow(challenge["randomData"], challenge["difficulty"], deadline=pow_deadline)
         params = {
             "id": challenge["id"],
             "response": digest,
@@ -852,8 +897,9 @@ def _get_detail_page(url, delay_ms=0, config=None, state=None):
         return parser.subtitles
     except CloudflareBlockedError:
         raise
-    except Exception:
-        return []
+    except Exception as exc:
+        logger.warning("sub_scene detail page request failed for %s: %s", full_url, exc)
+        raise
 
 
 def _get_subtitle_detail(url, delay_ms=0, config=None, state=None):
@@ -875,8 +921,9 @@ def _get_subtitle_detail(url, delay_ms=0, config=None, state=None):
         }
     except CloudflareBlockedError:
         raise
-    except Exception:
-        return None
+    except Exception as exc:
+        logger.warning("sub_scene subtitle detail request failed for %s: %s", full_url, exc)
+        raise
 
 
 def _select_episode_file(srt_files, video):
@@ -1044,8 +1091,9 @@ def _download_subtitle(download_url, delay_ms=0, video=None, config=None, state=
         body = _http_get(full_url, config=config, state=state)
     except CloudflareBlockedError:
         raise
-    except Exception:
-        return None
+    except Exception as exc:
+        logger.warning("sub_scene subtitle download failed for %s: %s", full_url, exc)
+        raise
 
     if not body:
         return None

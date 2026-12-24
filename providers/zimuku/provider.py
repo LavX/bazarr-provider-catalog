@@ -715,6 +715,11 @@ class ZimukuProvider:
         return solved
 
     def _solve_with_external_solver(self, challenge, config, solver_url):
+        try:
+            solver_url = _validate_external_solver_url(solver_url)
+        except ValueError as error:
+            logger.warning("Zimuku external captcha solver URL rejected: %s", error)
+            return None
         cooldown = get_solve_cooldown(solver_url)
         if not cooldown.is_available():
             logger.debug("Zimuku external captcha solver is in cooldown, skipping")
@@ -777,8 +782,9 @@ class ZimukuProvider:
             return HttpResponse(error.code, error.read(), dict(error.headers.items()), error.geturl())
 
     def _raw_request(self, url, method="GET", data=None, headers=None, timeout=HTTP_TIMEOUT_SECONDS):
+        url = _validate_external_solver_url(url)
         request = urllib.request.Request(url, data=data, headers=headers or {}, method=method)
-        with self._opener.open(request, timeout=timeout) as response:
+        with self._no_redirect_opener.open(request, timeout=timeout) as response:
             return response.read()
 
     def _set_cookie(self, name, value, url):
@@ -803,6 +809,23 @@ class ZimukuProvider:
             rfc2109=False,
         )
         self._cookie_jar.set_cookie(cookie)
+
+
+def _validate_external_solver_url(url):
+    text = str(url or "").strip()
+    try:
+        parts = urllib.parse.urlsplit(text)
+        _ = parts.port
+    except ValueError as exc:
+        raise ValueError("captcha_solver_url is invalid") from exc
+    if (
+        parts.scheme.lower() not in {"http", "https"}
+        or not parts.hostname
+        or parts.username is not None
+        or parts.password is not None
+    ):
+        raise ValueError("captcha_solver_url must use http:// or https:// with a host and no credentials")
+    return text
 
 
 def _query_for_title(title, video):

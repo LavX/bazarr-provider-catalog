@@ -567,6 +567,23 @@ def _normalize(text):
     return re.sub(r"[\W_]+", " ", (_coerce_text(text) or "").lower()).strip()
 
 
+RATE_LIMIT_RETRY_DELAY_SECONDS = 2.0
+RATE_LIMIT_MAX_DELAY_SECONDS = 5.0
+
+
+def _rate_limit_delay_seconds(headers):
+    normalized = _headers_to_dict(headers)
+    raw = normalized.get("retry-after")
+    if raw is not None:
+        try:
+            seconds = float(str(raw).strip())
+            if seconds >= 0:
+                return min(seconds, RATE_LIMIT_MAX_DELAY_SECONDS)
+        except (TypeError, ValueError):
+            pass
+    return RATE_LIMIT_RETRY_DELAY_SECONDS
+
+
 def _sleep(config):
     delay_ms = (config or {}).get("request_delay_ms", 0) or 0
     if delay_ms > 0:
@@ -634,12 +651,12 @@ class FansubsProvider:
         seen_media = set()
         for query in queries:
             _sleep(config)
-            body, _headers = self._http_post(
+            body, headers = self._http_post(
                 f"{BASE_URL}/search.php",
                 {"query": query},
             )
             if _is_rate_limited(body):
-                time.sleep(5)
+                time.sleep(_rate_limit_delay_seconds(headers))
                 body, _headers = self._http_post(
                     f"{BASE_URL}/search.php",
                     {"query": query},

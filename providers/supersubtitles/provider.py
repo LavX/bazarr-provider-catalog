@@ -224,6 +224,33 @@ def derive_matches(video, row):
     return []
 
 
+def _require_supersubtitles_url(url):
+    try:
+        parts = urllib.parse.urlsplit(str(url or ""))
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError("supersubtitles URL must use https://feliratok.eu") from exc
+    host = (parts.hostname or "").lower()
+    if (
+        parts.scheme.lower() != "https"
+        or port not in (None, 443)
+        or parts.username is not None
+        or parts.password is not None
+        or not (host == "feliratok.eu" or host.endswith(".feliratok.eu"))
+    ):
+        raise ValueError("supersubtitles URL must use https://feliratok.eu")
+    return str(url)
+
+
+class _SuperSubtitlesRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follow HTTPS redirects only within feliratok.eu."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        _require_supersubtitles_url(resolved)
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
 class SuperSubtitlesProvider:
     def __init__(self):
         self._user_agent = ua_generator.generate(
@@ -232,16 +259,18 @@ class SuperSubtitlesProvider:
             browser=("firefox", "chrome"),
             options=Options(latest_versions=True),
         ).text
+        self._opener = urllib.request.build_opener(_SuperSubtitlesRedirectHandler())
 
     def _http_get(self, url, timeout=HTTP_TIMEOUT_SECONDS, referer=None):
+        safe_url = _require_supersubtitles_url(_request_url(url))
         headers = {
             "User-Agent": self._user_agent,
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             "Accept-Language": "hu-HU,hu;q=0.9,en-US;q=0.8,en;q=0.7",
         }
         headers["Referer"] = referer or f"{BASE_URL}/"
-        request = urllib.request.Request(_request_url(url), headers=headers)
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        request = urllib.request.Request(safe_url, headers=headers)
+        with self._opener.open(request, timeout=timeout) as response:
             return response.read()
 
     def search(self, video, languages, config):
