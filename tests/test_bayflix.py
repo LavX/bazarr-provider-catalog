@@ -1,0 +1,542 @@
+import base64
+import hashlib
+import importlib.util
+import io
+import json
+import time
+import unittest
+import urllib.error
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
+
+
+ROOT = Path(__file__).resolve().parents[1]
+PROVIDER_DIR = ROOT / "providers" / "bayflix"
+FIXTURE_DIR = ROOT / "tests" / "fixtures"
+
+
+def _load_provider_module():
+    spec = importlib.util.spec_from_file_location(
+        "bayflix_provider", PROVIDER_DIR / "provider.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _fixture_bytes(name):
+    return (FIXTURE_DIR / name).read_bytes()
+
+
+def _movie_video(**overrides):
+    video = {"kind": "movie", "title": "Dune", "year": 2021}
+    video.update(overrides)
+    return video
+
+
+def _episode_video(**overrides):
+    video = {
+        "kind": "episode",
+        "series": "Breaking Bad",
+        "title": "Pilot",
+        "season": 1,
+        "episode": 1,
+        "year": 2008,
+    }
+    video.update(overrides)
+    return video
+
+
+def _zip_bytes(files):
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w") as archive:
+        for name, body in files.items():
+            archive.writestr(name, body)
+    return output.getvalue()
+
+
+class BayflixTestCase(unittest.TestCase):
+    def setUp(self):
+        self.mod = _load_provider_module()
+
+    def _provider_with_stub(self, responses):
+        provider = self.mod.BayflixProvider()
+        calls = []
+
+        def stub(url, timeout=20, max_bytes=4 * 1024 * 1024):
+            calls.append((url, timeout, max_bytes))
+            if url not in responses:
+                raise AssertionError(f"unexpected URL: {url}")
+            value = responses[url]
+            if isinstance(value, Exception):
+                raise value
+            return value
+
+        provider._http_get = stub
+        return provider, calls
+
+
+class SearchQueryTests(BayflixTestCase):
+    def test_movie_title_query(self):
+        self.assertEqual(self.mod._search_title(_movie_video()), "Dune")
+
+    def test_movie_missing_title_returns_none(self):
+        self.assertIsNone(self.mod._search_title({"kind": "movie", "title": "   "}))
+
+    def test_episode_series_query(self):
+        self.assertEqual(self.mod._search_title(_episode_video()), "Breaking Bad")
+
+    def test_episode_missing_season_or_episode_returns_none(self):
+        self.assertIsNone(self.mod._search_title({"kind": "episode", "series": "Breaking Bad", "season": 1}))
+        self.assertIsNone(self.mod._search_title({"kind": "episode", "series": "Breaking Bad", "episode": 1}))
+        self.assertIsNone(
+            self.mod._search_title({"kind": "episode", "series": "Breaking Bad", "season": True, "episode": 1})
+        )
+
+    def test_unknown_kind_returns_none(self):
+        self.assertIsNone(self.mod._search_title({"kind": "other"}))
+        self.assertIsNone(self.mod._search_title(None))
+
+
+class LanguageAndMetadataTests(BayflixTestCase):
+    def test_accepts_plain_bulgarian(self):
+        expected = {"alpha3": "bul", "alpha2": "bg", "hi": False, "forced": False}
+        self.assertEqual(self.mod._requested_language([{"alpha3": "bul"}]), expected)
+        self.assertEqual(self.mod._requested_language([{"alpha2": "bg"}]), expected)
+
+    def test_rejects_other_languages_and_variants(self):
+        self.assertIsNone(self.mod._requested_language([{"alpha3": "eng"}]))
+        self.assertIsNone(self.mod._requested_language([{"alpha3": "bul", "hi": True}]))
+        self.assertIsNone(self.mod._requested_language([{"alpha3": "bul", "forced": True}]))
+        self.assertIsNone(self.mod._requested_language([]))
+
+    def test_extracts_fps_and_cds(self):
+        desc = "Dune.2021.1080p.WEBRip.x264-SHITBOX\n\nFPS: 23.976 | CDs: 1"
+        self.assertEqual(self.mod._extract_fps(desc), 23.976)
+        self.assertEqual(self.mod._extract_cds(desc), 1)
+        self.assertEqual(self.mod._extract_cds("CD: 2"), 2)
+        self.assertIsNone(self.mod._extract_fps("FPS: 0"))
+        self.assertIsNone(self.mod._extract_fps("no fps here"))
+        self.assertIsNone(self.mod._extract_cds("CDs: 0"))
+
+    def test_episode_tuple_parsing(self):
+        self.assertEqual(self.mod._episode_tuple("Breaking.Bad.S01E01.720p"), (1, 1))
+        self.assertEqual(self.mod._episode_tuple("Breaking_Bad_s1e02_web"), (1, 2))
+        self.assertEqual(self.mod._episode_tuple("Show.1x05.HDTV"), (1, 5))
+        self.assertEqual(self.mod._episode_tuple("Anime.S01E105.1080p"), (1, 105))
+        self.assertIsNone(self.mod._episode_tuple("Movie.1080x720.x264"))
+        self.assertIsNone(self.mod._episode_tuple("Show.E01"))
+
+
+class IdAndUrlValidationTests(BayflixTestCase):
+    def test_valid_file_ids(self):
+        for value in ("dune-2021", "65f1a2b3c4d5e6f7a8b9c0d1", "bb_s01e01.v2", 12345):
+            self.assertTrue(self.mod._valid_file_id(value), value)
+
+    def test_invalid_file_ids_are_rejected(self):
+        for value in (
+            None,
+            "",
+            "   ",
+            True,
+            0,
+            -5,
+            ".",
+            "..",
+            "../secret",
+            "abc/def",
+            "abc\\def",
+            "id?foo=bar",
+            "id#frag",
+            "id with spaces",
+            "a..b",
+        ):
+            self.assertFalse(self.mod._valid_file_id(value), repr(value))
+
+    def test_normalize_download_url_allows_only_same_origin_https(self):
+        self.assertEqual(
+            self.mod._normalize_download_url("/api/subtitles/download/dune-2021"),
+            "https://bayflix.sb/api/subtitles/download/dune-2021",
+        )
+        self.assertEqual(
+            self.mod._normalize_download_url("https://bayflix.sb/api/subtitles/download/dune-2021"),
+            "https://bayflix.sb/api/subtitles/download/dune-2021",
+        )
+        for bad in (
+            "",
+            None,
+            "http://bayflix.sb/api/subtitles/download/dune-2021",
+            "https://evil.example/api/subtitles/download/dune-2021",
+            "https://bayflix.sb.evil.example/api/subtitles/download/dune-2021",
+            "https://user:pass@bayflix.sb/api/subtitles/download/dune-2021",
+            "https://bayflix.sb:8443/api/subtitles/download/dune-2021",
+            "javascript:alert(1)",
+            "https://bayflix.sb/",
+        ):
+            self.assertIsNone(self.mod._normalize_download_url(bad), repr(bad))
+
+
+class ParseSearchResultsTests(BayflixTestCase):
+    def test_parses_fixtures(self):
+        movies = self.mod._parse_search_results(_fixture_bytes("bayflix_search_dune.json"))
+        self.assertEqual(len(movies), 4)
+        episodes = self.mod._parse_search_results(_fixture_bytes("bayflix_search_breaking_bad.json"))
+        self.assertEqual(len(episodes), 4)
+
+    def test_null_or_empty_list_returns_empty(self):
+        self.assertEqual(self.mod._parse_search_results(b"null"), [])
+        self.assertEqual(self.mod._parse_search_results(b"[]"), [])
+
+    def test_drops_malformed_items_and_bad_ids(self):
+        body = json.dumps(
+            [
+                {"_id": "ok-1", "title": "Dune"},
+                {"_id": "../escape", "title": "Bad"},
+                {"title": "Missing ID"},
+                "not-a-dict",
+            ]
+        ).encode("utf-8")
+        items = self.mod._parse_search_results(body)
+        self.assertEqual([item["_id"] for item in items], ["ok-1"])
+
+    def test_rejects_non_list_or_invalid_json(self):
+        with self.assertRaises(ValueError):
+            self.mod._parse_search_results(b'{"error": 522}')
+        with self.assertRaises(ValueError):
+            self.mod._parse_search_results(b"<html>error</html>")
+
+
+class FilteringAndMatchingTests(BayflixTestCase):
+    def test_movie_filter_respects_year_tolerance_and_media_type(self):
+        items = {
+            item["_id"]: item
+            for item in self.mod._parse_search_results(_fixture_bytes("bayflix_search_dune.json"))
+        }
+        video = _movie_video(year=2021)
+        self.assertTrue(self.mod._matches_movie(items["dune-2021"], video))
+        self.assertTrue(self.mod._matches_movie(items["dune-2022-alt"], video))
+        self.assertFalse(self.mod._matches_movie(items["dune-1964"], video))
+        self.assertFalse(self.mod._matches_movie(items["dune-prophecy-tv"], video))
+
+    def test_episode_filter_checks_release_name_and_description(self):
+        items = {
+            item["_id"]: item
+            for item in self.mod._parse_search_results(
+                _fixture_bytes("bayflix_search_breaking_bad.json")
+            )
+        }
+        video = _episode_video(season=1, episode=1)
+        self.assertTrue(self.mod._matches_episode(items["bb-s01e01"], video))
+        self.assertTrue(self.mod._matches_episode(items["bb-s01e01-desc"], video))
+        self.assertFalse(self.mod._matches_episode(items["bb-s01e02"], video))
+        self.assertFalse(self.mod._matches_episode(items["bb-movie"], video))
+
+    def test_derive_matches_for_movie_and_episode(self):
+        items = {
+            item["_id"]: item
+            for item in self.mod._parse_search_results(_fixture_bytes("bayflix_search_dune.json"))
+        }
+        movie = _movie_video(
+            source="WEBRip",
+            resolution="1080p",
+            video_codec="H.264",
+            release_group="SHITBOX",
+        )
+        matches = self.mod._derive_matches(movie, items["dune-2021"])
+        for key in ("title", "year", "source", "resolution", "video_codec", "release_group"):
+            self.assertIn(key, matches)
+
+        ep_items = {
+            item["_id"]: item
+            for item in self.mod._parse_search_results(
+                _fixture_bytes("bayflix_search_breaking_bad.json")
+            )
+        }
+        episode = _episode_video(
+            source="Blu-ray",
+            resolution="720p",
+            video_codec="H.264",
+            release_group="REWARD",
+        )
+        ep_matches = self.mod._derive_matches(episode, ep_items["bb-s01e01"])
+        for key in ("series", "season", "episode", "year", "source", "resolution", "video_codec", "release_group"):
+            self.assertIn(key, ep_matches)
+
+    def test_derive_matches_coerces_list_metadata_and_avoids_source_leakage(self):
+        video = _movie_video(
+            title="The Web",
+            year=2024,
+            source=["Web"],
+            audio_codec=["EAC3"],
+            release_group="BD",
+        )
+        item = {
+            "_id": "the-web-2024",
+            "title": "The Web",
+            "release_name": ["The.Web.2024.1080p.BluRay.DDP5.1.x264-BD"],
+            "release_date": "2024-05-01",
+            "media_type": "movie",
+        }
+        matches = self.mod._derive_matches(video, item)
+        self.assertNotIn("source", matches)
+        self.assertIn("audio_codec", matches)
+        self.assertIn("release_group", matches)
+
+
+class SearchIntegrationTests(BayflixTestCase):
+    def test_movie_search_filters_and_builds_candidates(self):
+        provider, calls = self._provider_with_stub(
+            {
+                "https://bayflix.sb/api/subtitles/search?title=Dune": _fixture_bytes(
+                    "bayflix_search_dune.json"
+                )
+            }
+        )
+        results = provider.search(
+            _movie_video(release_group="SHITBOX"),
+            [{"alpha3": "bul", "hi": False, "forced": False}],
+            {"request_delay_ms": 0},
+        )
+        self.assertEqual(len(calls), 1)
+        self.assertEqual([r["id"] for r in results], ["bayflix-dune-2021", "bayflix-dune-2022-alt"])
+        first = results[0]
+        self.assertEqual(first["provider"], "bayflix")
+        self.assertEqual(first["page_link"], "https://bayflix.sb/api/subtitles/download/dune-2021")
+        self.assertEqual(first["display"]["fps"], 23.976)
+        self.assertEqual(first["display"]["num_cds"], 1)
+        self.assertEqual(first["score"], 100)
+        self.assertIn("release_group", first["matches"])
+        self.assertEqual(
+            results[1]["page_link"],
+            "https://bayflix.sb/api/subtitles/download/dune-2022-alt",
+        )
+
+    def test_episode_search_filters_and_uses_description_fallback(self):
+        provider, calls = self._provider_with_stub(
+            {
+                "https://bayflix.sb/api/subtitles/search?title=Breaking+Bad": _fixture_bytes(
+                    "bayflix_search_breaking_bad.json"
+                )
+            }
+        )
+        results = provider.search(
+            _episode_video(
+                season=1,
+                episode=1,
+                source="WEB-DL",
+                audio_codec="EAC3",
+                release_group="NTb",
+            ),
+            [{"alpha3": "bul"}],
+            {},
+        )
+        self.assertEqual(len(calls), 1)
+        self.assertEqual([r["id"] for r in results], ["bayflix-bb-s01e01", "bayflix-bb-s01e01-desc"])
+        desc_result = results[1]
+        self.assertIn("1x01", desc_result["release_info"])
+        self.assertIn("audio_codec", desc_result["matches"])
+        self.assertIn("release_group", desc_result["matches"])
+        self.assertEqual(desc_result["provider_payload"]["season"], 1)
+        self.assertEqual(desc_result["provider_payload"]["episode"], 1)
+
+    def test_search_ignores_foreign_subtitle_link_and_falls_back_to_canonical_url(self):
+        body = json.dumps(
+            [
+                {
+                    "_id": "dune-2021",
+                    "title": "Dune",
+                    "release_name": ["Dune.2021.1080p.BluRay.x264-BGG"],
+                    "release_date": "2021-09-15",
+                    "media_type": "movie",
+                    "subtitle_link": "https://evil.example/payload.zip",
+                }
+            ]
+        ).encode("utf-8")
+        provider, _ = self._provider_with_stub(
+            {"https://bayflix.sb/api/subtitles/search?title=Dune": body}
+        )
+        results = provider.search(_movie_video(), [{"alpha3": "bul"}], {})
+        self.assertEqual(len(results), 1)
+        self.assertEqual(
+            results[0]["page_link"],
+            "https://bayflix.sb/api/subtitles/download/dune-2021",
+        )
+
+    def test_search_propagates_http_errors(self):
+        error = urllib.error.HTTPError(
+            "https://bayflix.sb/api/subtitles/search?title=Dune",
+            522,
+            "Origin Connection Time-out",
+            {},
+            None,
+        )
+        provider, _ = self._provider_with_stub(
+            {"https://bayflix.sb/api/subtitles/search?title=Dune": error}
+        )
+        try:
+            with self.assertRaises(urllib.error.HTTPError):
+                provider.search(_movie_video(), [{"alpha3": "bul"}], {})
+        finally:
+            error.close()
+
+    def test_search_returns_empty_for_unsupported_language_or_media(self):
+        provider, calls = self._provider_with_stub({})
+        self.assertEqual(provider.search(_movie_video(), [{"alpha3": "eng"}], {}), [])
+        self.assertEqual(provider.search({"kind": "other", "title": "Dune"}, [{"alpha3": "bul"}], {}), [])
+        self.assertEqual(calls, [])
+
+
+class DownloadTests(BayflixTestCase):
+    def test_zip_movie_download_selects_matching_release_member(self):
+        archive = _zip_bytes(
+            {
+                "Dune.2021.1080p.BluRay.x264-BGG.srt": b"1\n00:00:01,000 --> 00:00:02,000\nBluray\n",
+                "Dune.2021.1080p.WEBRip.x264-SHITBOX.srt": b"1\n00:00:01,000 --> 00:00:02,000\nWeb\n",
+                "Dune.2021.forced.srt": b"1\n00:00:01,000 --> 00:00:02,000\nForced\n",
+            }
+        )
+        url = "https://bayflix.sb/api/subtitles/download/dune-2021"
+        provider, _ = self._provider_with_stub({url: archive})
+        result = provider.download(
+            {
+                "provider": "bayflix",
+                "file_id": "dune-2021",
+                "download_url": url,
+                "kind": "movie",
+                "title": "Dune",
+                "video": {"source": "WEBRip", "release_group": "SHITBOX"},
+            },
+            {"alpha3": "bul"},
+            {},
+        )
+        self.assertEqual(result["member"], "Dune.2021.1080p.WEBRip.x264-SHITBOX.srt")
+        self.assertEqual(result["archive_sha256"], hashlib.sha256(archive).hexdigest())
+        self.assertEqual(base64.b64decode(result["archive_b64"]), archive)
+
+    def test_zip_episode_download_pins_matching_episode_or_defers_to_host(self):
+        archive = _zip_bytes(
+            {
+                "Breaking.Bad.S01E01.720p.BluRay.x264-REWARD.srt": b"1\n00:00:01,000 --> 00:00:02,000\nEp1\n",
+                "Breaking.Bad.S01E02.720p.BluRay.x264-REWARD.srt": b"1\n00:00:01,000 --> 00:00:02,000\nEp2\n",
+            }
+        )
+        url = "https://bayflix.sb/api/subtitles/download/bb-pack"
+        provider, _ = self._provider_with_stub({url: archive})
+        pinned = provider.download(
+            {"provider": "bayflix", "file_id": "bb-pack", "kind": "episode", "season": 1, "episode": 2},
+            {"alpha3": "bul"},
+            {},
+        )
+        self.assertEqual(pinned["member"], "Breaking.Bad.S01E02.720p.BluRay.x264-REWARD.srt")
+
+        deferred = provider.download(
+            {"provider": "bayflix", "file_id": "bb-pack", "kind": "episode", "season": 1, "episode": 3},
+            {"alpha3": "bul"},
+            {},
+        )
+        self.assertNotIn("member", deferred)
+        self.assertEqual(deferred["season"], 1)
+        self.assertEqual(deferred["episode"], 3)
+
+    def test_rar_and_7z_downloads_hand_archive_bytes_to_host(self):
+        rar = b"Rar!\x1a\x07\x01\x00" + b"\x00" * 32
+        seven_z = b"7z\xbc\xaf\x27\x1c" + b"\x00" * 32
+        url_rar = "https://bayflix.sb/api/subtitles/download/rar-id"
+        url_7z = "https://bayflix.sb/api/subtitles/download/7z-id"
+        provider, _ = self._provider_with_stub({url_rar: rar, url_7z: seven_z})
+
+        movie_res = provider.download(
+            {"provider": "bayflix", "file_id": "rar-id", "kind": "movie"},
+            {"alpha3": "bul"},
+            {},
+        )
+        self.assertTrue(movie_res["first_subtitle"])
+        self.assertEqual(movie_res["archive_sha256"], hashlib.sha256(rar).hexdigest())
+
+        ep_res = provider.download(
+            {"provider": "bayflix", "file_id": "7z-id", "kind": "episode", "season": 2, "episode": 5},
+            {"alpha3": "bul"},
+            {},
+        )
+        self.assertEqual(ep_res["season"], 2)
+        self.assertEqual(ep_res["episode"], 5)
+        self.assertEqual(ep_res["archive_sha256"], hashlib.sha256(seven_z).hexdigest())
+
+    def test_direct_srt_download_normalizes_line_endings(self):
+        raw = b"1\r\n00:00:01,000 --> 00:00:02,000\r\nZdravei\r\n"
+        url = "https://bayflix.sb/api/subtitles/download/direct-1"
+        provider, _ = self._provider_with_stub({url: raw})
+        result = provider.download(
+            {"provider": "bayflix", "file_id": "direct-1", "kind": "movie"},
+            {"alpha3": "bul"},
+            {},
+        )
+        decoded = base64.b64decode(result["content_b64"])
+        self.assertEqual(decoded, b"1\n00:00:01,000 --> 00:00:02,000\nZdravei\n")
+        self.assertEqual(result["format"], "srt")
+        self.assertFalse(result["empty"])
+
+    def test_rejects_bad_payloads_and_invalid_responses(self):
+        url = "https://bayflix.sb/api/subtitles/download/bad-1"
+        forced_only_zip = _zip_bytes({"Dune.2021.forced.srt": b"1\n00:00:01,000 --> 00:00:02,000\nHi\n"})
+        no_subs_zip = _zip_bytes({"readme.txt": b"hello"})
+        provider, _ = self._provider_with_stub(
+            {
+                url: b"<html>522 error</html>",
+                "https://bayflix.sb/api/subtitles/download/forced": forced_only_zip,
+                "https://bayflix.sb/api/subtitles/download/nosubs": no_subs_zip,
+                "https://bayflix.sb/api/subtitles/download/empty": b"",
+            }
+        )
+        with self.assertRaises(ValueError):
+            provider.download({"provider": "other", "file_id": "bad-1"}, {"alpha3": "bul"}, {})
+        with self.assertRaises(ValueError):
+            provider.download(
+                {"provider": "bayflix", "download_url": "https://evil.example/x.zip"},
+                {"alpha3": "bul"},
+                {},
+            )
+        with self.assertRaises(ValueError):
+            provider.download({"provider": "bayflix", "file_id": "bad-1"}, {"alpha3": "bul"}, {})
+        with self.assertRaises(ValueError):
+            provider.download({"provider": "bayflix", "file_id": "forced"}, {"alpha3": "bul"}, {})
+        with self.assertRaises(ValueError):
+            provider.download({"provider": "bayflix", "file_id": "nosubs"}, {"alpha3": "bul"}, {})
+        with self.assertRaises(ValueError):
+            provider.download({"provider": "bayflix", "file_id": "empty"}, {"alpha3": "bul"}, {})
+
+    def test_rejects_oversized_response_and_too_many_zip_members(self):
+        provider = self.mod.BayflixProvider()
+
+        class BigResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self, n=-1):
+                return b"x" * (n if n > 0 else 10)
+
+        with patch.object(self.mod.urllib.request, "urlopen", return_value=BigResp()):
+            with self.assertRaises(ValueError):
+                provider._http_get("https://bayflix.sb/api/subtitles/search?title=Dune", max_bytes=16)
+
+        many_files = {f"ep{i}.srt": b"1\n00:00:01,000 --> 00:00:02,000\nHi\n" for i in range(5)}
+        big_zip = _zip_bytes(many_files)
+        url = "https://bayflix.sb/api/subtitles/download/many"
+        stub_provider, _ = self._provider_with_stub({url: big_zip})
+        with patch.object(self.mod, "MAX_ARCHIVE_MEMBERS", 3):
+            with self.assertRaises(ValueError):
+                stub_provider.download({"provider": "bayflix", "file_id": "many"}, {"alpha3": "bul"}, {})
+
+    def test_adversarial_inputs_stay_linear(self):
+        start = time.perf_counter()
+        self.assertIsNone(self.mod._extract_fps("FPS: " + (" " * 40000) + "x"))
+        self.assertIsNone(self.mod._episode_tuple("s" + ("0" * 40000) + "e" + ("1" * 40000)))
+        self.assertLess(time.perf_counter() - start, 0.05)
+
+
+if __name__ == "__main__":
+    unittest.main()
