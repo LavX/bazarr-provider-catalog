@@ -1403,7 +1403,13 @@ def _absolute_search_context(context, video, query):
         return None
     if context.season == 1 and context.episode == context.absolute_episode:
         return None
-    series_imdb_id = _clean_text((video or {}).get("series_imdb_id")) or context.imdb_id
+    fallback_imdb_id = (
+        None
+        if context.episode_imdb_id
+        and _normalize_imdb(context.imdb_id) == _normalize_imdb(context.episode_imdb_id)
+        else context.imdb_id
+    )
+    series_imdb_id = _clean_text((video or {}).get("series_imdb_id")) or fallback_imdb_id
     return _dataclass_replace(
         context,
         imdb_id=series_imdb_id,

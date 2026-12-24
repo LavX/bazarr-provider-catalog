@@ -2768,6 +2768,27 @@ class OpenSubtitlesOrgAbsoluteEpisodeTests(unittest.TestCase):
         self.assertIn("season", results[0]["matches"])
         self.assertIn("episode", results[0]["matches"])
 
+    def test_episode_only_imdb_does_not_leak_into_absolute_fallback_context(self):
+        video = self._reborn_video(imdb_id="tt9999999", series_imdb_id=None)
+        context = self.mod.build_search_context(video, {})
+        abs_context = self.mod._absolute_search_context(context, video, video["series"])
+
+        self.assertEqual(context.imdb_id, "tt9999999")
+        self.assertEqual(context.episode_imdb_id, "tt9999999")
+        self.assertIsNotNone(abs_context)
+        self.assertIsNone(abs_context.imdb_id)
+        self.assertIsNone(abs_context.episode_imdb_id)
+        self.assertEqual(abs_context.season, 1)
+        self.assertEqual(abs_context.episode, 102)
+
+        # Without the leaked S05E01 IMDb ID, title/year disambiguation picks the right entry.
+        wrong_entry = {"title": "Unrelated Show", "year": 2020, "imdb_id": "tt9999999"}
+        right_entry = {"title": "Katekyo Hitman Reborn!", "year": 2006, "imdb_id": "tt5101010"}
+        best = self.mod.select_best_result(
+            [wrong_entry, right_entry], abs_context.imdb_id, video["series"], video["year"]
+        )
+        self.assertEqual(best, right_entry)
+
     def test_already_searched_season_one_absolute_episode_skips_redundant_fallback(self):
         provider = self.mod.OpenSubtitlesOrgProvider()
         calls = []
