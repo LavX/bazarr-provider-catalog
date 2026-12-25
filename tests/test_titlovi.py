@@ -469,25 +469,27 @@ class TitloviProviderTests(unittest.TestCase):
 
     def test_http_get_converts_urllib_http_error_to_response(self):
         provider = self.mod.TitloviProvider()
-        original_urlopen = self.mod.urllib.request.urlopen
+        original_build_opener = self.mod.urllib.request.build_opener
         original_sleep = self.mod.time.sleep
 
-        def raise_http_error(request, timeout=10):
-            del request, timeout
-            raise self.mod.urllib.error.HTTPError(
-                "https://kodi.titlovi.com/api/subtitles/search",
-                429,
-                "Too Many Requests",
-                {},
-                io.BytesIO(b"limited"),
-            )
+        class _ErrorOpener:
+            def open(self, request, timeout=10):
+                del request, timeout
+                raise self.mod.urllib.error.HTTPError(
+                    "https://kodi.titlovi.com/api/subtitles/search",
+                    429,
+                    "Too Many Requests",
+                    {},
+                    io.BytesIO(b"limited"),
+                )
 
-        self.mod.urllib.request.urlopen = raise_http_error
+        _ErrorOpener.mod = self.mod
+        self.mod.urllib.request.build_opener = lambda *_handlers: _ErrorOpener()
         self.mod.time.sleep = lambda *_args, **_kwargs: None
         try:
             response = provider._http_get("https://kodi.titlovi.com/api/subtitles/search")
         finally:
-            self.mod.urllib.request.urlopen = original_urlopen
+            self.mod.urllib.request.build_opener = original_build_opener
             self.mod.time.sleep = original_sleep
 
         self.assertEqual(response.status_code, 429)
@@ -525,7 +527,20 @@ class TitloviTransportRetryTests(unittest.TestCase):
     def setUp(self):
         self.mod = _load_provider_module()
         self.sleeps = []
+        self._orig_build_opener = self.mod.urllib.request.build_opener
+        self._orig_sleep = self.mod.time.sleep
         self.mod.time.sleep = lambda seconds=0, *a, **k: self.sleeps.append(seconds)
+
+    def tearDown(self):
+        self.mod.urllib.request.build_opener = self._orig_build_opener
+        self.mod.time.sleep = self._orig_sleep
+
+    def _patch_open(self, fn):
+        class _Opener:
+            def open(self, request, timeout=10):
+                return fn(request, timeout=timeout)
+
+        self.mod.urllib.request.build_opener = lambda *_handlers: _Opener()
 
     def test_http_get_retries_transient_urlerror_then_succeeds(self):
         provider = self.mod.TitloviProvider()
@@ -538,7 +553,7 @@ class TitloviTransportRetryTests(unittest.TestCase):
                 raise self.mod.urllib.error.URLError("connection reset")
             return _FakeResponse(200, b'{"ok": true}', {})
 
-        self.mod.urllib.request.urlopen = fake_urlopen
+        self._patch_open(fake_urlopen)
         response = provider._http_get("https://kodi.titlovi.com/api/subtitles/search")
 
         self.assertEqual(len(calls), 3)
@@ -560,7 +575,7 @@ class TitloviTransportRetryTests(unittest.TestCase):
                 )
             return _FakeResponse(200, b'{"SubtitleResults": []}', {})
 
-        self.mod.urllib.request.urlopen = fake_urlopen
+        self._patch_open(fake_urlopen)
         response = provider._http_get("https://kodi.titlovi.com/api/subtitles/search")
 
         self.assertEqual(len(calls), 2)
@@ -578,7 +593,7 @@ class TitloviTransportRetryTests(unittest.TestCase):
                 raise self.mod.socket.timeout("timed out")
             return _FakeResponse(200, _fixture("titlovi_login.json"), {})
 
-        self.mod.urllib.request.urlopen = fake_urlopen
+        self._patch_open(fake_urlopen)
         response = provider._http_post(self.mod.TOKEN_URL, params={"username": "u"})
 
         self.assertEqual(len(calls), 2)
@@ -596,7 +611,7 @@ class TitloviTransportRetryTests(unittest.TestCase):
                 request.full_url, 404, "Not Found", {}, io.BytesIO(b"missing")
             )
 
-        self.mod.urllib.request.urlopen = fake_urlopen
+        self._patch_open(fake_urlopen)
         response = provider._http_get("https://kodi.titlovi.com/api/subtitles/search")
 
         # 4xx other than 429 is converted on the first attempt and never retried.
@@ -614,7 +629,7 @@ class TitloviTransportRetryTests(unittest.TestCase):
             calls.append(1)
             raise self.mod.urllib.error.URLError("dns failure")
 
-        self.mod.urllib.request.urlopen = fake_urlopen
+        self._patch_open(fake_urlopen)
         with self.assertRaises(self.mod.urllib.error.URLError):
             provider._http_get("https://kodi.titlovi.com/api/subtitles/search")
 
@@ -634,7 +649,7 @@ class TitloviTransportRetryTests(unittest.TestCase):
                 )
             return _FakeResponse(200, b"{}", {})
 
-        self.mod.urllib.request.urlopen = fake_urlopen
+        self._patch_open(fake_urlopen)
         response = provider._http_get("https://kodi.titlovi.com/api/subtitles/search")
 
         self.assertEqual(response.status_code, 200)

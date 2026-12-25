@@ -42,10 +42,9 @@ class BrowserIdentityTests(unittest.TestCase):
             seen.append(request.get_header("User-agent"))
             return BodyResponse(b"page")
 
-        with patch.object(module.ua_generator, "generate", return_value=SimpleNamespace(text="Generated UA")) as generate, patch.object(
-            module.urllib.request, "urlopen", side_effect=urlopen
-        ):
+        with patch.object(module.ua_generator, "generate", return_value=SimpleNamespace(text="Generated UA")) as generate:
             provider = module.SubF2MProvider()
+            provider._opener.open = urlopen
             provider._http_get("https://subf2m.co/a")
             provider._http_get("https://subf2m.co/b")
             provider._http_get("https://subf2m.co/c", config={"user_agent": "Pasted UA"})

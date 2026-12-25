@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "0a79530eb8741aaef3dfe531169f107b4ca8f72721af4529a1fb6b5556dfa420",
+  "bundle_sha256": "2adc6b81304159e59ac76b602ee7b8791e6b7efc80f62ad5a8a9e7fcc7cab5a1",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -30,7 +30,7 @@
   "entry_class": "SubsynchroProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "e9671ee194a30a0a3d0eccb16fb6c40674dbd9af91a90a9ff6bfb7ced1249b0b"
+    "provider.py": "f7965a0af7dad381d0e4e2bcd2c844b7dffd803b18de1136e97c400d329f9660"
   },
   "languages": [
     "fra"
@@ -51,5 +51,5 @@
   "supported_media": [
     "movie"
   ],
-  "version": "0.1.7"
+  "version": "0.1.8"
 }

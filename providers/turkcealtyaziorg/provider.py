@@ -428,18 +428,42 @@ def _extract_anubis_challenge(html_text):
     challenge = data.get("challenge") or {}
     if "randomData" not in challenge or "id" not in challenge:
         return None
+    try:
+        difficulty = int(challenge.get("difficulty", 4))
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if difficulty < 0:
+        return None
     return {
         "id": challenge["id"],
         "randomData": challenge["randomData"],
-        "difficulty": int(challenge.get("difficulty", 4)),
+        "difficulty": difficulty,
         "method": challenge.get("method", "fast"),
     }
 
 
-def _solve_pow(random_data, difficulty):
-    prefix = "0" * difficulty
+ANUBIS_MAX_POW_DIFFICULTY = 8
+ANUBIS_MAX_POW_ITERATIONS = 5_000_000
+ANUBIS_MAX_POW_SECONDS = 15.0
+ANUBIS_MAX_DELAY_SECONDS = 10.0
+
+
+def _solve_pow(random_data, difficulty, deadline=None, max_iterations=ANUBIS_MAX_POW_ITERATIONS):
+    try:
+        target = int(difficulty)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("Invalid Anubis proof-of-work difficulty") from exc
+    if target < 0 or target > ANUBIS_MAX_POW_DIFFICULTY:
+        raise ValueError(f"Anubis proof-of-work difficulty {target} exceeds cap {ANUBIS_MAX_POW_DIFFICULTY}")
+    if deadline is None:
+        deadline = time.monotonic() + ANUBIS_MAX_POW_SECONDS
+    prefix = "0" * target
     nonce = 0
     while True:
+        if nonce >= max_iterations:
+            raise TimeoutError("Anubis proof-of-work iteration limit exceeded")
+        if time.monotonic() >= deadline:
+            raise TimeoutError("Anubis proof-of-work timed out")
         digest = hashlib.sha256(f"{random_data}{nonce}".encode("utf-8")).hexdigest()
         if digest.startswith(prefix):
             return nonce, digest
@@ -447,7 +471,24 @@ def _solve_pow(random_data, difficulty):
 
 
 def _solve_preact(random_data, difficulty):
-    return hashlib.sha256(random_data.encode("utf-8")).hexdigest(), difficulty * 0.125
+    try:
+        raw_delay = float(difficulty) * 0.125
+    except (TypeError, ValueError, OverflowError):
+        raw_delay = 0.5
+    delay = min(max(raw_delay, 0.0), ANUBIS_MAX_DELAY_SECONDS)
+    return hashlib.sha256(random_data.encode("utf-8")).hexdigest(), delay
+
+
+def _same_anubis_origin(base_url, target_url):
+    base_parts = urllib.parse.urlsplit(str(base_url or ""))
+    target_parts = urllib.parse.urlsplit(str(target_url or ""))
+    return (
+        target_parts.scheme.lower() in {"http", "https"}
+        and bool(target_parts.hostname)
+        and target_parts.username is None
+        and target_parts.password is None
+        and (target_parts.hostname or "").lower() == (base_parts.hostname or "").lower()
+    )
 
 
 def solve_anubis_challenge(session, challenge_url, original_url, timeout=HTTP_TIMEOUT_SECONDS):
@@ -458,6 +499,7 @@ def solve_anubis_challenge(session, challenge_url, original_url, timeout=HTTP_TI
     base = f"{parsed.scheme}://{parsed.netloc}"
     challenge_page_url = challenge_url if challenge_url.startswith("http") else base + challenge_url
     started = time.monotonic()
+    pow_deadline = started + min(max(float(timeout or HTTP_TIMEOUT_SECONDS), 0.1), ANUBIS_MAX_POW_SECONDS)
 
     response = session.get(challenge_page_url, timeout=(10, timeout), allow_redirects=True)
     challenge = _extract_anubis_challenge(getattr(response, "text", ""))
@@ -468,14 +510,19 @@ def solve_anubis_challenge(session, challenge_url, original_url, timeout=HTTP_TI
     if method == "metarefresh":
         redirect_url = challenge["redirect_url"]
         if not redirect_url.startswith("http"):
-            redirect_url = base + redirect_url
-        time.sleep(challenge.get("delay", 1))
+            redirect_url = urllib.parse.urljoin(base + "/", redirect_url)
+        if not _same_anubis_origin(challenge_page_url, redirect_url):
+            raise ValueError("Anubis metarefresh redirect left challenge origin")
+        delay = min(max(float(challenge.get("delay", 1) or 0), 0.0), ANUBIS_MAX_DELAY_SECONDS)
+        if delay > 0:
+            time.sleep(delay)
         solved = session.get(redirect_url, timeout=(10, timeout), allow_redirects=True)
         if solved.cookies:
             session.cookies.update(solved.cookies)
     elif method == "preact":
         result, delay = _solve_preact(challenge["randomData"], challenge["difficulty"])
-        time.sleep(delay)
+        if delay > 0:
+            time.sleep(delay)
         params = {
             "id": challenge["id"],
             "result": result,
@@ -490,7 +537,7 @@ def solve_anubis_challenge(session, challenge_url, original_url, timeout=HTTP_TI
         if solved.cookies:
             session.cookies.update(solved.cookies)
     else:
-        nonce, digest = _solve_pow(challenge["randomData"], challenge["difficulty"])
+        nonce, digest = _solve_pow(challenge["randomData"], challenge["difficulty"], deadline=pow_deadline)
         params = {
             "id": challenge["id"],
             "response": digest,

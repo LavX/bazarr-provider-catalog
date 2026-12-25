@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "c8c011c249f3c1b80f27c3a7223b619d0a1bc667e0eb248107ba0c748fe43722",
+  "bundle_sha256": "1bcd31d21f8b82240a917feb84f5a751f36a4f20f13b9854994c5b88cddb9298",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -30,7 +30,7 @@
   "entry_class": "MoviesubtitlesProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "7b6e6d6a156e19d023f1a7261e325bf3bb7fd6fcabc4973522763b16697f1cec"
+    "provider.py": "3d5d7097322ee00e038b4275928bf47bf43d0caa6b74cf184aa40e6d34d7cad1"
   },
   "languages": [
     "ara",
@@ -63,5 +63,5 @@
   "supported_media": [
     "movie"
   ],
-  "version": "0.1.5"
+  "version": "0.1.6"
 }

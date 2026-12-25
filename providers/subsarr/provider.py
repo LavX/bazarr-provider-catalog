@@ -211,22 +211,24 @@ class SubsarrProvider:
 
     def _http_get_bytes(self, url, timeout=HTTP_TIMEOUT_SECONDS, config=None):
         del config
+        url = _require_http_url(url)
         request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json,*/*"})
+        opener = urllib.request.build_opener(_SubsarrRedirectHandler())
         last_error = None
         for attempt in range(3):
             try:
-                with urllib.request.urlopen(request, timeout=timeout) as response:
+                with opener.open(request, timeout=timeout) as response:
                     return response.read()
             except urllib.error.HTTPError as error:
                 last_error = error
                 if error.code < 500 or attempt == 2:
                     raise
-                time.sleep(5)
+                time.sleep(_retry_delay_seconds(attempt, error))
             except urllib.error.URLError as error:
                 last_error = error
                 if attempt == 2:
                     raise
-                time.sleep(5)
+                time.sleep(_retry_delay_seconds(attempt))
         if last_error:
             raise last_error
         return b""
@@ -487,6 +489,43 @@ def _subtitle_extension(name):
         if lower_name.endswith(extension):
             return extension.lstrip(".")
     return None
+
+
+RETRY_BACKOFF_SECONDS = 0.5
+RETRY_BACKOFF_CAP_SECONDS = 4.0
+
+
+def _retry_delay_seconds(attempt, error=None):
+    headers = getattr(error, "headers", None) if error is not None else None
+    raw = headers.get("Retry-After") if headers else None
+    if raw is not None:
+        try:
+            seconds = float(str(raw).strip())
+            if seconds >= 0:
+                return min(seconds, RETRY_BACKOFF_CAP_SECONDS)
+        except (TypeError, ValueError):
+            pass
+    return min(RETRY_BACKOFF_SECONDS * (2 ** max(attempt, 0)), RETRY_BACKOFF_CAP_SECONDS)
+
+
+def _require_http_url(url):
+    try:
+        parts = urllib.parse.urlsplit(str(url or ""))
+        _ = parts.port
+    except ValueError as exc:
+        raise ValueError("subsarr URL must use http:// or https://") from exc
+    if parts.scheme.lower() not in {"http", "https"} or not parts.hostname:
+        raise ValueError("subsarr URL must use http:// or https://")
+    return str(url)
+
+
+class _SubsarrRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follow http/https redirects only."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        _require_http_url(resolved)
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
 
 
 def _sleep(config):

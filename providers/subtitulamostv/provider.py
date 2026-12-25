@@ -475,7 +475,35 @@ def _backoff_seconds(attempt):
     return min(delay, RETRY_BACKOFF_CAP_SECONDS)
 
 
-def _http_get(url, timeout=HTTP_TIMEOUT_SECONDS, referer=None, user_agent=None):
+def _require_subtitulamostv_url(url):
+    try:
+        parts = urllib.parse.urlsplit(str(url or ""))
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError("subtitulamostv URL must use https://subtitulamos.tv") from exc
+    host = (parts.hostname or "").lower()
+    if (
+        parts.scheme.lower() != "https"
+        or port not in (None, 443)
+        or parts.username is not None
+        or parts.password is not None
+        or not (host == "subtitulamos.tv" or host.endswith(".subtitulamos.tv"))
+    ):
+        raise ValueError("subtitulamostv URL must use https://subtitulamos.tv")
+    return str(url)
+
+
+class _SubtitulamosTVRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follow HTTPS redirects only within subtitulamos.tv."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        _require_subtitulamostv_url(resolved)
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
+def _http_get(url, timeout=HTTP_TIMEOUT_SECONDS, referer=None, user_agent=None, opener=None):
+    url = _require_subtitulamostv_url(url)
     headers = {
         "Accept": "text/html,application/json;q=0.9,*/*;q=0.8",
     }
@@ -484,9 +512,10 @@ def _http_get(url, timeout=HTTP_TIMEOUT_SECONDS, referer=None, user_agent=None):
     if referer:
         headers["Referer"] = referer
     request = urllib.request.Request(url, headers=headers)
+    active_opener = opener or urllib.request.build_opener(_SubtitulamosTVRedirectHandler())
     for attempt in range(1, HTTP_MAX_ATTEMPTS + 1):
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            with active_opener.open(request, timeout=timeout) as response:
                 return response.read()
         except urllib.error.HTTPError as error:
             # Retry only transient server-side / rate-limit statuses; 4xx
@@ -547,7 +576,8 @@ class SubtitulamosTVProvider:
             browser=("firefox", "chrome"),
             options=Options(latest_versions=True),
         ).text
-        self._http_get = partial(_http_get, user_agent=self._user_agent)
+        self._opener = urllib.request.build_opener(_SubtitulamosTVRedirectHandler())
+        self._http_get = partial(_http_get, user_agent=self._user_agent, opener=self._opener)
 
     def search(self, video, languages, config):
         requested_languages = _supported_requested_languages(languages)

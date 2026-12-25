@@ -195,6 +195,33 @@ def compute_score(video, row):
     return 50
 
 
+def _require_animetosho_url(url):
+    try:
+        parts = urllib.parse.urlsplit(str(url or ""))
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError("animetosho URL must use https://animetosho.org") from exc
+    host = (parts.hostname or "").lower()
+    if (
+        parts.scheme.lower() != "https"
+        or port not in (None, 443)
+        or parts.username is not None
+        or parts.password is not None
+        or not (host == "animetosho.org" or host.endswith(".animetosho.org"))
+    ):
+        raise ValueError("animetosho URL must use https://animetosho.org")
+    return str(url)
+
+
+class _AnimeToshoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follow HTTPS redirects only within animetosho.org."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        _require_animetosho_url(resolved)
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
 class AnimeToshoProvider:
     def __init__(self):
         self._user_agent = ua_generator.generate(
@@ -203,8 +230,10 @@ class AnimeToshoProvider:
             browser=("firefox", "chrome"),
             options=Options(latest_versions=True),
         ).text
+        self._opener = urllib.request.build_opener(_AnimeToshoRedirectHandler())
 
     def _http_get(self, url, timeout=HTTP_TIMEOUT_SECONDS):
+        url = _require_animetosho_url(url)
         request = urllib.request.Request(
             url,
             headers={
@@ -215,7 +244,7 @@ class AnimeToshoProvider:
         )
         for attempt in range(HTTP_RETRIES + 1):
             try:
-                with urllib.request.urlopen(request, timeout=timeout) as response:
+                with self._opener.open(request, timeout=timeout) as response:
                     return response.read()
             except urllib.error.HTTPError:
                 raise

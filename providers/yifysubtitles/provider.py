@@ -250,6 +250,33 @@ def select_subtitle_file(names, payload=None):
     return max(candidates, key=score)
 
 
+def _require_yifysubtitles_url(url):
+    try:
+        parts = urllib.parse.urlsplit(str(url or ""))
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError("yifysubtitles URL must use https://yifysubtitles.ch") from exc
+    host = (parts.hostname or "").lower()
+    if (
+        parts.scheme.lower() != "https"
+        or port not in (None, 443)
+        or parts.username is not None
+        or parts.password is not None
+        or not (host == "yifysubtitles.ch" or host.endswith(".yifysubtitles.ch"))
+    ):
+        raise ValueError("yifysubtitles URL must use https://yifysubtitles.ch")
+    return str(url)
+
+
+class _YifySubtitlesRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follow HTTPS redirects only within yifysubtitles.ch."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        _require_yifysubtitles_url(resolved)
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
 class YifySubtitlesProvider:
     def __init__(self):
         self._user_agent = ua_generator.generate(
@@ -258,8 +285,10 @@ class YifySubtitlesProvider:
             browser=("firefox", "chrome"),
             options=Options(latest_versions=True),
         ).text
+        self._opener = urllib.request.build_opener(_YifySubtitlesRedirectHandler())
 
     def _http_get(self, url, timeout=HTTP_TIMEOUT_SECONDS, referer=None):
+        url = _require_yifysubtitles_url(url)
         headers = {
             "User-Agent": self._user_agent,
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -268,7 +297,7 @@ class YifySubtitlesProvider:
         if referer:
             headers["Referer"] = referer
         request = urllib.request.Request(url, headers=headers)
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with self._opener.open(request, timeout=timeout) as response:
             return response.read()
 
     def search(self, video, languages, config):

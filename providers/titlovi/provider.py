@@ -158,6 +158,7 @@ class TitloviProvider:
         return _json_body(response.body, "titlovi search did not return JSON")
 
     def _http_get(self, url, params=None, headers=None, timeout=HTTP_TIMEOUT_SECONDS):
+        url = _require_titlovi_url(url)
         if params:
             query = urllib.parse.urlencode(params)
             separator = "&" if urllib.parse.urlparse(url).query else "?"
@@ -166,6 +167,7 @@ class TitloviProvider:
         return _urlopen_with_retry(request, timeout)
 
     def _http_post(self, url, params=None, headers=None, timeout=HTTP_TIMEOUT_SECONDS):
+        url = _require_titlovi_url(url)
         query = urllib.parse.urlencode(params or {})
         separator = "&" if urllib.parse.urlparse(url).query else "?"
         request = urllib.request.Request(f"{url}{separator}{query}", data=b"", headers=_headers(headers, self._user_agent), method="POST")
@@ -461,16 +463,45 @@ def _http_error_response(error):
     return HttpResponse(error.code, body, _http_error_headers(error))
 
 
+def _require_titlovi_url(url):
+    try:
+        parts = urllib.parse.urlsplit(str(url or ""))
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError("titlovi URL must use https://titlovi.com") from exc
+    host = (parts.hostname or "").lower()
+    if (
+        parts.scheme.lower() != "https"
+        or port not in (None, 443)
+        or parts.username is not None
+        or parts.password is not None
+        or not (host == "titlovi.com" or host.endswith(".titlovi.com"))
+    ):
+        raise ValueError("titlovi URL must use https://titlovi.com")
+    return str(url)
+
+
+class _TitloviRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follow HTTPS redirects only within titlovi.com."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        _require_titlovi_url(resolved)
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
 def _urlopen_with_retry(request, timeout):
     # Perform the raw urllib call with a bounded retry on transient transport failures.
     # The retry wraps the existing behaviour: a successful response and a non-retriable
     # HTTPError (4xx other than 429) return exactly what the helper returned before, and
     # 5xx/429 are still converted to an HttpResponse so callers keep their 429 -> error
     # mapping and _raise_for_status handling. Only genuine network blips are retried.
+    _require_titlovi_url(request.full_url)
+    opener = urllib.request.build_opener(_TitloviRedirectHandler())
     last_error = None
     for attempt in range(1, HTTP_MAX_ATTEMPTS + 1):
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            with opener.open(request, timeout=timeout) as response:
                 return HttpResponse(response.getcode(), response.read(), dict(response.headers.items()))
         except urllib.error.HTTPError as error:
             response = _http_error_response(error)

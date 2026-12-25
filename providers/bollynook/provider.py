@@ -188,6 +188,33 @@ def derive_matches(video, candidate_title):
     return matches
 
 
+def _require_bollynook_url(url):
+    try:
+        parts = urllib.parse.urlsplit(str(url or ""))
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError("bollynook URL must use https://www.bollynook.com") from exc
+    host = (parts.hostname or "").lower()
+    if (
+        parts.scheme.lower() != "https"
+        or port not in (None, 443)
+        or parts.username is not None
+        or parts.password is not None
+        or not (host == "bollynook.com" or host.endswith(".bollynook.com"))
+    ):
+        raise ValueError("bollynook URL must use https://www.bollynook.com")
+    return str(url)
+
+
+class _BollyNookRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follow HTTPS redirects only within bollynook.com."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        _require_bollynook_url(resolved)
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
 class BollyNookProvider:
     def __init__(self):
         self._user_agent = ua_generator.generate(
@@ -196,8 +223,10 @@ class BollyNookProvider:
             browser=("firefox", "chrome"),
             options=Options(latest_versions=True),
         ).text
+        self._opener = urllib.request.build_opener(_BollyNookRedirectHandler())
 
     def _http_request(self, url, data=None, timeout=HTTP_TIMEOUT_SECONDS, referer=None):
+        url = _require_bollynook_url(url)
         headers = {
             "User-Agent": self._user_agent,
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -206,7 +235,7 @@ class BollyNookProvider:
         if referer:
             headers["Referer"] = referer
         request = urllib.request.Request(url, data=data, headers=headers)
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with self._opener.open(request, timeout=timeout) as response:
             return response.read()
 
     def search(self, video, languages, config):

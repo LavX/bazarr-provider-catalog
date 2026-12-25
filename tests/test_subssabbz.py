@@ -534,7 +534,7 @@ class SubsSabBzProviderTests(unittest.TestCase):
 
         self.assertEqual(body, b"ok")
         self.assertEqual(opener.calls, 3)
-        self.assertEqual(sleeps, [10, 10])
+        self.assertEqual(sleeps, [1.0, 2.0])
 
     def test_search_payload_uses_site_language_selector_ids(self):
         self.assertEqual(self.mod._search_payload({"kind": "movie"}, "Inception", "eng")["select-language"], "1")

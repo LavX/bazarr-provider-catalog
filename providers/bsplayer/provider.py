@@ -9,6 +9,7 @@ import re
 import socket
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 
@@ -193,7 +194,41 @@ def _backoff_seconds(attempt):
     return min(delay, RETRY_BACKOFF_CAP_SECONDS)
 
 
-def _urlopen_read(request, timeout):
+def _require_bsplayer_url(url, allowed_hosts=None):
+    try:
+        parts = urllib.parse.urlsplit(str(url or ""))
+        _ = parts.port
+    except ValueError as exc:
+        raise ValueError("BSPlayer URL is invalid") from exc
+    host = (parts.hostname or "").lower()
+    if (
+        parts.scheme.lower() not in {"http", "https"}
+        or not host
+        or parts.username is not None
+        or parts.password is not None
+    ):
+        raise ValueError("BSPlayer URL must use http or https without credentials")
+    if allowed_hosts is not None:
+        if host not in allowed_hosts:
+            raise ValueError("BSPlayer URL host is not allowed")
+    elif not (host == "bsplayer-subtitles.com" or host.endswith(".bsplayer-subtitles.com")):
+        raise ValueError("BSPlayer URL must use bsplayer-subtitles.com")
+    return str(url)
+
+
+class _BSPlayerRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follow http/https redirects only within allowed BSPlayer hosts."""
+
+    def __init__(self, allowed_hosts=None):
+        self._allowed_hosts = allowed_hosts
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        _require_bsplayer_url(resolved, allowed_hosts=self._allowed_hosts)
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
+def _urlopen_read(request, timeout, allowed_hosts=None):
     """Open ``request`` and read the body, retrying transient transport errors.
 
     Wraps urllib with a bounded retry loop (RETRY_MAX_ATTEMPTS total). Only
@@ -201,10 +236,12 @@ def _urlopen_read(request, timeout):
     occurrence exactly as before. The final transient failure is re-raised
     unchanged so callers keep their existing error handling.
     """
+    _require_bsplayer_url(request.full_url, allowed_hosts=allowed_hosts)
+    opener = urllib.request.build_opener(_BSPlayerRedirectHandler(allowed_hosts=allowed_hosts))
     last_exc = None
     for attempt in range(1, RETRY_MAX_ATTEMPTS + 1):
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310
+            with opener.open(request, timeout=timeout) as response:
                 return response.read()
         except Exception as exc:  # noqa: BLE001 - re-raised below if not retryable
             status = _retry_status_for_error(exc)
@@ -226,6 +263,11 @@ class BSPlayerServiceError(RuntimeError):
 class BSPlayerApiClient:
     def __init__(self, api_url=None, timeout=DEFAULT_TIMEOUT_SECONDS):
         self.api_url = _normalize_api_url(api_url) if api_url else None
+        self._custom_api_host = (
+            (urllib.parse.urlsplit(self.api_url).hostname or "").lower()
+            if self.api_url
+            else None
+        )
         self.timeout = int(timeout or DEFAULT_TIMEOUT_SECONDS)
 
     def request(self, func_name, params):
@@ -242,8 +284,9 @@ class BSPlayerApiClient:
         raise BSPlayerServiceError(message)
 
     def get_bytes(self, url):
+        url = _require_bsplayer_url(url)
         request = urllib.request.Request(
-            str(url),
+            url,
             headers={"User-Agent": DOWNLOAD_USER_AGENT},
         )
         return _urlopen_read(request, timeout=max(self.timeout, 30))
@@ -256,6 +299,13 @@ class BSPlayerApiClient:
             yield f"http://{domain}.api.bsplayer-subtitles.com/v1.php"
 
     def _post(self, url, func_name, params):
+        allowed_hosts = None
+        if self._custom_api_host and not (
+            self._custom_api_host == "bsplayer-subtitles.com"
+            or self._custom_api_host.endswith(".bsplayer-subtitles.com")
+        ):
+            allowed_hosts = {self._custom_api_host}
+        url = _require_bsplayer_url(url, allowed_hosts=allowed_hosts)
         body = _soap_envelope(func_name, params).encode("utf-8")
         request = urllib.request.Request(
             url,
@@ -267,7 +317,7 @@ class BSPlayerApiClient:
                 "SOAPAction": f'"{SOAP_NAMESPACE}#{func_name}"',
             },
         )
-        return _urlopen_read(request, timeout=self.timeout)
+        return _urlopen_read(request, timeout=self.timeout, allowed_hosts=allowed_hosts)
 
 
 def _normalize_api_url(api_url):
@@ -275,9 +325,19 @@ def _normalize_api_url(api_url):
     if not value:
         return None
     if not value.startswith(("http://", "https://")):
+        if "://" in value:
+            raise ValueError("BSPlayer api_url must use http or https")
         value = "http://" + value
     if not value.endswith("/v1.php"):
         value = value.rstrip("/") + "/v1.php"
+    parts = urllib.parse.urlsplit(value)
+    if (
+        parts.scheme.lower() not in {"http", "https"}
+        or not parts.hostname
+        or parts.username is not None
+        or parts.password is not None
+    ):
+        raise ValueError("BSPlayer api_url must be a valid http or https URL")
     return value
 
 
