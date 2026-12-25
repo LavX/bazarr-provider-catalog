@@ -22,6 +22,7 @@ Routes used:
 | `GET /auth/captcha-config` | Only to classify an unclear sign-in failure |
 | `POST /auth/login` | Username and password sign-in, one attempt, no captcha token |
 | `GET /search/results?q=&type=series\|movies&perPage=20` | Series and movie lookup by title |
+| `GET /series?tmdbId=<id>&perPage=5` | Series fallback only when title search finds nothing |
 | `GET /series/<id>/seasons` | Season number to season id |
 | `GET /translations/series?seasonId=<id>&perPage=1000` | Every translation of a season, all languages, up to 3 pages |
 | `GET /movies/by-slug/<slug>` | IMDb check of a movie hit |
@@ -63,9 +64,7 @@ Each translation row is classified for the identity the search runs as:
 - `skip`: no file, not published, or not approved. Never shown.
 - `owned`: a member bought it (`isPurchased`, not `isRevoked`). Shown, tagged `owned`, whatever
   its price, because an owned row is never quoted or bought.
-- `free`: price 0. Shown. Only an explicit 0 is free. A missing, `null` or unreadable price is
-  unknown, so the row is skipped, never taken as free, because a free member row is downloaded
-  without a price quote (the site's detail route answers `null` for rows its lists price at 1).
+- `free`: price `0`, or `price: null` explicitly accompanied by `behindTokens: false` (added by the site in December 2026 for non-token-gated series and free movie rows). Shown. A missing, unreadable, or `null` price with `behindTokens: true` or omitted `behindTokens` remains unknown and is skipped, never taken as free, because a free member row is downloaded without a price quote (the site's detail route answers `null` without `behindTokens: false` for rows its lists price at 1).
 - `granted`: priced, but the identity holds `<kind>.translations.downloadFree`, which the site's
   own client treats as free. Shown. With spending on, a member's granted row within the cap is
   tagged `may cost N tokens`, because its quote may still ask for them.

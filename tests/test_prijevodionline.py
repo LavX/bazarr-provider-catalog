@@ -741,6 +741,210 @@ class AnonymousSearchTests(ProviderTestCase):
         self.assertEqual({item["provider_payload"]["access"] for item in results}, {"owned"})
         self.assertEqual(len(results), 3)
 
+    def test_behind_tokens_false_with_null_price_is_free_while_true_stays_invalid(self):
+        # Live API schema (December 2026): free series and movie translations carry
+        # behindTokens=False with price=None, while token-gated items carry
+        # behindTokens=True with an integer price.
+        data = season_capture()
+        for item in data["translations"]["items"]:
+            item.update(behindTokens=False, price=None, isPurchased=False, isRevoked=False)
+        site = anonymous_site(translations=data)
+        results = self.provider(site).search(GOT_S01E02, [HRV, SRP], {})
+        self.assertEqual(len(results), 3)
+        self.assertEqual({item["provider_payload"]["access"] for item in results}, {"free"})
+        self.assertEqual({item["provider_payload"]["list_price"] for item in results}, {0})
+
+        # A member also sees behindTokens=False, price=None as free without spending.
+        member_site = cookie_member_site(member=member_me(series_free=False), translations=data)
+        member_results = self.provider(member_site).search(
+            GOT_S01E02, [HRV, SRP], {"session_cookie": COOKIE_HEADER}
+        )
+        self.assertEqual(len(member_results), 3)
+        self.assertEqual({item["provider_payload"]["access"] for item in member_results}, {"free"})
+
+        # behindTokens=True with price=None MUST still be rejected as invalid (never free).
+        self.assertEqual(self.mod._item_price({"behindTokens": True, "price": None}), (False, None))
+        # Missing behindTokens with price=None MUST still be rejected.
+        self.assertEqual(self.mod._item_price({"price": None}), (False, None))
+        # A positive integer price wins conservatively even if behindTokens is False.
+        self.assertEqual(self.mod._item_price({"behindTokens": False, "price": 2}), (True, 2))
+
+        broken_data = season_capture()
+        for item in broken_data["translations"]["items"]:
+            item.update(behindTokens=True, price=None, isPurchased=False, isRevoked=False)
+        broken_site = anonymous_site(translations=broken_data)
+        with self.assertRaisesRegex(self.mod.ServiceUnavailable, r"API changed \(/translations/series\)"):
+            self.provider(broken_site).search(GOT_S01E02, [HRV, SRP], {})
+
+    def test_country_qualified_series_lookup_slug_tiebreak_and_matches(self):
+        self.assertEqual(self.mod.strip_title_qualifiers("Shameless (US)"), ("Shameless", None, "us"))
+        self.assertEqual(self.mod.strip_title_qualifiers("Shameless (US) (2011)"), ("Shameless", 2011, "us"))
+        self.assertEqual(self.mod.strip_title_qualifiers("Shameless (2011) (US)"), ("Shameless", 2011, "us"))
+        self.assertEqual(self.mod.strip_title_qualifiers("Doctor Who (2005)"), ("Doctor Who", 2005, None))
+        self.assertEqual(self.mod.strip_title_qualifiers("Show (TV)"), ("Show (TV)", None, None))
+        self.assertEqual(self.mod.strip_title_qualifiers("(US)"), ("(US)", None, None))
+
+        twins = [
+            {
+                "type": "series",
+                "id": 711,
+                "slug": "shameless",
+                "title": "Shameless",
+                "originalTitle": "Shameless",
+                "premiereYear": 2004,
+            },
+            {
+                "type": "series",
+                "id": 913,
+                "slug": "shameless-us",
+                "title": "Shameless",
+                "originalTitle": "Shameless",
+                "premiereYear": 2011,
+            },
+        ]
+        self.assertEqual(self.mod.match_series(twins, "Shameless (US)", 2011)["id"], 913)
+        self.assertEqual(self.mod.match_series(twins, "Shameless (US)", None)["id"], 913)
+        # Do not match a wrong-year UK remake when only 2004 exists and 2011 was requested.
+        self.assertIsNone(self.mod.match_series([twins[0]], "Shameless (US)", 2011))
+
+        # End-to-end search reproducing Shameless (US) (2011) S10E10 with live API shape.
+        bos = {"alpha3": "bos", "alpha2": "bs", "script": None, "hi": False, "forced": False}
+        shameless_season = {
+            "seasons": {"items": [{"id": 3269, "seriesId": 913, "seasonNumber": 10}], "total": 1}
+        }
+        shameless_row = {
+            "id": 139890,
+            "seriesId": 913,
+            "seasonId": 3269,
+            "username": "uploader",
+            "name": "10x10 - Now Leaving Illinois 720p.WEB-DL BS",
+            "description": "720p.WEB.x265-MiNX / memich",
+            "fileName": "10x10.zip",
+            "status": "approved",
+            "languageCode": "bs",
+            "releaseFormatName": None,
+            "hearingImpaired": False,
+            "machineTranslated": False,
+            "seriesTitle": "Shameless",
+            "seriesOriginalTitle": "Shameless",
+            "seasonNumber": 10,
+            "episodeNumber": 10,
+            "fileId": 157960,
+            "isPublished": True,
+            "behindTokens": False,
+            "price": None,
+            "isPurchased": False,
+            "isRevoked": False,
+        }
+
+        site = FakeSite()
+        site.on("GET", API + "/auth/me", ok(ANON_ME))
+        site.on(
+            "GET",
+            API + "/search/results",
+            lambda call: (
+                ok({"results": {"items": twins, "total": 2}})
+                if call["query"].get("q") == "Shameless"
+                else ok({"results": {"items": [], "total": 0}})
+            ),
+        )
+        site.on("GET", API + "/series/913/seasons", ok(shameless_season))
+        site.on("GET", API + "/translations/series", ok({"translations": {"items": [shameless_row], "total": 1}}))
+        video = {
+            "kind": "episode",
+            "series": "Shameless (US)",
+            "season": 10,
+            "episode": 10,
+            "year": 2011,
+            "resolution": "720p",
+            "source": "Web",
+            "release_group": "TBS",
+        }
+        results = self.provider(site).search(video, [SRP, HRV, bos], {})
+        self.assertEqual([item["id"] for item in results], ["prijevodionline-s139890-bos"])
+        self.assertTrue({"series", "season", "episode", "year", "resolution"}.issubset(results[0]["matches"]))
+
+    def test_series_tmdb_fallback_and_imdb_conflict_guard(self):
+        bos = {"alpha3": "bos", "alpha2": "bs", "script": None, "hi": False, "forced": False}
+        shameless_season = {
+            "seasons": {"items": [{"id": 3269, "seriesId": 913, "seasonNumber": 10}], "total": 1}
+        }
+        shameless_row = {
+            "id": 139890,
+            "seriesId": 913,
+            "seasonId": 3269,
+            "username": "uploader",
+            "name": "10x10 720p",
+            "description": "",
+            "fileName": "10x10.zip",
+            "status": "approved",
+            "languageCode": "bs",
+            "hearingImpaired": False,
+            "machineTranslated": False,
+            "seriesTitle": "Completely Different Localized Title",
+            "seriesOriginalTitle": "Completely Different Localized Title",
+            "seasonNumber": 10,
+            "episodeNumber": 10,
+            "fileId": 157960,
+            "isPublished": True,
+            "behindTokens": False,
+            "price": None,
+            "isPurchased": False,
+            "isRevoked": False,
+        }
+
+        def make_site():
+            s = FakeSite()
+            s.on("GET", API + "/auth/me", ok(ANON_ME))
+            s.on("GET", API + "/search/results", ok({"results": {"items": [], "total": 0}}))
+            s.on(
+                "GET",
+                API + "/series",
+                lambda call: (
+                    ok(
+                        {
+                            "series": {
+                                "items": [
+                                    {
+                                        "id": 913,
+                                        "slug": "shameless-us",
+                                        "title": "Shameless",
+                                        "premiereDate": "2011-01-09",
+                                        "tmdbId": 34307,
+                                        "imdbId": "tt1586680",
+                                    }
+                                ],
+                                "total": 1,
+                            }
+                        }
+                    )
+                    if call["query"].get("tmdbId") == "34307"
+                    else ok({"series": {"items": [], "total": 0}})
+                ),
+            )
+            s.on("GET", API + "/series/913/seasons", ok(shameless_season))
+            s.on("GET", API + "/translations/series", ok({"translations": {"items": [shameless_row], "total": 1}}))
+            return s
+
+        site = make_site()
+        video = {
+            "kind": "episode",
+            "series": "Unlisted Alias",
+            "season": 10,
+            "episode": 10,
+            "year": 2011,
+            "series_tmdb_id": 34307,
+            "series_imdb_id": "tt1586680",
+        }
+        results = self.provider(site).search(video, [bos], {})
+        self.assertEqual([item["id"] for item in results], ["prijevodionline-s139890-bos"])
+        self.assertIn("series", results[0]["matches"])
+        self.assertIn("series_imdb_id", results[0]["matches"])
+
+        # IMDb mismatch on tmdbId fallback must be rejected.
+        bad_video = dict(video, series_imdb_id="tt9999999")
+        self.assertEqual(self.provider(make_site()).search(bad_video, [bos], {}), [])
+
     def test_movie_multi_cd_rows_are_skipped(self):
         data = movie_items()
         data["movieTranslations"]["items"][-1]["cdCount"] = 2
@@ -2346,7 +2550,7 @@ class ManifestTests(ProviderTestCase):
         for key in properties:
             self.assertFalse(key in ("timeout", "timeout_seconds", "worker_timeout") or key.endswith("_timeout_seconds"), key)
         self.assertEqual(manifest["supported_media"], ["episode", "movie"])
-        self.assertEqual(manifest["version"], "0.3.2")
+        self.assertEqual(manifest["version"], "0.3.3")
 
     def test_manifest_declares_no_account_requirement(self):
         # The Provider Hub derives its sign-up badge from the setting keys: a

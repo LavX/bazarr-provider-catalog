@@ -5105,7 +5105,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "b9a79fd81b6ca7ed950ea88acbe68bf328dbec1e695985ba3196045c5258f382",
+        "bundle_sha256": "b7247a2c3b47dcdb53646ec15a4f369e29e2290a39795f305df6ec8665fd9df2",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -5195,7 +5195,7 @@
         "entry_class": "PrijevodiOnlineProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "eac9b09ce4b853f99aaaa7a83b39fb2f25933b0830b2095e151ebaa7baf7eaf1"
+          "provider.py": "2697318e207af26c7488267caea1fee3a63df2518b388e1b97175071b5382244"
         },
         "flaresolverr": true,
         "languages": [
@@ -5228,7 +5228,7 @@
           "episode",
           "movie"
         ],
-        "version": "0.3.2"
+        "version": "0.3.3"
       }
     },
     {
@@ -7982,7 +7982,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "4e85d8428c62d7b35aa2d05afd0fa4c5691ad0c2a8c635482757169b264a0519",
+        "bundle_sha256": "dfb7587a50c34a09c689c6d430a6c5b510d881991064fa064c0ae62cd86471f4",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -8026,7 +8026,7 @@
         "entry_class": "TitloviProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "98d76d11ba13ad302359580b4733dd08418cfe36bc5c7b12dee14f058dcd1ff8"
+          "provider.py": "05efae5278953eec367f9a22b65273e0b182a2d839489fe8f93235028476833c"
         },
         "languages": [
           "bos",
@@ -8057,7 +8057,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.11"
+        "version": "0.1.12"
       }
     },
     {
