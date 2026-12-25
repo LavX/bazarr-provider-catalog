@@ -26,6 +26,7 @@ If you run **Bazarr+ alongside Sonarr / Radarr / Plex / Jellyfin / Emby**, insta
 | [`assrt`](providers/assrt/) | 0.1.10 | Searches the [Assrt](https://assrt.net) API for Chinese and English movie and episode subtitles. Requires an API token. |
 | [`autotranslate`](providers/autotranslate/) | 0.1.0 | Translates an available local subtitle file or embedded subtitle track using Bazarr+'s active Translation engine over the host translation bridge. |
 | [`avistaz`](providers/avistaz/) | 0.1.7 | Uses [AvistaZ](https://avistaz.to) release pages from Sonarr or Radarr history to download attached subtitles. Requires session cookies. |
+| [`bayflix`](providers/bayflix/) | 0.1.0 | Searches the [Bayflix](https://bayflix.sb) Bulgarian subtitle JSON API for movie and episode subtitles and hands ZIP, RAR, and 7z downloads to Bazarr for extraction. No login or API key. |
 | [`bazarr_peer`](providers/bazarr_peer/) | 0.1.5 | Searches other Bazarr+ instances through their Distribution Hub compat API, with each instance's own API key. Requires the endpoint address and API key for each instance ([notes](docs/provider-notes/bazarr_peer.md)). |
 | [`betaseries`](providers/betaseries/) | 0.1.7 | Searches the [BetaSeries](https://www.betaseries.com) API for French and English episode subtitles. Requires an API key. |
 | [`bollynook`](providers/bollynook/) | 0.1.5 | Scrapes [BollyNook](https://www.bollynook.com) for movie subtitles across Indian and international languages. No login or API key. |
@@ -49,8 +50,8 @@ If you run **Bazarr+ alongside Sonarr / Radarr / Plex / Jellyfin / Emby**, insta
 | [`my_subs`](providers/my_subs/) | 0.1.5 | Scrapes [My-Subs.co](https://my-subs.co) for movie and episode subtitles in many languages. No login or API key. |
 | [`napiprojekt`](providers/napiprojekt/) | 0.1.10 | Searches [NapiProjekt](https://www.napiprojekt.pl) for Polish subtitles using hash lookup and catalog scraping with optional author filters or opt-in hash-only mode. Uses ai-cloudscraper with inline Anubis solving and optional FlareSolverr fallback. |
 | [`nekur`](providers/nekur/) | 0.1.6 | Scrapes [Nekur](https://subtitri.nekur.net) for Latvian movie subtitles. No login or API key. |
-| [`opensubtitles`](providers/opensubtitles_org/) | 0.1.16 | Scrapes OpenSubtitles.org natively with ai-cloudscraper, inline Anubis solving, randomized session identities and bounded fresh-session recovery. |
-| [`opensubtitlescom`](providers/opensubtitlescom/) | 0.1.11 | Uses the official [OpenSubtitles.com](https://www.opensubtitles.com) API for movie and episode subtitles. Requires username, password, and API key. |
+| [`opensubtitles`](providers/opensubtitles_org/) | 0.1.18 | Scrapes OpenSubtitles.org natively with ai-cloudscraper, inline Anubis solving, randomized session identities and bounded fresh-session recovery. |
+| [`opensubtitlescom`](providers/opensubtitlescom/) | 0.1.12 | Uses the official [OpenSubtitles.com](https://www.opensubtitles.com) API for movie and episode subtitles. Requires username, password, and API key. |
 | [`pipocas`](providers/pipocas/) | 0.1.8 | Scrapes [Pipocas.tv](https://pipocas.tv) for movie and episode subtitles in Portuguese, Brazilian Portuguese, English, and Spanish. Login required. |
 | [`prijevodionline`](providers/prijevodionline/) | 0.3.2 | Uses the [Prijevodi-Online](https://www.prijevodi-online.org) API for Croatian, Serbian, Bosnian, Montenegrin, Macedonian, and Serbo-Croatian episode and movie subtitles. Series work without an account; movies need one. An optional account can spend download tokens, only when you turn that on and within a per-download limit ([notes](docs/provider-notes/prijevodionline.md)). |
 | [`regielive`](providers/regielive/) | 0.1.5 | Uses the RegieLive Bazarr API for Romanian movie and episode subtitles, with public HTML search fallback when the API rejects a request. No login or user API key. |
@@ -121,6 +122,7 @@ Browser-style providers generate a current desktop User-Agent once per provider 
 - `providers/animesubinfo/`: scrapes AnimeSub.info Polish anime movie and episode subtitles.
 - `providers/animetosho/`: archive-only AnimeTosho JSON feed provider for embedded subtitle attachments on older anime episodes by AniDB episode id.
 - `providers/autotranslate/`: translates local external subtitle files or embedded subtitle tracks via Bazarr+'s host translation capability.
+- `providers/bayflix/`: searches the Bayflix JSON API for Bulgarian movie and episode subtitles, with ZIP, RAR, and 7z archive downloads.
 - `providers/bazarr_peer/`: searches other Bazarr+ instances through their Distribution Hub compat API, each with its own API key.
 - `providers/betaseries/`: searches the BetaSeries API for token-authenticated French and English episode subtitles.
 - `providers/bollynook/`: scrapes BollyNook movie subtitle pages and downloads.

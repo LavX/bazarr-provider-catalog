@@ -326,7 +326,54 @@ class OpenSubtitlesComProvider:
                     ),
                     config,
                 )
-        return self._results_from_response(video, languages, result, config)
+        results = self._results_from_response(video, languages, result, config)
+        if not results:
+            absolute_params = self._absolute_search_params(video, params, config)
+            if absolute_params:
+                fallback_result = self._with_auth_retry(
+                    lambda: self._http_get_json(
+                        self._api_url("subtitles"),
+                        absolute_params,
+                        self._search_headers(config),
+                        timeout=HTTP_TIMEOUT_SECONDS,
+                    ),
+                    config,
+                )
+                results = self._results_from_response(video, languages, fallback_result, config)
+        return results
+
+    def _absolute_search_params(self, video, params, config):
+        if video.get("kind") != "episode":
+            return []
+        absolute_episode = _positive_int(video.get("absolute_episode"))
+        if absolute_episode is None:
+            return []
+        season_number = _int_or_none(video.get("season"))
+        episode_number = _int_or_none(video.get("episode"))
+        if season_number == 1 and episode_number == absolute_episode:
+            return []
+
+        fallback_params = [
+            (key, value)
+            for key, value in params
+            if key not in {"moviehash", "season_number", "episode_number", "imdb_id"}
+        ]
+        has_parent_scope = any(
+            key in {"parent_imdb_id", "parent_feature_id"} for key, _value in fallback_params
+        )
+        if not has_parent_scope:
+            series_imdb_id = _imdb_id(video.get("series_imdb_id"))
+            if series_imdb_id:
+                fallback_params.append(("parent_imdb_id", series_imdb_id))
+            else:
+                title_id = self._search_title_id(video, config, episode=True)
+                if title_id is None:
+                    return []
+                fallback_params.append(("parent_feature_id", title_id))
+
+        fallback_params.append(("season_number", 1))
+        fallback_params.append(("episode_number", absolute_episode))
+        return sorted(fallback_params, key=lambda item: item[0])
 
     def _build_search_params(self, video, languages, language_codes, config):
         params = [("languages", ",".join(language_codes))]
@@ -649,9 +696,21 @@ def derive_matches(video, attrs, feature):
 
     if video.get("kind") == "episode":
         add("series")
-        if _int_or_none(video.get("season")) == _int_or_none(feature.get("season_number")):
+        video_season = _int_or_none(video.get("season"))
+        video_episode = _int_or_none(video.get("episode"))
+        feature_season = _int_or_none(feature.get("season_number"))
+        feature_episode = _int_or_none(feature.get("episode_number"))
+        absolute_episode = _positive_int(video.get("absolute_episode"))
+        if video_season is not None and video_season == feature_season:
             add("season")
-        if _int_or_none(video.get("episode")) == _int_or_none(feature.get("episode_number")):
+        if video_episode is not None and video_episode == feature_episode:
+            add("episode")
+        if (
+            absolute_episode is not None
+            and feature_episode == absolute_episode
+            and feature_season in (None, 1)
+        ):
+            add("season")
             add("episode")
         series_imdb_id = _imdb_id(video.get("series_imdb_id"))
         if series_imdb_id and series_imdb_id == _int_or_none(feature.get("parent_imdb_id")):
@@ -789,10 +848,19 @@ def _int_or_none(value):
             if converted is not None:
                 return converted
         return None
+    if isinstance(value, bool):
+        return None
     try:
         return int(value)
     except (TypeError, ValueError):
         return None
+
+
+def _positive_int(value):
+    parsed = _int_or_none(value)
+    if parsed is None or parsed <= 0:
+        return None
+    return parsed
 
 
 def _feature_type(attrs):

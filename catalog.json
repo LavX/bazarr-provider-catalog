@@ -1059,6 +1059,64 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
+        "bundle_sha256": "3027bbed22975edb6e23bc1798df315fd5975f2b15ce311eeb17dbabdb452435",
+        "config_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "request_delay_ms": {
+              "default": 0,
+              "description": "Optional politeness delay between HTTP calls to bayflix.sb.",
+              "maximum": 5000,
+              "minimum": 0,
+              "title": "Delay between requests (ms)",
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "dependencies": {
+          "requirements": [
+            {
+              "hashes": [
+                "sha256:877285e6adab3d6b0f9b295d954d121fc21a0305be8526038218e8f08be76df6"
+              ],
+              "name": "ua-generator",
+              "version": "2.1.6"
+            }
+          ]
+        },
+        "description": "Searches the Bayflix Bulgarian subtitle API for movie and episode subtitles and hands ZIP, RAR, and 7z downloads to Bazarr for extraction. No login or API key required.",
+        "entry_class": "BayflixProvider",
+        "entry_module": "provider",
+        "files": {
+          "provider.py": "bbdca4d7574dabc5dc23eea31be6d2b39866e43367900d7fa06976a33299fa86"
+        },
+        "languages": [
+          "bul"
+        ],
+        "name": "Bayflix",
+        "provider_id": "bayflix",
+        "schema_version": 1,
+        "secret_fields": [],
+        "source": {
+          "catalog_url": "https://github.com/LavX/bazarr-provider-catalog/blob/main/catalog.json",
+          "commit": "0000000000000000000000000000000000000000",
+          "path": "providers/bayflix",
+          "ref": "main",
+          "repo": "LavX/bazarr-provider-catalog",
+          "trusted": true,
+          "type": "github"
+        },
+        "supported_media": [
+          "movie",
+          "episode"
+        ],
+        "version": "0.1.0"
+      }
+    },
+    {
+      "manifest": {
+        "api_version": "bazarr.provider-hub.v1",
         "bundle_sha256": "426039b2f4a001172a371cfeda4451144e47afef6551fd21155640404e6478d6",
         "config_schema": {
           "additionalProperties": false,
@@ -4004,7 +4062,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "c1e46a2836054f5924508960244055e9036dd7a44ddacf9bd94c579f442eb126",
+        "bundle_sha256": "08f9a72d5e467097bf0c652bfe3540f5ff4644f9d75800de79df63d1181bcb8b",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -4343,7 +4401,7 @@
         "entry_class": "OpenSubtitlesOrgProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "7b14c3a1bb75eff2bd6faf97f8e13b551e68a878fcd0a78647baad40f9706fa2"
+          "provider.py": "27c7e66c933dca82f3a96e81d72ccdd66276b0b7b066a8a200fb896cc125c664"
         },
         "flaresolverr": true,
         "languages": [
@@ -4786,13 +4844,13 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.17"
+        "version": "0.1.18"
       }
     },
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "072021aee730163ebdd6b16bf69d7733834ab1669a9a1b2fd9f9cc53a0e2d0ec",
+        "bundle_sha256": "4c1e9569fa605b6d080f3379d9f9953b8d40893233c034e8cb1f4ede25bd1fc3",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -4842,7 +4900,7 @@
         "entry_class": "OpenSubtitlesComProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "b6d4d81e0c7861c85f50ee377cf61bcc0bd5826a9e7f14732ee730d98e1be23b"
+          "provider.py": "962bde4e3960f141f330ddc19d313884f635306b2762abd3dde05ab040063f05"
         },
         "languages": [
           "abk",
@@ -4963,7 +5021,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.11"
+        "version": "0.1.12"
       }
     },
     {

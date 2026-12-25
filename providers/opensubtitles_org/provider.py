@@ -70,7 +70,7 @@ _RETRYABLE_TRANSPORT_ERRORS = (
 
 _WS_RE = re.compile(r"\s+")
 _NON_ALNUM_RE = re.compile(r"[\W_]+", re.UNICODE)
-_EPISODE_TAG_RE = re.compile(r"\bS(?P<season>\d{1,2})E(?P<episode>\d{1,3})\b", re.I)
+_EPISODE_TAG_RE = re.compile(r"\bS(?P<season>\d{1,2})E(?P<episode>\d{1,4})\b", re.I)
 _TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
 _SEARCH_ROW_RE = re.compile(r"<tr\b[^>]*>(?P<body>.*?</tr>)", re.I | re.S)
 _HREF_RE = re.compile(r"""href=["'](?P<href>[^"']+)["']""", re.I)
@@ -333,6 +333,7 @@ class SearchContext:
     use_tag_search: bool = False
     hash: str | None = None
     episode_imdb_id: str | None = None
+    absolute_episode: int | None = None
 
 
 def _as_bool(value, default=False):
@@ -348,12 +349,27 @@ def _as_bool(value, default=False):
 
 
 def _as_int(value):
+    if isinstance(value, bool):
+        return None
     try:
         if value is None or value == "":
             return None
         return int(value)
     except (TypeError, ValueError):
         return None
+
+
+def _positive_int(value):
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            parsed = _positive_int(item)
+            if parsed is not None:
+                return parsed
+        return None
+    parsed = _as_int(value)
+    if parsed is None or parsed <= 0:
+        return None
+    return parsed
 
 
 def _as_float(value):
@@ -582,6 +598,7 @@ def build_search_context(video, config):
     season = None
     episode = None
     episode_imdb_id = None
+    absolute_episode = None
     if kind == "episode":
         series = _clean_text(video.get("series"))
         if series:
@@ -592,6 +609,7 @@ def build_search_context(video, config):
             episode = min((_as_int(item) for item in episode_value if _as_int(item) is not None), default=None)
         else:
             episode = _as_int(episode_value)
+        absolute_episode = _positive_int(video.get("absolute_episode"))
         episode_imdb_id = _clean_text(video.get("imdb_id")) or None
         series_imdb_id = _clean_text(video.get("series_imdb_id")) or None
         imdb_id = episode_imdb_id or series_imdb_id
@@ -619,6 +637,7 @@ def build_search_context(video, config):
         use_tag_search=_as_bool((config or {}).get("use_tag_search")),
         hash=movie_hash,
         episode_imdb_id=episode_imdb_id,
+        absolute_episode=absolute_episode,
     )
 
 
@@ -644,11 +663,19 @@ def _matches_for_video(
     matches = set()
     kind = (video or {}).get("kind")
     if kind == "episode" and movie_kind == "episode":
-        video_series = _clean_text(video.get("series"))
-        if video_series and _normalize(video_series) in _normalize(movie_name):
-            matches.add("series")
+        norm_movie = _normalize(movie_name)
+        series_names = [video.get("series")]
+        alt_series = video.get("alternative_series")
+        if isinstance(alt_series, (list, tuple)):
+            series_names.extend(alt_series)
+        for series_name in series_names:
+            norm_series = _normalize(series_name)
+            if norm_series and norm_series in norm_movie:
+                matches.add("series")
+                break
         video_season = _as_int(video.get("season"))
         video_episodes = _episode_numbers(video.get("episode"))
+        video_absolute = _positive_int(video.get("absolute_episode"))
         if video_season is None and season is not None:
             video_season = season
         if not video_episodes and episode is not None:
@@ -657,11 +684,27 @@ def _matches_for_video(
             matches.add("season")
         if episode is not None and episode in video_episodes:
             matches.add("episode")
+        if (
+            video_absolute is not None
+            and episode == video_absolute
+            and season in (None, 1)
+        ):
+            matches.add("season")
+            matches.add("episode")
         tag_match = _EPISODE_TAG_RE.search(release_name or "")
         if tag_match:
-            if _as_int(tag_match.group("season")) == video_season:
+            tag_season = _as_int(tag_match.group("season"))
+            tag_episode = _as_int(tag_match.group("episode"))
+            if video_season is not None and tag_season == video_season:
                 matches.add("season")
-            if _as_int(tag_match.group("episode")) in video_episodes:
+            if tag_episode in video_episodes:
+                matches.add("episode")
+            if (
+                video_absolute is not None
+                and tag_season == 1
+                and tag_episode == video_absolute
+            ):
+                matches.add("season")
                 matches.add("episode")
     elif kind == "movie" and movie_kind == "movie":
         if video.get("title") and _normalize(video.get("title")) == _normalize(movie_name):
@@ -1338,15 +1381,42 @@ def _is_7z(content):
     return content[:6] == b"7z\xbc\xaf\x27\x1c"
 
 
-def _episode_mismatch(item, context):
+def _episode_mismatch(item, context, video=None):
     if context.kind != "episode" or context.season is None or context.episode is None:
         return False
     match = _EPISODE_TAG_RE.search(item.get("release_name") or "")
     if not match:
         return False
-    return (
-        _as_int(match.group("season")) != context.season
-        or _as_int(match.group("episode")) != context.episode
+    allowed = {(context.season, context.episode)}
+    if context.absolute_episode is not None:
+        allowed.add((1, context.absolute_episode))
+    if video:
+        video_season = _as_int(video.get("season"))
+        if video_season is not None:
+            for video_episode in _episode_numbers(video.get("episode")):
+                allowed.add((video_season, video_episode))
+    return (_as_int(match.group("season")), _as_int(match.group("episode"))) not in allowed
+
+
+def _absolute_search_context(context, video, query):
+    if context.kind != "episode" or context.absolute_episode is None or not query:
+        return None
+    if context.season == 1 and context.episode == context.absolute_episode:
+        return None
+    fallback_imdb_id = (
+        None
+        if context.episode_imdb_id
+        and _normalize_imdb(context.imdb_id) == _normalize_imdb(context.episode_imdb_id)
+        else context.imdb_id
+    )
+    series_imdb_id = _clean_text((video or {}).get("series_imdb_id")) or fallback_imdb_id
+    return _dataclass_replace(
+        context,
+        imdb_id=series_imdb_id,
+        season=1,
+        episode=context.absolute_episode,
+        use_tag_search=False,
+        episode_imdb_id=None,
     )
 
 
@@ -1405,9 +1475,14 @@ class OpenSubtitlesOrgProvider:
         seen = set()
         candidates = self._hash_candidates(video or {}, languages or [], context, config, seen, deadline)
 
-        candidates.extend(
-            self._regular_candidates(video or {}, languages or [], context, config, query, seen, deadline)
-        )
+        regular = self._regular_candidates(video or {}, languages or [], context, config, query, seen, deadline)
+        if not regular and not candidates:
+            absolute_context = _absolute_search_context(context, video or {}, query)
+            if absolute_context is not None:
+                regular = self._regular_candidates(
+                    video or {}, languages or [], absolute_context, config, query, seen, deadline
+                )
+        candidates.extend(regular)
         return candidates
 
     def _hash_candidates(self, video, languages, context, config, seen, deadline):
@@ -1638,7 +1713,7 @@ class OpenSubtitlesOrgProvider:
             seen.add(item["subtitle_id"])
             if not _language_requested(language, languages, config):
                 continue
-            if _episode_mismatch(item, context):
+            if _episode_mismatch(item, context, video):
                 continue
             # A moviehash lookup returns rows that genuinely match the requested
             # hash. The native pages do not echo the MovieHash, so carry the
