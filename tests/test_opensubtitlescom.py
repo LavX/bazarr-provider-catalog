@@ -1713,5 +1713,254 @@ class OpenSubtitlesComTransportRetryTests(unittest.TestCase):
         self.assertEqual(len(self.slept), 2)
 
 
+class OpenSubtitlesComTmdbAndAlternativeTitleTests(unittest.TestCase):
+    def setUp(self):
+        self.mod = _load_provider_module()
+
+    def _provider(self, get_json):
+        provider = self.mod.OpenSubtitlesComProvider()
+        provider._http_post_json = lambda path, payload, headers, timeout=30: {
+            "token": "jwt-token",
+            "base_url": "api.opensubtitles.com",
+            "status": 200,
+        }
+        provider._http_get_json = get_json
+        return provider
+
+    @staticmethod
+    def _item(language="en", feature_type="Movie", feature_details=None):
+        item = _subtitle_item(language=language, feature_type=feature_type)
+        if feature_details is not None:
+            item["attributes"]["feature_details"] = dict(feature_details)
+        return item
+
+    def test_movie_uses_tmdb_id_when_imdb_missing_and_awards_matches(self):
+        calls = []
+
+        def get_json(path, params, headers, timeout=30):
+            del headers, timeout
+            calls.append((path, params))
+            return {
+                "data": [
+                    self._item(
+                        language="en",
+                        feature_type="Movie",
+                        feature_details={
+                            "feature_type": "Movie",
+                            "movie_name": "Infernal Affairs",
+                            "year": 2002,
+                            "tmdb_id": 10775,
+                        },
+                    )
+                ]
+            }
+
+        provider = self._provider(get_json)
+        results = provider.search(
+            {
+                "kind": "movie",
+                "title": "无间道",
+                "alternative_titles": ["Infernal Affairs"],
+                "year": 2002,
+                "tmdb_id": "10775",
+            },
+            [{"alpha3": "eng", "alpha2": "en"}],
+            {"username": "user", "password": "pass", "use_hash": False},
+        )
+
+        self.assertEqual(len(calls), 1)
+        self.assertIn(("tmdb_id", 10775), calls[0][1])
+        self.assertEqual(len(results), 1)
+        self.assertIn("title", results[0]["matches"])
+        self.assertIn("tmdb_id", results[0]["matches"])
+        self.assertIn("year", results[0]["matches"])
+
+    def test_episode_uses_parent_tmdb_id_when_imdb_missing(self):
+        calls = []
+
+        def get_json(path, params, headers, timeout=30):
+            del headers, timeout
+            calls.append((path, params))
+            return {
+                "data": [
+                    self._item(
+                        language="en",
+                        feature_type="Episode",
+                        feature_details={
+                            "feature_type": "Episode",
+                            "movie_name": "Infernal Affairs S01E02",
+                            "season_number": 1,
+                            "episode_number": 2,
+                            "parent_tmdb_id": 68123,
+                            "year": 2016,
+                        },
+                    )
+                ]
+            }
+
+        provider = self._provider(get_json)
+        results = provider.search(
+            {
+                "kind": "episode",
+                "series": "无间道",
+                "alternative_series": ["Infernal Affairs"],
+                "year": 2016,
+                "season": 1,
+                "episode": 2,
+                "series_tmdb_id": "68123",
+            },
+            [{"alpha3": "eng", "alpha2": "en"}],
+            {"username": "user", "password": "pass", "use_hash": False},
+        )
+
+        self.assertEqual(len(calls), 1)
+        self.assertIn(("parent_tmdb_id", 68123), calls[0][1])
+        self.assertIn(("season_number", 1), calls[0][1])
+        self.assertIn(("episode_number", 2), calls[0][1])
+        self.assertEqual(len(results), 1)
+        self.assertIn("series", results[0]["matches"])
+        self.assertIn("series_tmdb_id", results[0]["matches"])
+
+    def test_movie_falls_back_from_imdb_to_tmdb_then_alternative_title_feature_lookup(self):
+        calls = []
+
+        def get_json(path, params, headers, timeout=30):
+            del headers, timeout
+            calls.append((path, params))
+            if path.endswith("/features"):
+                if params == [("query", "infernal affairs")]:
+                    return {
+                        "data": [
+                            {
+                                "id": "338564",
+                                "attributes": {
+                                    "title": "Infernal Affairs",
+                                    "year": 2002,
+                                    "feature_type": "Movie",
+                                },
+                            }
+                        ]
+                    }
+                return {"data": []}
+            if ("id", 338564) in params:
+                return {
+                    "data": [
+                        self._item(
+                            language="en",
+                            feature_type="Movie",
+                            feature_details={
+                                "feature_type": "Movie",
+                                "movie_name": "Infernal Affairs",
+                                "year": 2002,
+                            },
+                        )
+                    ]
+                }
+            return {"data": []}
+
+        provider = self._provider(get_json)
+        results = provider.search(
+            {
+                "kind": "movie",
+                "title": "无间道",
+                "alternative_titles": ["無間道", "Infernal Affairs", "Unused Alias"],
+                "year": 2002,
+                "imdb_id": "tt0338564",
+                "tmdb_id": "10775",
+            },
+            [{"alpha3": "eng", "alpha2": "en"}],
+            {"username": "user", "password": "pass", "use_hash": False},
+        )
+
+        self.assertEqual(
+            [(path.rsplit("/", 1)[-1], dict(params)) for path, params in calls],
+            [
+                ("subtitles", {"ai_translated": "exclude", "hearing_impaired": "exclude", "imdb_id": 338564, "languages": "en"}),
+                ("subtitles", {"ai_translated": "exclude", "hearing_impaired": "exclude", "languages": "en", "tmdb_id": 10775}),
+                ("features", {"query": "无间道"}),
+                ("features", {"query": "infernal affairs"}),
+                ("subtitles", {"ai_translated": "exclude", "hearing_impaired": "exclude", "id": 338564, "languages": "en"}),
+            ],
+        )
+        self.assertEqual(len(results), 1)
+        self.assertIn("title", results[0]["matches"])
+        self.assertIn("year", results[0]["matches"])
+
+    def test_no_extra_calls_when_imdb_succeeds(self):
+        calls = []
+
+        def get_json(path, params, headers, timeout=30):
+            del headers, timeout
+            calls.append((path, params))
+            return {
+                "data": [
+                    self._item(
+                        language="en",
+                        feature_type="Movie",
+                        feature_details={
+                            "feature_type": "Movie",
+                            "movie_name": "Infernal Affairs",
+                            "imdb_id": 338564,
+                            "year": 2002,
+                        },
+                    )
+                ]
+            }
+
+        provider = self._provider(get_json)
+        results = provider.search(
+            {
+                "kind": "movie",
+                "title": "无间道",
+                "alternative_titles": ["Infernal Affairs"],
+                "year": 2002,
+                "imdb_id": "tt0338564",
+                "tmdb_id": "10775",
+            },
+            [{"alpha3": "eng", "alpha2": "en"}],
+            {"username": "user", "password": "pass", "use_hash": False},
+        )
+
+        self.assertEqual(len(calls), 1)
+        self.assertIn(("imdb_id", 338564), calls[0][1])
+        self.assertEqual(len(results), 1)
+        self.assertIn("imdb_id", results[0]["matches"])
+
+    def test_feature_lookup_rejects_wrong_year_or_conflicting_imdb_and_bounds_queries(self):
+        calls = []
+
+        def get_json(path, params, headers, timeout=30):
+            del headers, timeout
+            calls.append((path, params))
+            return {
+                "data": [
+                    {
+                        "id": "999",
+                        "attributes": {
+                            "title": "Infernal Affairs",
+                            "year": 2020,
+                            "feature_type": "Movie",
+                            "imdb_id": 9999999,
+                        },
+                    }
+                ]
+            }
+
+        provider = self._provider(get_json)
+        results = provider.search(
+            {
+                "kind": "movie",
+                "title": "无间道",
+                "alternative_titles": ["Infernal Affairs", "Alias 2", "Alias 3", "Alias 4", "Alias 5"],
+                "year": 2002,
+            },
+            [{"alpha3": "eng", "alpha2": "en"}],
+            {"username": "user", "password": "pass", "use_hash": False},
+        )
+
+        self.assertEqual(results, [])
+        self.assertEqual(len(calls), self.mod.MAX_FEATURE_QUERIES)
+
+
 if __name__ == "__main__":
     unittest.main()

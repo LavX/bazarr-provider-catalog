@@ -468,6 +468,78 @@ def _language_matches(requested_languages, alpha3, hi=False, forced=False):
     return False
 
 
+MAX_TITLE_FALLBACK_QUERIES = 3
+
+
+def _fallback_film_names(video, skip_name=""):
+    video = video or {}
+    if video.get("kind") == "episode":
+        primary = _clean_text(video.get("series"))
+        extras = video.get("alternative_series")
+    else:
+        primary = _clean_text(video.get("title"))
+        extras = video.get("alternative_titles")
+
+    skip_key = _clean_text(skip_name).casefold()
+    seen = {skip_key} if skip_key else set()
+    names = []
+    if primary and primary.casefold() not in seen:
+        seen.add(primary.casefold())
+        names.append(primary)
+    if isinstance(extras, (list, tuple, set)):
+        alt_pool = []
+        for raw in extras:
+            text = _clean_text(raw)
+            key = text.casefold()
+            if text and key not in seen:
+                seen.add(key)
+                alt_pool.append(text)
+        alt_pool.sort(key=lambda item: not any(ch.isascii() and ch.isalpha() for ch in item))
+        names.extend(alt_pool)
+    return names[:MAX_TITLE_FALLBACK_QUERIES]
+
+
+def _normalize_imdb_digits(value):
+    text = _clean_text(value).lower()
+    if text.startswith("tt"):
+        text = text[2:]
+    text = text.lstrip("0")
+    return text if text.isdigit() else None
+
+
+def _response_year_from_result(entry):
+    year = _coerce_int(entry.get("year"))
+    if year is not None:
+        return year
+    release_date = _clean_text(entry.get("release_date"))
+    if len(release_date) >= 4 and release_date[:4].isdigit():
+        return int(release_date[:4])
+    return None
+
+
+def _film_name_response_conflicts(data, video):
+    if not isinstance(data, dict):
+        return False
+    meta_rows = [row for row in (data.get("results") or []) if isinstance(row, dict)]
+    if not meta_rows:
+        return False
+    video = video or {}
+    expected_imdb = _normalize_imdb_digits(
+        video.get("series_imdb_id") if video.get("kind") == "episode" else video.get("imdb_id")
+    )
+    if expected_imdb:
+        returned_imdbs = [_normalize_imdb_digits(row.get("imdb_id")) for row in meta_rows]
+        if all(returned_imdbs) and expected_imdb not in returned_imdbs:
+            return True
+    if video.get("kind") == "movie":
+        expected_year = _coerce_int(video.get("year"))
+        if expected_year is not None:
+            returned_years = [_response_year_from_result(row) for row in meta_rows]
+            if all(year is not None for year in returned_years) and expected_year not in returned_years:
+                return True
+    return False
+
+
 def _base_params(video, languages, api_key):
     video = video or {}
     kind = video.get("kind")
@@ -485,7 +557,8 @@ def _base_params(video, languages, api_key):
         "unpack": 1,
     }
     if kind == "episode":
-        title = _clean_text(video.get("series"))
+        candidates = _fallback_film_names(video)
+        title = candidates[0] if candidates else ""
         imdb_id = _clean_text(video.get("series_imdb_id"))
         series_tmdb_id = _clean_tmdb_id(video.get("series_tmdb_id"))
         params["type"] = "tv"
@@ -498,7 +571,8 @@ def _base_params(video, languages, api_key):
         elif title:
             params["film_name"] = title
     elif kind == "movie":
-        title = _clean_text(video.get("title"))
+        candidates = _fallback_film_names(video)
+        title = candidates[0] if candidates else ""
         imdb_id = _clean_text(video.get("imdb_id"))
         params["type"] = "movie"
         if imdb_id:
@@ -623,15 +697,19 @@ def _movie_tmdb_fallback_params(video, primary_params):
     return params
 
 
-def _series_name_fallback_params(video, primary_params):
-    title = _clean_text((video or {}).get("series"))
-    if not title:
+def _film_name_fallback_params(title, primary_params):
+    cleaned = _clean_text(title)
+    if not cleaned:
         return None
     params = dict(primary_params)
     params.pop("tmdb_id", None)
     params.pop("imdb_id", None)
-    params["film_name"] = title
+    params["film_name"] = cleaned
     return params
+
+
+def _series_name_fallback_params(video, primary_params):
+    return _film_name_fallback_params((video or {}).get("series"), primary_params)
 
 
 def _item_language_code(item, child=None):
@@ -858,10 +936,22 @@ def _matches_for_item(video, item, child, is_pack, matched_id=None):
                 matches.add("year")
     elif kind == "movie":
         matches.add("title")
-        if video.get("imdb_id"):
-            matches.add("imdb_id")
-        if video.get("tmdb_id"):
-            matches.add("tmdb_id")
+        if matched_id is None:
+            matched_id = bool(
+                _clean_text(video.get("imdb_id"))
+                or _clean_tmdb_id(video.get("tmdb_id")) is not None
+            )
+        if matched_id:
+            if video.get("imdb_id"):
+                matches.add("imdb_id")
+            if video.get("tmdb_id"):
+                matches.add("tmdb_id")
+            if video.get("year"):
+                matches.add("year")
+        else:
+            video_year = _coerce_int(video.get("year"))
+            if video_year is not None and str(video_year) in _release_info(item, child):
+                matches.add("year")
     return sorted(matches)
 
 
@@ -2272,7 +2362,9 @@ class SubDLProvider:
         if not runtime_policy["enabled"]:
             return []
 
-        if not all_items and video.get("kind") == "movie" and primary_data is not None and _is_empty_response(primary_data):
+        primary_empty = primary_data is not None and _is_empty_response(primary_data)
+        id_not_found = bool(matched_id and primary_empty)
+        if not all_items and video.get("kind") == "movie" and primary_empty:
             fallback = _movie_tmdb_fallback_params(video, primary_params)
             if fallback:
                 if not runtime_policy["unpack_enabled"]:
@@ -2286,7 +2378,10 @@ class SubDLProvider:
                         translation_data = fallback_data.get("translation")
                 if not runtime_policy["enabled"]:
                     return []
+                id_not_found = _is_empty_response(fallback_data)
                 _merge_items(all_items, seen, fallback_data, include_ai_translated)
+                if all_items:
+                    matched_id = True
 
         if (
             anime_mode
@@ -2305,15 +2400,25 @@ class SubDLProvider:
                     return []
                 _merge_items(all_items, seen, fallback_data, include_ai_translated)
 
-        if (
-            runtime_policy["title_fallback_enabled"]
-            and not all_items
-            and video.get("kind") == "episode"
-            and primary_params.get("tmdb_id") is not None
-            and not primary_params.get("imdb_id")
-        ):
-            fallback = _series_name_fallback_params(video, primary_params)
-            if fallback:
+        if runtime_policy["title_fallback_enabled"] and not all_items:
+            fallback_titles = []
+            if primary_params.get("film_name"):
+                fallback_titles = _fallback_film_names(
+                    video, skip_name=primary_params.get("film_name")
+                )
+            elif (
+                video.get("kind") == "episode"
+                and primary_params.get("tmdb_id") is not None
+                and not primary_params.get("imdb_id")
+            ):
+                fallback_titles = _fallback_film_names(video)
+            elif id_not_found:
+                fallback_titles = _fallback_film_names(video)
+
+            for fallback_title in fallback_titles:
+                fallback = _film_name_fallback_params(fallback_title, primary_params)
+                if not fallback:
+                    continue
                 page = 1
                 while True:
                     call_params = dict(fallback)
@@ -2334,12 +2439,15 @@ class SubDLProvider:
                                 translation_data = fallback_data.get("translation")
                     if not runtime_policy["enabled"]:
                         return []
+                    if _film_name_response_conflicts(fallback_data, video):
+                        break
                     _merge_items(all_items, seen, fallback_data, include_ai_translated)
                     if page >= runtime_policy["max_pages"] or len(page_items) < SUBS_PER_PAGE:
                         break
                     page += 1
                 if all_items:
                     matched_id = False
+                    break
 
         candidates = []
         suppressors = []

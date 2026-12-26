@@ -28,6 +28,7 @@ PROVIDER_ID = "subf2m"
 BASE_URL = "https://subf2m.co"
 HTTP_TIMEOUT_SECONDS = 15
 MAX_TITLE_PATHS = 3
+MAX_TITLE_QUERIES = 4
 MAX_SLUG_CANDIDATES = 4
 MAX_RESULTS = 30
 SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".vtt", ".sub")
@@ -186,23 +187,59 @@ def parse_page_title(body):
     return title
 
 
+def _video_titles(video):
+    video = video or {}
+    if video.get("kind") == "episode":
+        primary = _coerce_text(video.get("series"))
+        extras = video.get("alternative_series")
+    else:
+        primary = _coerce_text(video.get("title"))
+        extras = video.get("alternative_titles")
+    seen = set()
+    titles = []
+    if primary:
+        titles.append(primary)
+        seen.add(_normalize(primary))
+    if isinstance(extras, (list, tuple, set)):
+        alt_list = []
+        for entry in extras:
+            text = _coerce_text(entry)
+            norm = _normalize(text)
+            if text and norm and norm not in seen:
+                seen.add(norm)
+                alt_list.append(text)
+        alt_list.sort(key=lambda text: 0 if any(ch.isascii() and ch.isalpha() for ch in text) else 1)
+        titles.extend(alt_list)
+    return titles
+
+
+def _best_title_match_score(wanted_titles, candidate_title, all_tokens_bonus):
+    candidate_tokens = set(_tokens(candidate_title))
+    best = 0
+    for wanted in wanted_titles:
+        score = _similarity_score(wanted, candidate_title)
+        wanted_tokens = set(_tokens(wanted))
+        if wanted_tokens and all(token in candidate_tokens for token in wanted_tokens):
+            score += all_tokens_bonus
+        if score > best:
+            best = score
+    return best
+
+
 def rank_movie_paths(video, rows):
-    wanted_title = _coerce_text((video or {}).get("title"))
+    wanted_titles = _video_titles(video)
     wanted_year = _safe_int((video or {}).get("year"))
-    wanted_tokens = set(_tokens(wanted_title))
     ranked = []
     for row in rows or []:
         if wanted_year is not None and row.get("year") is not None and row["year"] != wanted_year:
             continue
         title = _title_without_year(row.get("title"))
-        tokens = set(_tokens(title))
-        score = _similarity_score(wanted_title, title)
-        if wanted_tokens and all(token in tokens for token in wanted_tokens):
-            score += 40
+        score = _best_title_match_score(wanted_titles, title, 40)
+        if score == 0:
+            continue
         if wanted_year is not None and row.get("year") == wanted_year:
             score += 30
-        if score > 0:
-            ranked.append((score, row.get("index", 0), row))
+        ranked.append((score, row.get("index", 0), row))
     ranked.sort(key=lambda item: (-item[0], item[1]))
     return [row for _score, _index, row in ranked[:MAX_TITLE_PATHS]]
 
@@ -213,25 +250,22 @@ def rank_imdb_paths(rows):
 
 
 def rank_episode_paths(video, rows):
-    wanted_series = _coerce_text((video or {}).get("series"))
+    wanted_titles = _video_titles(video)
     wanted_year = _safe_int((video or {}).get("year"))
     wanted_season = _safe_int((video or {}).get("season"))
-    wanted_tokens = set(_tokens(wanted_series))
     ranked = []
     for row in rows or []:
         if wanted_year is not None and row.get("year") is not None and row["year"] != wanted_year:
             continue
         title = _series_title_without_season(row.get("title"))
-        tokens = set(_tokens(title))
-        score = _similarity_score(wanted_series, title)
-        if wanted_tokens and all(token in tokens for token in wanted_tokens):
-            score += 50
+        score = _best_title_match_score(wanted_titles, title, 50)
+        if score == 0:
+            continue
         if wanted_season is not None and row.get("season") == wanted_season:
             score += 35
         if wanted_year is not None and row.get("year") == wanted_year:
             score += 15
-        if score > 0:
-            ranked.append((score, row.get("index", 0), row))
+        ranked.append((score, row.get("index", 0), row))
     ranked.sort(key=lambda item: (-item[0], item[1]))
     return [row for _score, _index, row in ranked[:MAX_TITLE_PATHS]]
 
@@ -552,16 +586,17 @@ class SubF2MProvider:
 
 def build_queries(video):
     video = video or {}
-    if video.get("kind") == "episode":
-        series = _coerce_text(video.get("series"))
-        return [series] if series else []
-    title = _coerce_text(video.get("title"))
-    if not title:
+    titles = _video_titles(video)
+    if not titles:
         return []
-    queries = [title]
-    if ":" in title:
-        queries.append(title.split(":", 1)[0].strip())
-    return _dedupe(queries)
+    if video.get("kind") == "episode":
+        return titles[:MAX_TITLE_QUERIES]
+    queries = []
+    for title in titles:
+        queries.append(title)
+        if ":" in title:
+            queries.append(title.split(":", 1)[0].strip())
+    return _dedupe(queries)[:MAX_TITLE_QUERIES]
 
 
 def slug_candidates(video):
@@ -586,10 +621,14 @@ def slug_candidates(video):
 def derive_matches(video, candidate_title, imdb_matched=False, season_pack=False):
     video = video or {}
     candidate_tokens = set(_tokens(candidate_title))
+    wanted_titles = _video_titles(video)
+    title_matched = bool(imdb_matched) or any(
+        tokens and all(token in candidate_tokens for token in tokens)
+        for tokens in (_tokens(item) for item in wanted_titles)
+    )
     matches = []
     if video.get("kind") == "episode":
-        series_tokens = _tokens(video.get("series"))
-        if series_tokens and all(token in candidate_tokens for token in series_tokens):
+        if title_matched:
             matches.append("series")
         season = _safe_int(video.get("season"))
         episode = _safe_int(video.get("episode"))
@@ -601,8 +640,7 @@ def derive_matches(video, candidate_title, imdb_matched=False, season_pack=False
         if year is not None and str(year) in candidate_tokens:
             matches.append("year")
     else:
-        title_tokens = _tokens(video.get("title"))
-        if title_tokens and all(token in candidate_tokens for token in title_tokens):
+        if title_matched:
             matches.append("title")
         year = _safe_int(video.get("year"))
         if year is not None and str(year) in candidate_tokens:
@@ -771,12 +809,13 @@ def _page_identity_confirmed(body, video):
     if _expected_imdb(video) is not None:
         return _imdb_confirmed(body, video)
     if video.get("kind") == "episode":
-        wanted = _coerce_text(video.get("series"))
         page_title = _series_title_without_season(parse_page_title(body))
     else:
-        wanted = _coerce_text(video.get("title"))
         page_title = parse_page_title(body)
-    return bool(wanted) and _tokens(wanted) == _tokens(page_title)
+    page_tokens = _tokens(page_title)
+    if not page_tokens:
+        return False
+    return any(_tokens(candidate) == page_tokens for candidate in _video_titles(video))
 
 
 def _base_page_identity_confirmed(body, video):

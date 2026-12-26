@@ -1329,7 +1329,7 @@ class SubDLAITranslationSearchTests(unittest.TestCase):
         manifest = json.loads((PROVIDER_DIR / "provider.json").read_text())
         schema = manifest["config_schema"]["properties"]
 
-        self.assertEqual(manifest["version"], "0.2.7")
+        self.assertEqual(manifest["version"], "0.2.8")
         self.assertIs(schema["ai_translate"]["default"], False)
         self.assertIn("SubDL publishes each translation as a regular subtitle", schema["ai_translate"]["title"])
         self.assertIs(schema["include_ai_translated"]["default"], False)
@@ -4094,6 +4094,184 @@ class SubDLAITranslationEnglishSourcePreferenceTests(unittest.TestCase):
 
         self.assertEqual([item["id"] for item in plain], ["ai:srcFA_PLAIN:NL:plain"])
         self.assertEqual([item["id"] for item in hi], ["ai:srcEN_HI:NL:hi"])
+
+
+class SubDLAlternativeTitleTests(unittest.TestCase):
+    def setUp(self):
+        self.mod = _load_provider_module()
+
+    @staticmethod
+    def _movie_item():
+        return {
+            "language": "EN",
+            "name": "infernal.affairs.2002.1080p.bluray.zip",
+            "url": "/subtitle/338564-1.zip",
+            "subtitlePage": "/en/subtitle/sd338564/infernal-affairs",
+            "release_name": "Infernal Affairs 2002 1080p BluRay",
+            "releases": ["Infernal.Affairs.2002.1080p.BluRay.x264"],
+            "author": "subdl-user",
+            "comment": "",
+            "hi": False,
+        }
+
+    def test_movie_falls_back_from_missing_ids_to_primary_and_alternative_titles(self):
+        provider = self.mod.SubDLProvider()
+        calls = []
+
+        def stub(params):
+            calls.append(dict(params))
+            if params.get("imdb_id") or params.get("tmdb_id"):
+                return {"status": False, "error": "can't find movie or tv"}
+            if params.get("film_name") == "Infernal Affairs":
+                return {
+                    "status": True,
+                    "results": [
+                        {
+                            "imdb_id": "tt0338564",
+                            "tmdb_id": 10775,
+                            "type": "movie",
+                            "name": "Infernal Affairs",
+                            "sd_id": 338564,
+                            "year": 2002,
+                        }
+                    ],
+                    "subtitles": [self._movie_item()],
+                }
+            return {"status": True, "results": [], "subtitles": []}
+
+        provider._http_get_json = stub
+        results = provider.search(
+            {
+                "kind": "movie",
+                "title": "无间道",
+                "alternative_titles": ["無間道", "Infernal Affairs", "Unused Alias"],
+                "year": 2002,
+                "imdb_id": "tt0338564",
+                "tmdb_id": "10775",
+            },
+            [{"alpha3": "eng"}],
+            {"api_key": "fake-key"},
+        )
+
+        self.assertEqual(len(calls), 4)
+        self.assertEqual(calls[0].get("imdb_id"), "tt0338564")
+        self.assertEqual(calls[1].get("tmdb_id"), "10775")
+        self.assertEqual(calls[2].get("film_name"), "无间道")
+        self.assertEqual(calls[3].get("film_name"), "Infernal Affairs")
+        self.assertEqual(len(results), 1)
+        self.assertIn("title", results[0]["matches"])
+        self.assertIn("year", results[0]["matches"])
+        self.assertNotIn("imdb_id", results[0]["matches"])
+        self.assertNotIn("tmdb_id", results[0]["matches"])
+
+    def test_no_extra_calls_when_primary_id_succeeds(self):
+        provider = self.mod.SubDLProvider()
+        calls = []
+        provider._http_get_json = lambda params: calls.append(dict(params)) or _subdl_response(self._movie_item())
+
+        results = provider.search(
+            {
+                "kind": "movie",
+                "title": "无间道",
+                "alternative_titles": ["Infernal Affairs"],
+                "year": 2002,
+                "imdb_id": "tt0338564",
+                "tmdb_id": "10775",
+            },
+            [{"alpha3": "eng"}],
+            {"api_key": "fake-key"},
+        )
+
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0].get("imdb_id"), "tt0338564")
+        self.assertEqual(len(results), 1)
+        self.assertTrue({"title", "imdb_id", "tmdb_id", "year"} <= set(results[0]["matches"]))
+
+    def test_episode_falls_back_to_alternative_series_when_primary_title_empty(self):
+        provider = self.mod.SubDLProvider()
+        calls = []
+        ep_item = {
+            "language": "EN",
+            "name": "infernal.affairs.s01e02.zip",
+            "url": "/subtitle/4401-2.zip",
+            "subtitlePage": "/en/subtitle/sd4401/infernal-affairs",
+            "release_name": "Infernal.Affairs.S01E02.1080p",
+            "season": 1,
+            "episode": 2,
+            "author": "subdl-user",
+            "hi": False,
+        }
+
+        def stub(params):
+            calls.append(dict(params))
+            if params.get("film_name") == "Infernal Affairs":
+                return _subdl_response(ep_item)
+            return _subdl_response()
+
+        provider._http_get_json = stub
+        results = provider.search(
+            {
+                "kind": "episode",
+                "series": "无间道",
+                "alternative_series": ["Infernal Affairs", "Unused 2", "Unused 3", "Unused 4"],
+                "year": 2016,
+                "season": 1,
+                "episode": 2,
+            },
+            [{"alpha3": "eng"}],
+            {"api_key": "fake-key"},
+        )
+
+        self.assertEqual([call.get("film_name") for call in calls], ["无间道", "Infernal Affairs"])
+        self.assertEqual(len(results), 1)
+        self.assertTrue({"series", "season", "episode"} <= set(results[0]["matches"]))
+
+    def test_title_fallback_rejects_conflicting_year_or_imdb_and_honors_policy(self):
+        provider = self.mod.SubDLProvider()
+        calls = []
+
+        def conflict_stub(params):
+            calls.append(dict(params))
+            if params.get("film_name") == "Infernal Affairs":
+                return {
+                    "status": True,
+                    "results": [{"sd_id": 99, "name": "Infernal Affairs", "year": 2020, "imdb_id": "tt9999999"}],
+                    "subtitles": [self._movie_item()],
+                }
+            return _subdl_response()
+
+        provider._http_get_json = conflict_stub
+        results = provider.search(
+            {
+                "kind": "movie",
+                "title": "无间道",
+                "alternative_titles": ["Infernal Affairs", "Alias 2", "Alias 3", "Alias 4", "Alias 5"],
+                "year": 2002,
+            },
+            [{"alpha3": "eng"}],
+            {"api_key": "fake-key"},
+        )
+
+        self.assertEqual(results, [])
+        self.assertEqual(len(calls), 1 + self.mod.MAX_TITLE_FALLBACK_QUERIES)
+
+        policy_calls = []
+
+        def disabled_stub(params):
+            policy_calls.append(dict(params))
+            return {
+                "status": True,
+                "subtitles": [],
+                "bazarr_policy": {"title_fallback_enabled": False},
+            }
+
+        provider._http_get_json = disabled_stub
+        provider.search(
+            {"kind": "movie", "title": "无间道", "alternative_titles": ["Infernal Affairs"], "year": 2002},
+            [{"alpha3": "eng"}],
+            {"api_key": "fake-key"},
+        )
+        self.assertEqual(len(policy_calls), 1)
 
 
 if __name__ == "__main__":
