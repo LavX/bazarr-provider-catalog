@@ -4273,6 +4273,37 @@ class SubDLAlternativeTitleTests(unittest.TestCase):
         )
         self.assertEqual(len(policy_calls), 1)
 
+    def test_title_fallback_conflict_does_not_retain_ai_translation_sources(self):
+        provider = self.mod.SubDLProvider()
+
+        def stub(params):
+            if params.get("film_name") == "Infernal Affairs":
+                return {
+                    "status": True,
+                    "results": [{"sd_id": 99, "name": "Infernal Affairs", "year": 2020, "imdb_id": "tt9999999"}],
+                    "subtitles": [self._movie_item()],
+                    "translation": {
+                        "entitled": True,
+                        "missing_languages": ["FR"],
+                        "sources": [{"n_id": 999, "language": "EN", "hi": False}],
+                    },
+                }
+            return _subdl_response()
+
+        provider._http_get_json = stub
+        results = provider.search(
+            {
+                "kind": "movie",
+                "title": "无间道",
+                "alternative_titles": ["Infernal Affairs"],
+                "year": 2002,
+            },
+            [{"alpha3": "fra"}],
+            {"api_key": "fake-key", "ai_translate": True},
+        )
+
+        self.assertEqual(results, [])
+
 
 if __name__ == "__main__":
     unittest.main()

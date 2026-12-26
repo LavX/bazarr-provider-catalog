@@ -2434,13 +2434,18 @@ class SubDLProvider:
                         account_status_advertised = (
                             account_status_advertised or _advertises_ai_translation(fallback_data)
                         )
-                        if ai_translate_enabled and not translation_data and isinstance(fallback_data, dict):
-                            if "translation" in fallback_data:
-                                translation_data = fallback_data.get("translation")
                     if not runtime_policy["enabled"]:
                         return []
                     if _film_name_response_conflicts(fallback_data, video):
                         break
+                    if (
+                        page == 1
+                        and ai_translate_enabled
+                        and not translation_data
+                        and isinstance(fallback_data, dict)
+                        and "translation" in fallback_data
+                    ):
+                        translation_data = fallback_data.get("translation")
                     _merge_items(all_items, seen, fallback_data, include_ai_translated)
                     if page >= runtime_policy["max_pages"] or len(page_items) < SUBS_PER_PAGE:
                         break

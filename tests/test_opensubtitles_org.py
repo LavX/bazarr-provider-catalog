@@ -3113,6 +3113,49 @@ class OpenSubtitlesOrgAlternativeTitleTests(unittest.TestCase):
         self.assertIn("season", results[0]["matches"])
         self.assertIn("episode", results[0]["matches"])
 
+    def test_direct_listing_accepts_alternative_title_beyond_max_query_limit(self):
+        provider = self.mod.OpenSubtitlesOrgProvider()
+        right_listing_html = (
+            "<html><head><title>Infernal Affairs subtitles | 332 subtitles</title></head>"
+            "<body>"
+            + self._movie_listing_html()
+            + "</body></html>"
+        )
+        video = {
+            "kind": "movie",
+            "title": "无间道",
+            "alternative_titles": ["Alias One", "Alias Two", "Alias Three", "Infernal Affairs"],
+            "year": 2002,
+        }
+        context = self.mod.build_search_context(video, {})
+        self.assertEqual(len(context.query), self.mod.MAX_TITLE_QUERIES)
+        self.assertNotIn("Infernal Affairs", context.query)
+        self.assertFalse(
+            self.mod._direct_listing_conflicts(
+                right_listing_html,
+                f"{self.mod.BASE_URL}/en/search/sublanguageid-all/imdbid-0338564",
+                video,
+                context,
+            )
+        )
+
+        def get(url, config, deadline=None):
+            del config, deadline
+            params = parse_qs(urlparse(url).query)
+            if params.get("MovieName") == ["无间道"]:
+                return FakeResponse(
+                    f"{self.mod.BASE_URL}/en/search/sublanguageid-all/imdbid-0338564",
+                    text=right_listing_html,
+                )
+            if "sublanguageid-eng/imdbid-0338564" in url:
+                return FakeResponse(url, text=right_listing_html)
+            raise AssertionError(f"unexpected URL: {url}")
+
+        provider._http_get = get
+        results = provider.search(video, LANGUAGES, {})
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["provider_payload"]["subtitle_id"], "33856401")
+
 
 if __name__ == "__main__":
     unittest.main()

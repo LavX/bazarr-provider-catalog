@@ -592,7 +592,7 @@ def _content_type(format_):
     return "application/x-subrip"
 
 
-def _collect_queries(primary_value, alt_values):
+def _collect_queries(primary_value, alt_values, limit=MAX_TITLE_QUERIES):
     primary = _clean_text(primary_value)
     queries = []
     seen_keys = set()
@@ -609,7 +609,9 @@ def _collect_queries(primary_value, alt_values):
                 distinct_alts.append(text)
         distinct_alts.sort(key=lambda text: 0 if any(ch.isascii() and ch.isalpha() for ch in text) else 1)
         queries.extend(distinct_alts)
-    return queries[:MAX_TITLE_QUERIES]
+    if limit is None:
+        return queries
+    return queries[:limit]
 
 
 def build_search_context(video, config):
@@ -1489,7 +1491,7 @@ def _backoff_delay(attempt):
     return min(RETRY_BACKOFF_SECONDS * (2 ** (attempt - 1)), RETRY_BACKOFF_CAP_SECONDS)
 
 
-_DIRECT_LISTING_TITLE_RE = re.compile(r"^(?P<name>.+?)\s+subtitles\b", re.I)
+_DIRECT_LISTING_SUBTITLES_RE = re.compile(r"\s+subtitles\b", re.I)
 
 
 def _uses_text_query(context):
@@ -1510,14 +1512,27 @@ def _direct_listing_conflicts(search_html, listing_url, video, context):
     if not title_match:
         return False
     raw_title = _clean_text(title_match.group(1))
-    listing_match = _DIRECT_LISTING_TITLE_RE.match(raw_title)
-    if not listing_match:
+    listing_match = _DIRECT_LISTING_SUBTITLES_RE.search(raw_title)
+    if not listing_match or listing_match.start() == 0:
         return False
-    page_title = _strip_year_tail(listing_match.group("name")).strip(" -|\"'")
+    page_title = _strip_year_tail(raw_title[:listing_match.start()]).strip(" -|\"'")
     page_norm = _normalize(page_title)
     if not page_norm or "opensubtitles" in page_norm:
         return False
-    query_norms = [_normalize(item) for item in (context.query or []) if _normalize(item)]
+    video_data = video or {}
+    if context.kind == "episode":
+        known_titles = _collect_queries(
+            video_data.get("series"), video_data.get("alternative_series"), limit=None
+        )
+    elif context.kind == "movie":
+        known_titles = _collect_queries(
+            video_data.get("title"), video_data.get("alternative_titles"), limit=None
+        )
+    else:
+        known_titles = []
+    if not known_titles:
+        known_titles = list(context.query or [])
+    query_norms = [_normalize(item) for item in known_titles if _normalize(item)]
     if not query_norms:
         return False
     return not any(q in page_norm or page_norm in q for q in query_norms)

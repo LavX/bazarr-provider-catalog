@@ -314,10 +314,12 @@ class OpenSubtitlesComProvider:
             ),
             config,
         )
+        attempted_scopes = [params]
         if not (result.get("data") or []) and any(key == "moviehash" for key, _value in params):
             params_no_hash = [(key, value) for key, value in params if key != "moviehash"]
             if any(key in MEDIA_SCOPE_KEYS for key, _value in params_no_hash):
                 params = params_no_hash
+                attempted_scopes = [params]
                 result = self._with_auth_retry(
                     lambda: self._http_get_json(
                         self._api_url("subtitles"),
@@ -331,6 +333,7 @@ class OpenSubtitlesComProvider:
             tmdb_fallback_params = self._tmdb_fallback_params(video, params)
             if tmdb_fallback_params:
                 params = tmdb_fallback_params
+                attempted_scopes.append(params)
                 result = self._with_auth_retry(
                     lambda: self._http_get_json(
                         self._api_url("subtitles"),
@@ -344,6 +347,7 @@ class OpenSubtitlesComProvider:
             feature_fallback_params = self._feature_fallback_params(video, params, config)
             if feature_fallback_params:
                 params = feature_fallback_params
+                attempted_scopes.append(params)
                 result = self._with_auth_retry(
                     lambda: self._http_get_json(
                         self._api_url("subtitles"),
@@ -355,18 +359,27 @@ class OpenSubtitlesComProvider:
                 )
         results = self._results_from_response(video, languages, result, config)
         if not results:
-            absolute_params = self._absolute_search_params(video, params, config)
-            if absolute_params:
+            seen_absolute = set()
+            for scope_params in attempted_scopes:
+                absolute_params = self._absolute_search_params(video, scope_params, config)
+                if not absolute_params:
+                    continue
+                absolute_key = tuple(absolute_params)
+                if absolute_key in seen_absolute:
+                    continue
+                seen_absolute.add(absolute_key)
                 fallback_result = self._with_auth_retry(
-                    lambda: self._http_get_json(
+                    lambda ap=absolute_params: self._http_get_json(
                         self._api_url("subtitles"),
-                        absolute_params,
+                        ap,
                         self._search_headers(config),
                         timeout=HTTP_TIMEOUT_SECONDS,
                     ),
                     config,
                 )
                 results = self._results_from_response(video, languages, fallback_result, config)
+                if results:
+                    break
         return results
 
     def _absolute_search_params(self, video, params, config):

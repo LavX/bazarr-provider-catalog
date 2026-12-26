@@ -1961,6 +1961,67 @@ class OpenSubtitlesComTmdbAndAlternativeTitleTests(unittest.TestCase):
         self.assertEqual(results, [])
         self.assertEqual(len(calls), self.mod.MAX_FEATURE_QUERIES)
 
+    def test_episode_absolute_fallback_preserves_imdb_scope_after_empty_tmdb_fallback(self):
+        calls = []
+
+        def get_json(path, params, headers, timeout=30):
+            del headers, timeout
+            calls.append((path, dict(params)))
+            if path.endswith("/features"):
+                return {"data": []}
+            param_map = dict(params)
+            if (
+                param_map.get("parent_imdb_id") == 1224144
+                and param_map.get("season_number") == 1
+                and param_map.get("episode_number") == 64
+            ):
+                return {
+                    "data": [
+                        self._item(
+                            language="en",
+                            feature_type="Episode",
+                            feature_details={
+                                "feature_type": "Episode",
+                                "parent_title": "Reborn",
+                                "parent_imdb_id": 1224144,
+                                "season_number": 1,
+                                "episode_number": 64,
+                                "year": 2006,
+                            },
+                        )
+                    ]
+                }
+            return {"data": []}
+
+        provider = self._provider(get_json)
+        results = provider.search(
+            {
+                "kind": "episode",
+                "series": "Reborn",
+                "season": 2,
+                "episode": 13,
+                "absolute_episode": 64,
+                "year": 2006,
+                "series_imdb_id": "tt1224144",
+                "series_tmdb_id": "26614",
+            },
+            [{"alpha3": "eng", "alpha2": "en"}],
+            {"username": "user", "password": "pass", "use_hash": False},
+        )
+
+        self.assertEqual(len(results), 1)
+        self.assertIn("series_imdb_id", results[0]["matches"])
+        self.assertIn("episode", results[0]["matches"])
+        subtitle_calls = [p for path, p in calls if path.endswith("/subtitles")]
+        self.assertTrue(
+            any(
+                p.get("parent_imdb_id") == 1224144
+                and p.get("season_number") == 1
+                and p.get("episode_number") == 64
+                for p in subtitle_calls
+            )
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

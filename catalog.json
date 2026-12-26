@@ -4062,7 +4062,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "6838b9c653644c138246c057bdc65d4ea7e16a26924ab4ee554000efc5be4a97",
+        "bundle_sha256": "45df9680c9fa9a4220e93fcd7019790220c31a4dede0a175e4e6558d75170857",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -4401,7 +4401,7 @@
         "entry_class": "OpenSubtitlesOrgProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "f6240d67f166847bc2e9c3eb4dbfd1861376db81e299195d77dc9b498ed8ac10"
+          "provider.py": "80931e8ee47a54da107bdc1106afe008417d1c685fbfa7a2c5caa744129e4b4b"
         },
         "flaresolverr": true,
         "languages": [
@@ -4850,7 +4850,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "df6785bdeb958833848d7bee7e819e8cba9ee2c48ecb0ef3d211c68d4a98f7b8",
+        "bundle_sha256": "ab0bea646889c517bc157260bf19c8bb1a8f94c4f91b36a7a2884b0e01679fa0",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -4900,7 +4900,7 @@
         "entry_class": "OpenSubtitlesComProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "fb624c798c7048ff629509e470df749258da2cb51e71164ab6a4cae9ecd59678"
+          "provider.py": "90e284e3c7e734a20d409076a2567a33522da7c423dc8d5819f2d7e75cef5151"
         },
         "languages": [
           "abk",
@@ -5958,7 +5958,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "4aa8af42ce70cfbe9f06a24b721016fd83678189c8cfedbfeb223396b427adfc",
+        "bundle_sha256": "b125f66beff66e8d8f026a214e4de82eaa6a8c0d55b0ed727559cfc24d5e2889",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -6029,7 +6029,7 @@
         "entry_class": "SubDLProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "4d43790966bb92620318c9fd40adcdd0350cfddd645f9cdb6684dd6e41806f48"
+          "provider.py": "679df06a712cf1dc20f5ff302875c567173819e236419a68600b0fbfa44130ff"
         },
         "languages": [
           "ara",
