@@ -1071,6 +1071,40 @@ class GreekSubsProTitleAndEpisodeTests(unittest.TestCase):
         with self.assertRaises(self.mod.AuthenticationError):
             stub.provider.download({"subtitle_id": "1"}, GREEK, dict(CONFIG))
 
+    def test_http_fetch_rejects_non_greeksubspro_urls(self):
+        provider = self.mod.GreekSubsProProvider()
+        provider._opener.open = lambda req, timeout=None: self.fail("unexpected network call")
+        for bad_url in (
+            "http://greeksubs.pro/search.php?q=test",
+            "https://evil.example/search.php?q=test",
+            "https://sub.greeksubs.pro/search.php?q=test",
+            "https://greeksubs.pro:8443/search.php?q=test",
+            "https://user:pass@greeksubs.pro/login.php",
+            "file:///etc/passwd",
+        ):
+            with self.subTest(bad_url=bad_url):
+                with self.assertRaisesRegex(ValueError, "https://greeksubs.pro"):
+                    provider._http_fetch(bad_url)
+
+    def test_opener_rejects_cross_host_and_http_redirects(self):
+        provider = self.mod.GreekSubsProProvider()
+        handler = next(
+            h for h in provider._opener.handlers if isinstance(h, urllib.request.HTTPRedirectHandler)
+        )
+        self.assertIsInstance(handler, self.mod._GreekSubsProRedirectHandler)
+        req = urllib.request.Request("https://greeksubs.pro/login.php")
+        for bad_target in (
+            "https://evil.example/steal",
+            "http://greeksubs.pro/login.php",
+            "file:///etc/passwd",
+            "//evil.example/path",
+        ):
+            with self.subTest(bad_target=bad_target):
+                with self.assertRaisesRegex(ValueError, "https://greeksubs.pro"):
+                    handler.redirect_request(req, None, 302, "Found", {}, bad_target)
+        redirected = handler.redirect_request(req, None, 302, "Found", {}, "/movie_details.php?id=42")
+        self.assertEqual(redirected.full_url, "https://greeksubs.pro/movie_details.php?id=42")
+
 
 if __name__ == "__main__":
     unittest.main()

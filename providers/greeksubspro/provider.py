@@ -60,25 +60,18 @@ _DEADLINE = contextvars.ContextVar("greeksubspro_deadline", default=None)
 _WS_RE = re.compile(r"\s+")
 _NON_ALNUM_ASCII_RE = re.compile(r"[^a-z0-9]+")
 _NON_ALNUM_RE = re.compile(r"[\W_]+", re.UNICODE)
-_CSRF_RE = re.compile(r"""<input\b[^>]*\bname=["']csrf_token["'][^>]*>""", re.I)
-_VALUE_ATTR_RE = re.compile(r"""\bvalue=["']([^"']*)["']""", re.I)
 _EPISODE_CARD_ID_RE = re.compile(r"^episode-(\d+)$")
 _YEAR_RE = re.compile(r"\b(19\d{2}|20\d{2})\b")
 # A trailing "(2005)" year or "(US)" country, as Sonarr and Radarr name some titles.
-_TRAILING_QUALIFIER_RE = re.compile(r"\s*\((?:(?:19|20)\d{2}|[A-Za-z]{2})\)\s*$")
+_QUALIFIER_INNER_RE = re.compile(r"^(?:(?:19|20)\d{2}|[A-Za-z]{2})$")
 _TRAILING_YEAR_RE = re.compile(r"\((19\d{2}|20\d{2})\)\s*$")
 _SXE_RE = re.compile(r"(?<![a-z0-9])s(\d{1,2})[ ._-]*e(\d{1,3})", re.I)
 _NXNN_RE = re.compile(r"(?<![a-z0-9])(\d{1,2})x(\d{2})(?![a-z0-9])", re.I)
 # What may follow a first episode: "E02", "-E02", "-02" (a range), or "-1x02".
-_SXE_TAIL_RE = re.compile(r"[ ._]*(-)?[ ._]*e(\d{1,3})|-(\d{1,3})(?![a-z0-9])", re.I)
+_SXE_TAIL_RE = re.compile(r"[ ._]*(?:(-)[ ._]*)?e(\d{1,3})|-(\d{1,3})(?![a-z0-9])", re.I)
 _NXNN_TAIL_RE = re.compile(r"-(?:\d{1,2}x)?(\d{2})(?![a-z0-9])", re.I)
-_SEARCH_CARD_RE = re.compile(
-    r'<a\s+href="(?P<kind>movie|show)_details\.php\?id=(?P<id>\d+)"\s+class="card-link"\s*>(?P<body>.*?)</a>',
-    re.I | re.S,
-)
-_CARD_TITLE_RE = re.compile(r"<h3[^>]*>(.*?)</h3>", re.I | re.S)
-_CARD_TITLE_EL_RE = re.compile(r'<h4\s+class="title-el"[^>]*>(.*?)</h4>', re.I | re.S)
-_CARD_YEAR_RE = re.compile(r'<span\s+class="year"[^>]*>\s*(\d{4})', re.I)
+_CARD_HREF_RE = re.compile(r"^(?P<kind>movie|show)_details\.php\?id=(?P<id>\d+)$", re.I)
+_LEADING_YEAR_RE = re.compile(r"^(\d{4})")
 _TAG_RE = re.compile(r"<[^>]+>")
 
 
@@ -246,24 +239,82 @@ def parse_live_search(body):
     return results
 
 
+class _SearchPageParser(HTMLParser):
+    """Linear-time parser for ``search.php`` result cards."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.results = []
+        self._card = None
+        self._field = None
+        self._buf = []
+
+    def handle_starttag(self, tag, attrs):
+        attrs_dict = {name.lower(): value or "" for name, value in attrs}
+        classes = attrs_dict.get("class", "").split()
+        if tag == "a" and "card-link" in classes:
+            href_match = _CARD_HREF_RE.match(attrs_dict.get("href", "").strip())
+            if href_match:
+                self._card = {
+                    "id": int(href_match.group("id")),
+                    "type": "movie" if href_match.group("kind").lower() == "movie" else "tv_show",
+                    "title": "",
+                    "title_el": "",
+                    "year": None,
+                }
+                self._field = None
+                self._buf = []
+                return
+        if self._card is None:
+            return
+        if self._field is not None:
+            self._buf.append(" ")
+            return
+        if tag == "h3" and not self._card["title"]:
+            self._field = "title"
+            self._buf = []
+        elif tag == "h4" and "title-el" in classes and not self._card["title_el"]:
+            self._field = "title_el"
+            self._buf = []
+        elif tag == "span" and "year" in classes and self._card["year"] is None:
+            self._field = "year"
+            self._buf = []
+
+    def handle_data(self, data):
+        if self._field is not None:
+            self._buf.append(data)
+
+    def handle_endtag(self, tag):
+        if self._card is None:
+            return
+        if self._field == "title" and tag == "h3":
+            self._card["title"] = _clean_text("".join(self._buf))
+            self._field = None
+            self._buf = []
+        elif self._field == "title_el" and tag == "h4":
+            self._card["title_el"] = _clean_text("".join(self._buf))
+            self._field = None
+            self._buf = []
+        elif self._field == "year" and tag == "span":
+            year_match = _LEADING_YEAR_RE.match(_clean_text("".join(self._buf)))
+            if year_match:
+                self._card["year"] = int(year_match.group(1))
+            self._field = None
+            self._buf = []
+        elif tag == "a":
+            self.results.append(self._card)
+            self._card = None
+            self._field = None
+            self._buf = []
+        elif self._field is not None:
+            self._buf.append(" ")
+
+
 def parse_search_page(body):
     """Result cards of ``search.php``, in the shape parse_live_search returns."""
-    results = []
-    for match in _SEARCH_CARD_RE.finditer(_decode(body)):
-        card = match.group("body")
-        title = _CARD_TITLE_RE.search(card)
-        title_el = _CARD_TITLE_EL_RE.search(card)
-        year = _CARD_YEAR_RE.search(card)
-        results.append(
-            {
-                "id": int(match.group("id")),
-                "type": "movie" if match.group("kind").lower() == "movie" else "tv_show",
-                "title": _strip_tags(title.group(1)) if title else "",
-                "title_el": _strip_tags(title_el.group(1)) if title_el else "",
-                "year": int(year.group(1)) if year else None,
-            }
-        )
-    return results
+    parser = _SearchPageParser()
+    parser.feed(_decode(body))
+    return parser.results
 
 
 def pick_live_search_match(results, video, names):
@@ -300,12 +351,23 @@ def pick_live_search_match(results, video, names):
     return candidates[0] if len(candidates) == 1 else None
 
 
+class _CsrfTokenParser(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.token = ""
+
+    def handle_starttag(self, tag, attrs):
+        if self.token or tag != "input":
+            return
+        attrs_dict = {name.lower(): value or "" for name, value in attrs}
+        if attrs_dict.get("name", "").lower() == "csrf_token":
+            self.token = attrs_dict.get("value", "")
+
+
 def parse_csrf_token(body):
-    match = _CSRF_RE.search(_decode(body))
-    if not match:
-        return ""
-    value = _VALUE_ATTR_RE.search(match.group(0))
-    return value.group(1) if value else ""
+    parser = _CsrfTokenParser()
+    parser.feed(_decode(body))
+    return parser.token
 
 
 # Video metadata keys and the guessit property each is compared with.
@@ -454,6 +516,33 @@ class HttpResponse:
         return ""
 
 
+def _require_greeksubspro_url(url):
+    try:
+        parts = urllib.parse.urlsplit(str(url or ""))
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError("GreekSubs.pro URL must use https://greeksubs.pro") from exc
+    host = (parts.hostname or "").lower()
+    if (
+        parts.scheme.lower() != "https"
+        or port not in (None, 443)
+        or parts.username is not None
+        or parts.password is not None
+        or host != "greeksubs.pro"
+    ):
+        raise ValueError("GreekSubs.pro URL must use https://greeksubs.pro")
+    return str(url)
+
+
+class _GreekSubsProRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follow HTTPS redirects only within greeksubs.pro."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        _require_greeksubspro_url(resolved)
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -499,7 +588,7 @@ class GreekSubsProProvider:
         # The PHPSESSID cookie carries the login, so both openers share one jar.
         self._cookie_jar = http.cookiejar.CookieJar()
         cookies = urllib.request.HTTPCookieProcessor(self._cookie_jar)
-        self._opener = urllib.request.build_opener(cookies)
+        self._opener = urllib.request.build_opener(cookies, _GreekSubsProRedirectHandler())
         self._no_redirect_opener = urllib.request.build_opener(cookies, _NoRedirectHandler())
         # Calls that may run at once on one provider share the login, so checking,
         # resetting and renewing it happen under one lock. Each login starts a new
@@ -701,8 +790,9 @@ class GreekSubsProProvider:
         headers=None,
     ):
         """An HttpResponse; with allow_redirects=False a 3xx comes back as one, not followed."""
+        safe_url = _require_greeksubspro_url(url)
         opener = self._opener if allow_redirects else self._no_redirect_opener
-        request = urllib.request.Request(url, data=data, headers=self._request_headers(data, referer, headers))
+        request = urllib.request.Request(safe_url, data=data, headers=self._request_headers(data, referer, headers))
         for attempt in range(1, HTTP_MAX_ATTEMPTS + 1):
             try:
                 with opener.open(request, timeout=self._timeout(timeout)) as response:
@@ -926,11 +1016,20 @@ def _search_names(video):
 
 def _strip_qualifiers(name):
     """The name without trailing "(2005)" or "(US)" qualifiers; TMDB titles carry neither."""
+    current = name
     while True:
-        stripped = _TRAILING_QUALIFIER_RE.sub("", name)
-        if stripped == name or not stripped:
-            return name
-        name = stripped
+        trimmed = current.rstrip()
+        if not trimmed.endswith(")"):
+            return current
+        open_idx = trimmed.rfind("(")
+        if open_idx <= 0:
+            return current
+        if not _QUALIFIER_INNER_RE.match(trimmed[open_idx + 1 : -1]):
+            return current
+        stripped = trimmed[:open_idx].rstrip()
+        if not stripped:
+            return current
+        current = stripped
 
 
 def _normalize_name(value):
@@ -1009,12 +1108,10 @@ def _redirects_to_login(response):
 
 
 def _same_site_url(value):
-    url = str(value or "")
-    parts = urllib.parse.urlsplit(url)
-    base = urllib.parse.urlsplit(BASE_URL)
-    if parts.scheme == base.scheme and parts.netloc == base.netloc:
-        return url
-    return ""
+    try:
+        return _require_greeksubspro_url(value)
+    except ValueError:
+        return ""
 
 
 def _response_filename(response):
