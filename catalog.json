@@ -473,7 +473,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "f95c694c3e841b3a260f829185b1fc70735858c69272ff3c2370b60f3f34ef10",
+        "bundle_sha256": "97e920e783c4c949ece868d9ac3591ff6a8585899ae5c02ee2b860d49f714cc1",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -495,7 +495,7 @@
         "entry_class": "AssrtProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "1816a5c978a66121813a96e94ebbf2575dcd514eab023f0dca9163efff3a9197"
+          "provider.py": "816fdbdc58747cde4d050ff9cd9b9110171c33467af135300b01dae550acd3f0"
         },
         "languages": [
           "eng",
@@ -522,7 +522,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.10"
+        "version": "0.1.11"
       }
     },
     {
@@ -6227,7 +6227,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "5943b2fe373b21fe2b5fc6d499bae526e2b590861a0de7ffb1e133005feb3237",
+        "bundle_sha256": "a1392c8c292bf74f669339bc4b56226d795011c2b0622a2710028b2184bc2513",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -6263,7 +6263,7 @@
         "entry_class": "SubHDProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "ce2c46a7d4d9a290027c56375aae994c58eb91d55c43d7243bc80e10bdfa3380"
+          "provider.py": "22ca57ca56fd7c931d628e7487b50585c4787597add73e3ffeef172ebad2698b"
         },
         "languages": [
           "zho",
@@ -6301,7 +6301,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.9"
+        "version": "0.1.10"
       }
     },
     {
@@ -10166,7 +10166,7 @@
       "manifest": {
         "anti_captcha": true,
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "b3d5c7b1fbbaf88a864393e46cac01129c13029063a21919f530b8ddad1ced3e",
+        "bundle_sha256": "0294fbc09088ea430a73be2758e00ebffd6eca8bdedee544488ff93a9af4ec88",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -10224,7 +10224,7 @@
         "entry_class": "ZimukuProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "6528a04c432ec7d5edef2acd18daa9d5fed6c02abe626719769b694d1cb967a2",
+          "provider.py": "8d281d1961c6dae3392b26cb60b24fd622755e40c8af8e333ff79b37d6edf18e",
           "yunsuo_templates.py": "abad0d629bb24b28c40f7dc5a0257660266e6be449fbd8cda81a044d26c4959d"
         },
         "languages": [
@@ -10253,7 +10253,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.14"
+        "version": "0.1.15"
       }
     }
   ],
