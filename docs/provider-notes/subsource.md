@@ -23,7 +23,7 @@ Clean-room target for `subsource`.
 
 ## Compatibility quirks
 
-- Title lookup prefers IMDb id when available and falls back to text search when IMDb search returns no data.
+- Title lookup prefers IMDb id when available, accepts matching or single exact IMDb lookup hits even when the video carries a localized title (while rejecting mismatched returned IMDb ids), and falls back across bounded primary and alternative titles when IMDb search returns no match.
 - Episode title lookup includes `season`.
 - Subtitle search requests all wanted languages in a single comma-separated API call (`limit=100`) and follows `pagination.pages` instead of only fetching the first language and page.
 - Successful title lookups and non-empty subtitle queries are cached with bounded TTLs; unsuccessful (`success: false`), missing-title, and empty responses are never cached.

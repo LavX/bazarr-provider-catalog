@@ -1237,5 +1237,163 @@ class SubF2MProviderTests(unittest.TestCase):
             )
 
 
+class SubF2MAlternativeTitleTests(unittest.TestCase):
+    def setUp(self):
+        self.mod = _load_provider_module()
+
+    def test_movie_falls_back_to_alternative_titles_and_matches_title(self):
+        provider = self.mod.SubF2MProvider()
+        search_queries = []
+        movie_search_html = b"""
+        <div class="title"><a href="/subtitles/infernal-affairs">Infernal Affairs (2002)</a></div>
+        <div class="title"><a href="/subtitles/infernal-affairs-2020">Infernal Affairs (2020)</a></div>
+        """
+        movie_page_html = b"""
+        <title>Subtitles for Infernal Affairs (2002)</title>
+        <a href="https://www.imdb.com/title/tt0338564/">IMDb</a>
+        <li class="item">
+          <ul class="scrolllist"><li>Infernal.Affairs.2002.1080p.BluRay</li></ul>
+          <a class="download icon-download" href="/subtitles/infernal-affairs/english/338564">Download</a>
+        </li>
+        """
+
+        def fake_get(url, timeout=15, referer=None, config=None):
+            del timeout, referer, config
+            if "searchbytitle" in url:
+                query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query).get("query", [""])[0]
+                search_queries.append(query)
+                if query == "Infernal Affairs":
+                    return movie_search_html
+                return b"<html><body>No results</body></html>"
+            if url.endswith("/subtitles/infernal-affairs/english"):
+                return movie_page_html
+            raise AssertionError(f"unexpected URL: {url}")
+
+        provider._http_get = fake_get
+        results = provider.search(
+            {
+                "kind": "movie",
+                "title": "无间道",
+                "alternative_titles": ["無間道", "Infernal Affairs", "Unused Alias"],
+                "year": 2002,
+                "imdb_id": "tt0338564",
+                "tmdb_id": "10775",
+            },
+            [{"alpha3": "eng", "alpha2": "en"}],
+            {"request_delay_ms": 0},
+        )
+
+        self.assertEqual(search_queries, ["无间道", "Infernal Affairs"])
+        self.assertEqual(len(results), 1)
+        self.assertIn("title", results[0]["matches"])
+        self.assertIn("year", results[0]["matches"])
+        self.assertIn("imdb_id", results[0]["matches"])
+
+    def test_no_extra_alternative_query_when_primary_succeeds(self):
+        provider = self.mod.SubF2MProvider()
+        search_queries = []
+        search_html = b'<div class="title"><a href="/subtitles/infernal-affairs">Infernal Affairs (2002)</a></div>'
+        page_html = b"""
+        <li class="item">
+          <ul class="scrolllist"><li>Infernal.Affairs.2002.1080p.BluRay</li></ul>
+          <a class="download icon-download" href="/subtitles/infernal-affairs/english/338564">Download</a>
+        </li>
+        """
+
+        def fake_get(url, timeout=15, referer=None, config=None):
+            del timeout, referer, config
+            if "searchbytitle" in url:
+                query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query).get("query", [""])[0]
+                search_queries.append(query)
+                return search_html
+            return page_html
+
+        provider._http_get = fake_get
+        results = provider.search(
+            {
+                "kind": "movie",
+                "title": "Infernal Affairs",
+                "alternative_titles": ["Mou gaan dou", "Another Alias"],
+                "year": 2002,
+            },
+            [{"alpha3": "eng", "alpha2": "en"}],
+            {"request_delay_ms": 0},
+        )
+
+        self.assertEqual(search_queries, ["Infernal Affairs"])
+        self.assertEqual(len(results), 1)
+
+    def test_episode_falls_back_to_alternative_series_and_bounds_queries(self):
+        provider = self.mod.SubF2MProvider()
+        search_queries = []
+        ep_search_html = b'<div class="title"><a href="/subtitles/infernal-affairs-first-season">Infernal Affairs - First Season</a></div>'
+        ep_page_html = b"""
+        <title>Subtitles for Infernal Affairs - First Season</title>
+        <li class="item">
+          <ul class="scrolllist"><li>Infernal.Affairs.S01E02.1080p.WEB-DL</li></ul>
+          <a class="download icon-download" href="/subtitles/infernal-affairs-first-season/english/440102">Download</a>
+        </li>
+        """
+
+        def fake_get(url, timeout=15, referer=None, config=None):
+            del timeout, referer, config
+            if "searchbytitle" in url:
+                query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query).get("query", [""])[0]
+                search_queries.append(query)
+                if query == "Infernal Affairs":
+                    return ep_search_html
+                return b"<html><body>No results</body></html>"
+            return ep_page_html
+
+        provider._http_get = fake_get
+        results = provider.search(
+            {
+                "kind": "episode",
+                "series": "无间道",
+                "alternative_series": ["Infernal Affairs", "Alias 2", "Alias 3", "Alias 4"],
+                "year": 2016,
+                "season": 1,
+                "episode": 2,
+            },
+            [{"alpha3": "eng", "alpha2": "en"}],
+            {"request_delay_ms": 0},
+        )
+
+        self.assertEqual(search_queries, ["无间道", "Infernal Affairs"])
+        self.assertEqual(len(results), 1)
+        self.assertTrue({"series", "season", "episode"} <= set(results[0]["matches"]))
+
+        self.assertEqual(
+            len(
+                self.mod.build_queries(
+                    {
+                        "kind": "movie",
+                        "title": "无间道",
+                        "alternative_titles": ["A", "B", "C", "D", "E"],
+                    }
+                )
+            ),
+            self.mod.MAX_TITLE_QUERIES,
+        )
+
+    def test_slug_identity_confirms_alternative_title_and_rejects_wrong_title(self):
+        video = {
+            "kind": "movie",
+            "title": "无间道",
+            "alternative_titles": ["Infernal Affairs"],
+            "year": 2002,
+        }
+        self.assertTrue(
+            self.mod._page_identity_confirmed(
+                b"<title>Subtitles for Infernal Affairs</title>", video
+            )
+        )
+        self.assertFalse(
+            self.mod._page_identity_confirmed(
+                b"<title>Subtitles for Unrelated Movie</title>", video
+            )
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
