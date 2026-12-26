@@ -280,6 +280,10 @@ def parse_episode_links(body):
         href = html.unescape(raw_href)
         imdb_match = _IMDB_RE.search(href)
         url = _ascii_url(urllib.parse.urljoin(BASE_URL + "/", href))
+        try:
+            url = _require_greeksubs_url(url)
+        except ValueError:
+            continue
         episodes[(int(season_episode.group(1)), int(season_episode.group(2)))] = {
             "url": url,
             "episode_imdb_id": imdb_match.group(1) if imdb_match else "",
@@ -338,6 +342,33 @@ class HttpResponse:
         self.headers = dict(headers or {})
 
 
+def _require_greeksubs_url(url):
+    try:
+        parts = urllib.parse.urlsplit(str(url or ""))
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError("greeksubs URL must use https://greeksubs.net") from exc
+    host = (parts.hostname or "").lower()
+    if (
+        parts.scheme.lower() != "https"
+        or port not in (None, 443)
+        or parts.username is not None
+        or parts.password is not None
+        or host != "greeksubs.net"
+    ):
+        raise ValueError("greeksubs URL must use https://greeksubs.net")
+    return str(url)
+
+
+class _GreekSubsRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follow HTTPS redirects only within greeksubs.net."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        _require_greeksubs_url(resolved)
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -354,7 +385,7 @@ class GreekSubsProvider:
         # GreekSubs.net ties each page's secCode to the PHPSESSID cookie, so both openers share one jar.
         cookie_jar = http.cookiejar.CookieJar()
         cookies = urllib.request.HTTPCookieProcessor(cookie_jar)
-        self._opener = urllib.request.build_opener(cookies)
+        self._opener = urllib.request.build_opener(cookies, _GreekSubsRedirectHandler())
         self._no_redirect_opener = urllib.request.build_opener(cookies, _NoRedirectHandler())
 
     def _view_page(self, url, referer=None):
@@ -365,6 +396,7 @@ class GreekSubsProvider:
             return self._http_request(url, referer=referer)
         except urllib.error.HTTPError as error:
             if error.code == 404:
+                error.close()
                 return None
             raise
 
@@ -375,6 +407,7 @@ class GreekSubsProvider:
         self, url, data=None, timeout=HTTP_TIMEOUT_SECONDS, referer=None, allow_redirects=True
     ):
         """An HttpResponse; with allow_redirects=False a 3xx comes back as one, not followed."""
+        safe_url = _require_greeksubs_url(_ascii_url(url))
         headers = {
             "User-Agent": self._user_agent,
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -383,7 +416,7 @@ class GreekSubsProvider:
             headers["Referer"] = _ascii_url(referer)
         if data is not None:
             headers["Content-Type"] = "application/x-www-form-urlencoded"
-        request = urllib.request.Request(_ascii_url(url), data=data, headers=headers)
+        request = urllib.request.Request(safe_url, data=data, headers=headers)
         opener = self._opener if allow_redirects else self._no_redirect_opener
         for attempt in range(1, HTTP_MAX_ATTEMPTS + 1):
             try:
@@ -393,10 +426,15 @@ class GreekSubsProvider:
                     )
             except urllib.error.HTTPError as error:
                 if not allow_redirects and 300 <= error.code < 400:
-                    return HttpResponse(error.code, b"", error.headers.items())
+                    status = error.code
+                    response_headers = error.headers.items()
+                    error.close()
+                    return HttpResponse(status, b"", response_headers)
                 if error.code not in RETRYABLE_STATUS or attempt >= HTTP_MAX_ATTEMPTS:
                     raise
-                _retry_sleep(attempt, error.headers.get("Retry-After") if error.code == 429 else None)
+                retry_after = error.headers.get("Retry-After") if error.code == 429 else None
+                error.close()
+                _retry_sleep(attempt, retry_after)
             except (urllib.error.URLError, TimeoutError):
                 if attempt >= HTTP_MAX_ATTEMPTS:
                     raise
@@ -568,6 +606,7 @@ class GreekSubsProvider:
         download_url = payload.get("download_url")
         if not download_url:
             raise ValueError("greeksubs download requires download_url")
+        download_url = _require_greeksubs_url(download_url)
         page_url = payload.get("page_url") or BASE_URL + "/"
         fetched = self._fetch_subtitle(download_url, page_url)
         if fetched is None:

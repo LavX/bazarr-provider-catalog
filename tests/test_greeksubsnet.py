@@ -1219,3 +1219,62 @@ class GreekSubsTransportRetryTests(unittest.TestCase):
         self.assertIsNone(
             handler.redirect_request(None, None, 302, "Found", {}, "https://greeksubs.net/")
         )
+
+    def test_http_fetch_rejects_non_greeksubs_urls(self):
+        provider = self.mod.GreekSubsProvider()
+        provider._opener.open = lambda req, timeout=None: self.fail("unexpected network call")
+        for bad_url in (
+            "http://greeksubs.net/en/view/tt1160419",
+            "https://evil.example/en/view/tt1160419",
+            "https://sub.greeksubs.net/en/view/tt1160419",
+            "https://greeksubs.net:8443/en/view/tt1160419",
+            "https://user:pass@greeksubs.net/en/view/tt1160419",
+            "file:///etc/passwd",
+        ):
+            with self.subTest(bad_url=bad_url):
+                with self.assertRaisesRegex(ValueError, "https://greeksubs.net"):
+                    provider._http_fetch(bad_url)
+
+    def test_download_rejects_off_origin_download_url_before_fetch(self):
+        provider = self.mod.GreekSubsProvider()
+        provider._http_fetch = lambda *args, **kwargs: self.fail("unexpected fetch")
+        with self.assertRaisesRegex(ValueError, "https://greeksubs.net"):
+            provider.download(
+                {
+                    "provider": "greeksubs",
+                    "schema": 1,
+                    "download_url": "https://evil.example/dll/abc/0/token",
+                    "page_url": "https://greeksubs.net/en/view/tt1160419",
+                },
+                {"alpha3": "ell", "alpha2": "el"},
+                {},
+            )
+
+    def test_opener_rejects_cross_host_and_http_redirects(self):
+        provider = self.mod.GreekSubsProvider()
+        handler = next(
+            h for h in provider._opener.handlers if isinstance(h, urllib.request.HTTPRedirectHandler)
+        )
+        self.assertIsInstance(handler, self.mod._GreekSubsRedirectHandler)
+        req = urllib.request.Request("https://greeksubs.net/en/view/tt1160419")
+        for bad_target in (
+            "https://evil.example/steal",
+            "http://greeksubs.net/en/view/tt1160419",
+            "file:///etc/passwd",
+            "//evil.example/path",
+        ):
+            with self.subTest(bad_target=bad_target):
+                with self.assertRaisesRegex(ValueError, "https://greeksubs.net"):
+                    handler.redirect_request(req, None, 302, "Found", {}, bad_target)
+        redirected = handler.redirect_request(req, None, 302, "Found", {}, "/en/view/tt1160419/dune")
+        self.assertEqual(redirected.full_url, "https://greeksubs.net/en/view/tt1160419/dune")
+
+    def test_parse_episode_links_skips_off_origin_hrefs(self):
+        html_body = (
+            b'<a href="https://evil.example/en/view/tt1480055">Season 1 Episode 1</a>'
+            b'<a href="javascript:alert(1)">Season 1 Episode 2</a>'
+            b'<a href="/en/view/tt1480055/ep3">Season 1 Episode 3</a>'
+        )
+        episodes = self.mod.parse_episode_links(html_body)
+        self.assertEqual(list(episodes.keys()), [(1, 3)])
+        self.assertEqual(episodes[(1, 3)]["url"], "https://greeksubs.net/en/view/tt1480055/ep3")
