@@ -1,6 +1,7 @@
 """Titlovi provider for the Bazarr+ Provider Hub catalog."""
 
 import base64
+from datetime import datetime, timezone
 import hashlib
 import html
 import io
@@ -30,6 +31,9 @@ RETRY_BACKOFF_SECONDS = 0.5
 RETRY_BACKOFF_MAX_SECONDS = 8.0
 RETRY_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".sub", ".vtt")
+MAX_SEARCH_PAGES = 3
+MAX_EPISODE_SCAN_PAGES = 8
+TOKEN_EXPIRY_SKEW_SECONDS = 60
 
 LANGUAGES = {
     "bos": {"alpha3": "bos", "alpha2": "bs", "titlovi": "Bosanski"},
@@ -44,6 +48,16 @@ LANGUAGE_BY_TITLOVI = {value["titlovi"]: value for value in LANGUAGES.values()}
 
 _AKA_WORD_RE = re.compile(r"\baka\b", re.I)
 _NON_ALNUM_RE = re.compile(r"[\W_]+", re.UNICODE)
+_YEAR_SUFFIX_RE = re.compile(r"\((\d{4})\)$")
+_COUNTRY_SUFFIX_RE = re.compile(r"\(([A-Za-z]{2})\)$")
+_COUNTRY_SUFFIX_CODES = frozenset(
+    {
+        "ar", "at", "au", "ba", "be", "bg", "br", "ca", "ch", "cn", "cz", "de",
+        "dk", "es", "fi", "fr", "gb", "gr", "hk", "hr", "hu", "ie", "il", "in",
+        "is", "it", "jp", "kr", "me", "mk", "mx", "nl", "no", "nz", "pl", "pt",
+        "ro", "rs", "ru", "se", "si", "sk", "tr", "tw", "ua", "uk", "us", "za",
+    }
+)
 
 
 class HttpResponse:
@@ -63,6 +77,8 @@ class TitloviProvider:
         ).text
         self._login_token = None
         self._user_id = None
+        self._token_expires_at = None
+        self._credential_digest = None
 
     def search(self, video, languages, config):
         _require_credentials(config)
@@ -74,46 +90,102 @@ class TitloviProvider:
         title = _query_title(video)
         if not title:
             return []
-        params = {
-            "query": fix_inconsistent_naming(title),
-            "lang": "|".join(language["titlovi"] for language in requested),
-            "token": self._login_token,
-            "userid": self._user_id,
-            "json": True,
-        }
-        if video.get("kind") == "episode":
-            season = _safe_int(video.get("season"))
-            if season is not None:
-                params["season"] = season
-        imdb_id = _coerce_text(video.get("imdb_id"))
-        if imdb_id:
-            params["imdbID"] = imdb_id
+        is_episode = video.get("kind") == "episode"
+        season = _safe_int(video.get("season")) if is_episode else None
+        imdb_id = _video_imdb_id(video)
+        lang_param = "|".join(language["titlovi"] for language in requested)
 
+        token_refreshed = False
+        for query_text, attempt_imdb_id in _search_attempts(video, title, imdb_id):
+            base_params = {
+                "query": query_text,
+                "lang": lang_param,
+                "token": self._login_token,
+                "userid": self._user_id,
+                "json": True,
+            }
+            if is_episode and season is not None:
+                base_params["season"] = season
+            if attempt_imdb_id:
+                base_params["imdbID"] = attempt_imdb_id
+
+            raw_results, had_error, token_refreshed = self._fetch_search_pages(
+                video, requested, config, base_params, bool(attempt_imdb_id), token_refreshed
+            )
+            candidates = _filter_requested_results(
+                _results_from_api(video, raw_results, matched_by_imdb=bool(attempt_imdb_id)),
+                requested,
+            )
+            if candidates:
+                return _sort_results(candidates)
+            if had_error:
+                return []
+        return []
+
+    def _fetch_search_pages(self, video, requested, config, base_params, matched_by_imdb, token_refreshed):
         results = []
+        had_error = False
+        is_episode = (video or {}).get("kind") == "episode"
         try:
             _sleep(config)
-            response = self._search_page(params)
+            response, token_refreshed = self._search_page_with_refresh(base_params, config, token_refreshed)
             results.extend(response.get("SubtitleResults") or [])
-            pages = min(_safe_int(response.get("PagesAvailable")) or 1, 3)
-            for page in range(2, pages + 1):
-                page_params = dict(params)
+            pages_available = _safe_int(response.get("PagesAvailable")) or 1
+            base_pages = min(pages_available, MAX_SEARCH_PAGES)
+            max_pages = min(pages_available, MAX_EPISODE_SCAN_PAGES) if is_episode else base_pages
+            page = 2
+            while page <= max_pages:
+                if page > base_pages:
+                    current_hits = _filter_requested_results(
+                        _results_from_api(video, results, matched_by_imdb=matched_by_imdb),
+                        requested,
+                    )
+                    if current_hits:
+                        break
+                page_params = dict(base_params)
+                page_params["token"] = self._login_token
+                page_params["userid"] = self._user_id
                 page_params["pg"] = page
                 _sleep(config)
-                response = self._search_page(page_params)
+                response, token_refreshed = self._search_page_with_refresh(page_params, config, token_refreshed)
                 page_results = response.get("SubtitleResults") or []
                 if not page_results:
                     break
                 results.extend(page_results)
+                page += 1
+        except PermissionError:
+            raise
         except RuntimeError as error:
             if "Too many requests" in str(error):
                 raise
-            pass
+            had_error = True
         except urllib.error.HTTPError as error:
             error.close()
-            pass
+            had_error = True
         except (ValueError, urllib.error.URLError):
-            pass
-        return _sort_results(_filter_requested_results(_results_from_api(video, results), requested))
+            had_error = True
+        return results, had_error, token_refreshed
+
+    def _search_page_with_refresh(self, params, config, token_refreshed):
+        try:
+            return self._search_page(params), token_refreshed
+        except urllib.error.HTTPError as error:
+            if error.code != 401:
+                raise
+            error.close()
+            if token_refreshed:
+                raise PermissionError("Titlovi login failed") from None
+            self._ensure_token(config, force=True)
+            retry_params = dict(params)
+            retry_params["token"] = self._login_token
+            retry_params["userid"] = self._user_id
+            try:
+                return self._search_page(retry_params), True
+            except urllib.error.HTTPError as retry_error:
+                if retry_error.code == 401:
+                    retry_error.close()
+                    raise PermissionError("Titlovi login failed") from None
+                raise
 
     def download(self, provider_payload, language, config):
         del language
@@ -130,8 +202,18 @@ class TitloviProvider:
         _raise_for_status(response, url)
         return extract_download(response.body, payload)
 
-    def _ensure_token(self, config):
-        if self._login_token and self._user_id:
+    def _ensure_token(self, config, force=False):
+        cred_digest = _credential_digest(config)
+        if self._credential_digest is not None and self._credential_digest != cred_digest:
+            self._login_token = None
+            self._user_id = None
+            self._token_expires_at = None
+        if (
+            not force
+            and self._login_token
+            and self._user_id
+            and (self._token_expires_at is None or time.time() < self._token_expires_at)
+        ):
             return
         response = self._http_post(
             TOKEN_URL,
@@ -142,12 +224,18 @@ class TitloviProvider:
             },
         )
         if response.status_code == 401:
+            self._login_token = None
+            self._user_id = None
+            self._token_expires_at = None
             raise PermissionError("Titlovi login failed")
         _raise_for_status(response, TOKEN_URL)
         payload = _json_body(response.body, "titlovi login did not return JSON")
         self._login_token = _coerce_text(payload.get("Token"))
         self._user_id = _coerce_text(payload.get("UserId"))
+        self._token_expires_at = _parse_expiration(payload.get("ExpirationDate"))
+        self._credential_digest = cred_digest
         if not self._login_token or not self._user_id:
+            self._token_expires_at = None
             raise PermissionError("Titlovi login did not return token and user id")
 
     def _search_page(self, params):
@@ -158,6 +246,7 @@ class TitloviProvider:
         return _json_body(response.body, "titlovi search did not return JSON")
 
     def _http_get(self, url, params=None, headers=None, timeout=HTTP_TIMEOUT_SECONDS):
+        url = _require_titlovi_url(url)
         if params:
             query = urllib.parse.urlencode(params)
             separator = "&" if urllib.parse.urlparse(url).query else "?"
@@ -166,17 +255,19 @@ class TitloviProvider:
         return _urlopen_with_retry(request, timeout)
 
     def _http_post(self, url, params=None, headers=None, timeout=HTTP_TIMEOUT_SECONDS):
+        url = _require_titlovi_url(url)
         query = urllib.parse.urlencode(params or {})
         separator = "&" if urllib.parse.urlparse(url).query else "?"
         request = urllib.request.Request(f"{url}{separator}{query}", data=b"", headers=_headers(headers, self._user_agent), method="POST")
         return _urlopen_with_retry(request, timeout)
 
 
-def _results_from_api(video, api_results):
+def _results_from_api(video, api_results, matched_by_imdb=False):
     results = []
     wanted_episode = _safe_int((video or {}).get("episode"))
     wanted_season = _safe_int((video or {}).get("season"))
     is_episode = (video or {}).get("kind") == "episode"
+    video_year = _video_year(video)
     seen = set()
     for item in api_results:
         if not isinstance(item, dict):
@@ -197,7 +288,27 @@ def _results_from_api(video, api_results):
         seen.add(subtitle_id)
         title, alt_title = _split_title(item.get("Title"))
         release = _coerce_text(item.get("Release"))
-        matches = derive_matches(video, title, alt_title, release, season, episode, _safe_int(item.get("Year")))
+        item_year = _safe_int(item.get("Year"))
+        matches = derive_matches(
+            video,
+            title,
+            alt_title,
+            release,
+            season,
+            episode,
+            item_year,
+            matched_by_imdb=matched_by_imdb,
+        )
+        # Do not let a wrong-year remake (e.g. Shameless 2004 UK vs 2011 US)
+        # satisfy a stripped-title fallback search.
+        if (
+            not matched_by_imdb
+            and video_year is not None
+            and item_year is not None
+            and video_year != item_year
+            and ("series" if is_episode else "title") not in matches
+        ):
+            continue
         downloads = _safe_int(item.get("DownloadCount")) or 0
         rating = _float(item.get("Rating")) or 0.0
         is_pack = is_episode and episode == 0
@@ -341,15 +452,160 @@ def _member_has_episode(name, season, episode):
     )
 
 
-def derive_matches(video, title, alt_title, release, season=None, episode=None, year=None):
+def strip_title_qualifiers(title):
+    """Split trailing '(YYYY)' and/or country '(US)' qualifiers off a title.
+
+    Returns (stripped_title, year, country_code). Never strips down to empty.
+    """
+    text = _coerce_text(title)
+    year = None
+    country = None
+    for _ in range(2):
+        year_match = _YEAR_SUFFIX_RE.search(text)
+        if year_match and year is None:
+            candidate = text[: year_match.start()].strip()
+            if candidate:
+                text = candidate
+                year = int(year_match.group(1))
+                continue
+        country_match = _COUNTRY_SUFFIX_RE.search(text)
+        if country_match and country is None:
+            code = country_match.group(1).lower()
+            candidate = text[: country_match.start()].strip()
+            if code in _COUNTRY_SUFFIX_CODES and candidate:
+                text = candidate
+                country = code
+                continue
+        break
+    return text, year, country
+
+
+def _video_year(video):
+    video = video or {}
+    year = _safe_int(video.get("year"))
+    if year is not None:
+        return year
+    _, suffix_year, _ = strip_title_qualifiers(_query_title(video))
+    return suffix_year
+
+
+def _video_imdb_id(video):
+    video = video or {}
+    if video.get("kind") == "episode":
+        return _coerce_text(video.get("series_imdb_id")) or _coerce_text(video.get("imdb_id"))
+    return _coerce_text(video.get("imdb_id"))
+
+
+def _search_queries(video, title):
+    queries = []
+    primary = fix_inconsistent_naming(title)
+    stripped, _, _ = strip_title_qualifiers(primary)
+    stripped_fixed = fix_inconsistent_naming(stripped) if stripped else ""
+    candidates = [primary]
+    if stripped_fixed and stripped_fixed != primary:
+        candidates.append(stripped_fixed)
+    alt_key = "alternative_series" if (video or {}).get("kind") == "episode" else "alternative_titles"
+    for alt in (video or {}).get(alt_key) or ():
+        alt_fixed = fix_inconsistent_naming(alt)
+        if alt_fixed:
+            candidates.append(alt_fixed)
+            alt_stripped, _, _ = strip_title_qualifiers(alt_fixed)
+            if alt_stripped:
+                candidates.append(fix_inconsistent_naming(alt_stripped))
+    seen_norm = set()
+    for candidate in candidates:
+        norm = _normalize(candidate)
+        if not candidate or not norm or norm in seen_norm:
+            continue
+        seen_norm.add(norm)
+        queries.append(candidate)
+        if len(queries) >= 4:
+            break
+    return queries
+
+
+def _search_attempts(video, title, imdb_id):
+    queries = _search_queries(video, title)
+    if not queries:
+        return []
+    primary = queries[0]
+    stripped_raw, _, _ = strip_title_qualifiers(primary)
+    stripped = fix_inconsistent_naming(stripped_raw) if stripped_raw else primary
+    attempts = []
+    seen = set()
+
+    def _add(query_text, attempt_imdb):
+        key = (_normalize(query_text), attempt_imdb)
+        if query_text and key not in seen:
+            seen.add(key)
+            attempts.append((query_text, attempt_imdb))
+
+    _add(primary, imdb_id)
+    if imdb_id:
+        if stripped and _normalize(stripped) != _normalize(primary):
+            _add(stripped, imdb_id)
+        _add(stripped or primary, "")
+    for query_text in queries:
+        _add(query_text, "")
+    return attempts
+
+
+def _credential_digest(config):
+    config = config or {}
+    raw = f"{config.get('username') or ''}\0{config.get('password') or ''}".encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _parse_expiration(value):
+    text = _coerce_text(value)
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.timestamp() - TOKEN_EXPIRY_SKEW_SECONDS
+
+
+def derive_matches(video, title, alt_title, release, season=None, episode=None, year=None, matched_by_imdb=False):
     video = video or {}
     release_tokens = set(_tokens(release))
+    api_titles = {name for name in (_normalize(title), _normalize(alt_title)) if name}
     matches = []
     if video.get("kind") == "episode":
-        wanted_series = _normalize(fix_inconsistent_naming(video.get("series")))
-        if wanted_series and wanted_series in {_normalize(title), _normalize(alt_title)}:
+        raw_series = _coerce_text(video.get("series"))
+        stripped_series, suffix_year, _ = strip_title_qualifiers(raw_series)
+        video_year = _safe_int(video.get("year"))
+        if video_year is None:
+            video_year = suffix_year
+        year_conflicts = video_year is not None and year is not None and video_year != year
+        wanted_series = _normalize(fix_inconsistent_naming(raw_series))
+        fallback_series = set()
+        if stripped_series and stripped_series != raw_series:
+            norm = _normalize(fix_inconsistent_naming(stripped_series))
+            if norm:
+                fallback_series.add(norm)
+        for alt in video.get("alternative_series") or ():
+            alt_text = _coerce_text(alt)
+            if not alt_text:
+                continue
+            for candidate in (alt_text, strip_title_qualifiers(alt_text)[0]):
+                norm = _normalize(fix_inconsistent_naming(candidate))
+                if norm:
+                    fallback_series.add(norm)
+        if (
+            (wanted_series and wanted_series in api_titles)
+            or (not year_conflicts and bool(fallback_series & api_titles))
+            or (matched_by_imdb and not year_conflicts)
+        ):
             matches.append("series")
-        if video.get("year") and (year is None or _safe_int(video.get("year")) == year):
+        if matched_by_imdb and not year_conflicts:
+            matches.append("series_imdb_id")
+        if video_year is not None and (year is None or video_year == year):
             matches.append("year")
         if _safe_int(video.get("season")) is not None and _safe_int(video.get("season")) == season:
             matches.append("season")
@@ -357,10 +613,35 @@ def derive_matches(video, title, alt_title, release, season=None, episode=None, 
         if wanted_episode is not None and wanted_episode > 0 and episode in {wanted_episode, 0}:
             matches.append("episode")
     else:
-        wanted_title = _normalize(fix_inconsistent_naming(video.get("title")))
-        if wanted_title and wanted_title in {_normalize(title), _normalize(alt_title)}:
+        raw_title = _coerce_text(video.get("title"))
+        stripped_title, suffix_year, _ = strip_title_qualifiers(raw_title)
+        video_year = _safe_int(video.get("year"))
+        if video_year is None:
+            video_year = suffix_year
+        year_conflicts = video_year is not None and year is not None and video_year != year
+        wanted_title = _normalize(fix_inconsistent_naming(raw_title))
+        fallback_titles = set()
+        if stripped_title and stripped_title != raw_title:
+            norm = _normalize(fix_inconsistent_naming(stripped_title))
+            if norm:
+                fallback_titles.add(norm)
+        for alt in video.get("alternative_titles") or ():
+            alt_text = _coerce_text(alt)
+            if not alt_text:
+                continue
+            for candidate in (alt_text, strip_title_qualifiers(alt_text)[0]):
+                norm = _normalize(fix_inconsistent_naming(candidate))
+                if norm:
+                    fallback_titles.add(norm)
+        if (
+            (wanted_title and wanted_title in api_titles)
+            or (not year_conflicts and bool(fallback_titles & api_titles))
+            or (matched_by_imdb and not year_conflicts)
+        ):
             matches.append("title")
-        if video.get("year") and _safe_int(video.get("year")) == year:
+        if matched_by_imdb and not year_conflicts:
+            matches.append("imdb_id")
+        if video_year is not None and video_year == year:
             matches.append("year")
     resolution = _coerce_text(video.get("resolution")).lower()
     if resolution and resolution in release.lower():
@@ -461,16 +742,45 @@ def _http_error_response(error):
     return HttpResponse(error.code, body, _http_error_headers(error))
 
 
+def _require_titlovi_url(url):
+    try:
+        parts = urllib.parse.urlsplit(str(url or ""))
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError("titlovi URL must use https://titlovi.com") from exc
+    host = (parts.hostname or "").lower()
+    if (
+        parts.scheme.lower() != "https"
+        or port not in (None, 443)
+        or parts.username is not None
+        or parts.password is not None
+        or not (host == "titlovi.com" or host.endswith(".titlovi.com"))
+    ):
+        raise ValueError("titlovi URL must use https://titlovi.com")
+    return str(url)
+
+
+class _TitloviRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follow HTTPS redirects only within titlovi.com."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        _require_titlovi_url(resolved)
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
 def _urlopen_with_retry(request, timeout):
     # Perform the raw urllib call with a bounded retry on transient transport failures.
     # The retry wraps the existing behaviour: a successful response and a non-retriable
     # HTTPError (4xx other than 429) return exactly what the helper returned before, and
     # 5xx/429 are still converted to an HttpResponse so callers keep their 429 -> error
     # mapping and _raise_for_status handling. Only genuine network blips are retried.
+    _require_titlovi_url(request.full_url)
+    opener = urllib.request.build_opener(_TitloviRedirectHandler())
     last_error = None
     for attempt in range(1, HTTP_MAX_ATTEMPTS + 1):
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            with opener.open(request, timeout=timeout) as response:
                 return HttpResponse(response.getcode(), response.read(), dict(response.headers.items()))
         except urllib.error.HTTPError as error:
             response = _http_error_response(error)

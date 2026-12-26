@@ -167,6 +167,33 @@ def derive_matches(video, candidate_title):
     return matches
 
 
+def _require_moviesubtitles_url(url):
+    try:
+        parts = urllib.parse.urlsplit(str(url or ""))
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError("moviesubtitles URL must use https://www.moviesubtitles.org") from exc
+    host = (parts.hostname or "").lower()
+    if (
+        parts.scheme.lower() != "https"
+        or port not in (None, 443)
+        or parts.username is not None
+        or parts.password is not None
+        or not (host == "moviesubtitles.org" or host.endswith(".moviesubtitles.org"))
+    ):
+        raise ValueError("moviesubtitles URL must use https://www.moviesubtitles.org")
+    return str(url)
+
+
+class _MoviesubtitlesRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follow HTTPS redirects only within moviesubtitles.org."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        _require_moviesubtitles_url(resolved)
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
 class MoviesubtitlesProvider:
     def __init__(self):
         self._user_agent = ua_generator.generate(
@@ -175,11 +202,17 @@ class MoviesubtitlesProvider:
             browser=("firefox", "chrome"),
             options=Options(latest_versions=True),
         ).text
+        self._opener = urllib.request.build_opener(_MoviesubtitlesRedirectHandler())
 
     def _http_request(self, url, data=None, timeout=HTTP_TIMEOUT_SECONDS, referer=None):
         try:
             return _open_url(
-                url, data=data, timeout=timeout, referer=referer, user_agent=self._user_agent
+                url,
+                data=data,
+                timeout=timeout,
+                referer=referer,
+                user_agent=self._user_agent,
+                opener=self._opener,
             )
         except urllib.error.HTTPError as error:
             body = _read_http_error_body(error)
@@ -335,7 +368,8 @@ def _is_sidecar(name):
     return os.path.basename(name).startswith(".")
 
 
-def _open_url(url, data=None, timeout=HTTP_TIMEOUT_SECONDS, referer=None, *, user_agent):
+def _open_url(url, data=None, timeout=HTTP_TIMEOUT_SECONDS, referer=None, *, user_agent, opener=None):
+    url = _require_moviesubtitles_url(url)
     headers = {
         "User-Agent": user_agent,
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -344,7 +378,8 @@ def _open_url(url, data=None, timeout=HTTP_TIMEOUT_SECONDS, referer=None, *, use
     if referer:
         headers["Referer"] = referer
     request = urllib.request.Request(url, data=data, headers=headers)
-    with urllib.request.urlopen(request, timeout=timeout) as response:
+    active_opener = opener or urllib.request.build_opener(_MoviesubtitlesRedirectHandler())
+    with active_opener.open(request, timeout=timeout) as response:
         return response.read()
 
 

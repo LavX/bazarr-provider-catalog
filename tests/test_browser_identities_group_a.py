@@ -21,6 +21,13 @@ PROVIDER_CASES = {
             ("_http_get", ("https://animetosho.org/second",), {}),
         ],
     ),
+    "bayflix": (
+        "BayflixProvider",
+        [
+            ("_http_get", ("https://bayflix.sb/api/subtitles/search?title=Dune",), {}),
+            ("_http_get", ("https://bayflix.sb/api/subtitles/download/dune-2021",), {}),
+        ],
+    ),
     "bollynook": (
         "BollyNookProvider",
         [
@@ -140,7 +147,7 @@ class _OfflineResponse:
         if set_cookie:
             self.headers.add_header("Set-Cookie", set_cookie)
 
-    def read(self):
+    def read(self, *_args):
         return b"ok"
 
     def getcode(self):

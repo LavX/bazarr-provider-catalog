@@ -38,6 +38,8 @@ PROVIDER_ID = "zimuku"
 BASE_URL = "https://zimuku.org"
 SEARCH_URL = f"{BASE_URL}/search"
 HTTP_TIMEOUT_SECONDS = 30
+MAX_MERGED_TITLE_SEARCHES = 2
+MAX_FALLBACK_TITLE_SEARCHES = 5
 YUNSUO_MAX_VERIFY_ATTEMPTS = 8
 YUNSUO_COORDINATE_X_RANGE = (800, 1920)
 YUNSUO_COORDINATE_Y_RANGE = (600, 1080)
@@ -435,7 +437,11 @@ def extract_download(body, payload=None):
 def derive_matches(video, item):
     video = video or {}
     release = item.get("release_info") if isinstance(item, dict) else item
+    entry_title = item.get("entry_title") if isinstance(item, dict) else None
+    raw_name = (item.get("raw_name") if isinstance(item, dict) else None) or release
     normalized = _normalize(release)
+    token_pool = set(normalized.split()) | set(_tokens(entry_title))
+    candidates = _title_candidates(video)
     matches = []
     year = item.get("year") if isinstance(item, dict) else None
     if video.get("year") and year and int(video.get("year")) == int(year):
@@ -447,8 +453,7 @@ def derive_matches(video, item):
     except (TypeError, ValueError):
         video_season = video_episode = None
     if video.get("kind") == "episode":
-        series_tokens = _tokens(video.get("series"))
-        if series_tokens and all(token in normalized.split() for token in series_tokens):
+        if _matches_any_candidate(candidates, token_pool, (raw_name, entry_title)):
             matches.append("series")
         if video_season is not None and season == video_season:
             matches.append("season")
@@ -458,13 +463,11 @@ def derive_matches(video, item):
         # ("[Group][Title 第三季][01-12][1080P]..."), so latin token extraction
         # misses series, season, and episode. The parent search result identifies
         # the show and season; episode ranges/numbers come from the raw row name.
-        entry_title = item.get("entry_title") if isinstance(item, dict) else None
         item_season = _coerce_int(item.get("season")) if isinstance(item, dict) else None
-        raw_name = (item.get("raw_name") if isinstance(item, dict) else None) or release
         if (
             video_season is not None
             and item_season == video_season
-            and _title_in_entry(entry_title, _title_candidates(video))
+            and _title_in_entry(entry_title, candidates)
         ):
             if "series" not in matches:
                 matches.append("series")
@@ -476,8 +479,7 @@ def derive_matches(video, item):
         if not video.get("year") and {"series", "season", "episode"}.issubset(matches):
             matches.append("year")
     else:
-        title_tokens = _tokens(video.get("title"))
-        if title_tokens and all(token in normalized.split() for token in title_tokens):
+        if _matches_any_candidate(candidates, token_pool, (raw_name, entry_title)):
             matches.append("title")
     if _matches_source(video.get("source"), normalized):
         matches.append("source")
@@ -487,13 +489,17 @@ def derive_matches(video, item):
     return matches
 
 
-def compute_score(video, item):
-    matches = set(derive_matches(video, item))
-    if video.get("kind") == "episode" and {"series", "season", "episode"}.issubset(matches):
+def _score_for_matches(video, matches):
+    match_set = set(matches)
+    if (video or {}).get("kind") == "episode" and {"series", "season", "episode"}.issubset(match_set):
         return 100
-    if video.get("kind") == "movie" and "title" in matches:
+    if (video or {}).get("kind") == "movie" and "title" in match_set:
         return 90
-    return 70 if matches else 40
+    return 70 if match_set else 40
+
+
+def compute_score(video, item):
+    return _score_for_matches(video, derive_matches(video, item))
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -527,61 +533,96 @@ class ZimukuProvider:
         if not requested:
             return []
         titles = _title_candidates(video)
-        results = []
-        seen = set()
-        for title in titles:
-            query = _query_for_title(title, video)
-            search_url = f"{SEARCH_URL}?q={urllib.parse.quote_plus(query)}"
-            search_response = self._bypass_get(search_url, config or {})
-            if (
-                video.get("kind") == "episode"
-                and video.get("season")
-                and query != title
-                and not _has_search_items(search_response.content)
-            ):
-                # Zimuku lists anime under Chinese/Japanese titles without "S02",
-                # and the ".S02" suffix turns a matching title into zero results.
-                # Seasons are still filtered below from the result titles.
+        results_by_key = {}
+        primary_matched = False
+        title_searches = 0
+        for index, title in enumerate(titles):
+            if index > 0:
+                if primary_matched and title_searches >= MAX_MERGED_TITLE_SEARCHES:
+                    break
+                if title_searches >= MAX_FALLBACK_TITLE_SEARCHES:
+                    break
                 _sleep(config)
-                search_url = f"{SEARCH_URL}?q={urllib.parse.quote_plus(title)}"
-                search_response = self._bypass_get(search_url, config or {})
-            title_rows = []
-            for row in parse_search_subtitle_rows(search_response.content, video):
-                if not _requested(row["language"], requested):
-                    continue
-                if not _row_matches_episode(video, row):
-                    continue
-                key = (row["detail_url"], row["language"])
-                if key in seen:
-                    continue
-                seen.add(key)
-                title_rows.append(row)
-                results.append(self._result(video, row, requested=requested))
-            if not title_rows:
-                for result_page in parse_search_results(search_response.content, video):
-                    _sleep(config)
-                    rows = parse_episode_page(
-                        self._bypass_get(result_page["url"], config or {}, referer=search_url).content,
-                        result_page["year"],
-                        entry_title=result_page["title"],
-                        season=result_page.get("season"),
+            try:
+                title_rows = self._search_title_rows(
+                    title,
+                    video,
+                    requested,
+                    config or {},
+                    has_prior_hits=bool(results_by_key),
+                )
+            except Exception as error:
+                if results_by_key:
+                    logger.warning(
+                        "Zimuku complementary search for %r failed (%s); keeping primary hits",
+                        title,
+                        error,
                     )
-                    for row in rows:
-                        if not _requested(row["language"], requested):
-                            continue
-                        if not _row_matches_episode(video, row):
-                            continue
-                        key = (row["detail_url"], row["language"])
-                        if key in seen:
-                            continue
-                        seen.add(key)
-                        title_rows.append(row)
-                        results.append(self._result(video, row, requested=requested))
-            # Stop searching additional alternative titles once a valid match
-            # under one of the video's titles is found.
-            if any(_title_in_entry(row.get("entry_title"), titles) for row in title_rows):
+                    break
+                raise
+            title_searches += 1
+            for row in title_rows:
+                key = (_canonical_detail_key(row["detail_url"]), row["language"])
+                _merge_result(results_by_key, key, self._result(video, row, requested=requested), video)
+            has_valid_match = any(_title_in_entry(row.get("entry_title"), titles) for row in title_rows)
+            if index == 0:
+                primary_matched = has_valid_match
+            elif primary_matched or has_valid_match:
                 break
-        return sorted(results, key=lambda result: result["score"], reverse=True)
+        return sorted(results_by_key.values(), key=lambda result: result["score"], reverse=True)
+
+    def _search_title_rows(self, title, video, requested, config, has_prior_hits=False):
+        query = _query_for_title(title, video)
+        search_url = f"{SEARCH_URL}?q={urllib.parse.quote_plus(query)}"
+        search_response = self._bypass_get(search_url, config)
+        if (
+            video.get("kind") == "episode"
+            and video.get("season")
+            and query != title
+            and not _has_search_items(search_response.content)
+        ):
+            # Zimuku lists anime under Chinese/Japanese titles without "S02",
+            # and the ".S02" suffix turns a matching title into zero results.
+            # Seasons are still filtered below from the result titles.
+            _sleep(config)
+            search_url = f"{SEARCH_URL}?q={urllib.parse.quote_plus(title)}"
+            search_response = self._bypass_get(search_url, config)
+        title_rows = []
+        seen_local = set()
+        for row in parse_search_subtitle_rows(search_response.content, video):
+            if not _requested(row["language"], requested) or not _row_matches_episode(video, row):
+                continue
+            key = (_canonical_detail_key(row["detail_url"]), row["language"])
+            if key in seen_local:
+                continue
+            seen_local.add(key)
+            title_rows.append(row)
+        if title_rows:
+            return title_rows
+        for result_page in parse_search_results(search_response.content, video):
+            _sleep(config)
+            try:
+                page_response = self._bypass_get(result_page["url"], config, referer=search_url)
+            except Exception as error:
+                if has_prior_hits or title_rows:
+                    logger.warning("Zimuku result page %s failed (%s); keeping collected hits", result_page["url"], error)
+                    break
+                raise
+            rows = parse_episode_page(
+                page_response.content,
+                result_page["year"],
+                entry_title=result_page["title"],
+                season=result_page.get("season"),
+            )
+            for row in rows:
+                if not _requested(row["language"], requested) or not _row_matches_episode(video, row):
+                    continue
+                key = (_canonical_detail_key(row["detail_url"]), row["language"])
+                if key in seen_local:
+                    continue
+                seen_local.add(key)
+                title_rows.append(row)
+        return title_rows
 
     def download(self, provider_payload, language, config):
         provider_payload = dict(provider_payload or {})
@@ -715,6 +756,11 @@ class ZimukuProvider:
         return solved
 
     def _solve_with_external_solver(self, challenge, config, solver_url):
+        try:
+            solver_url = _validate_external_solver_url(solver_url)
+        except ValueError as error:
+            logger.warning("Zimuku external captcha solver URL rejected: %s", error)
+            return None
         cooldown = get_solve_cooldown(solver_url)
         if not cooldown.is_available():
             logger.debug("Zimuku external captcha solver is in cooldown, skipping")
@@ -777,8 +823,9 @@ class ZimukuProvider:
             return HttpResponse(error.code, error.read(), dict(error.headers.items()), error.geturl())
 
     def _raw_request(self, url, method="GET", data=None, headers=None, timeout=HTTP_TIMEOUT_SECONDS):
+        url = _validate_external_solver_url(url)
         request = urllib.request.Request(url, data=data, headers=headers or {}, method=method)
-        with self._opener.open(request, timeout=timeout) as response:
+        with self._no_redirect_opener.open(request, timeout=timeout) as response:
             return response.read()
 
     def _set_cookie(self, name, value, url):
@@ -803,6 +850,23 @@ class ZimukuProvider:
             rfc2109=False,
         )
         self._cookie_jar.set_cookie(cookie)
+
+
+def _validate_external_solver_url(url):
+    text = str(url or "").strip()
+    try:
+        parts = urllib.parse.urlsplit(text)
+        _ = parts.port
+    except ValueError as exc:
+        raise ValueError("captcha_solver_url is invalid") from exc
+    if (
+        parts.scheme.lower() not in {"http", "https"}
+        or not parts.hostname
+        or parts.username is not None
+        or parts.password is not None
+    ):
+        raise ValueError("captcha_solver_url must use http:// or https:// with a host and no credentials")
+    return text
 
 
 def _query_for_title(title, video):
@@ -949,6 +1013,14 @@ def _only_season_tail(tokens):
     return True
 
 
+def _has_non_ascii_letter(value):
+    folded = "".join(
+        ch for ch in unicodedata.normalize("NFKD", _coerce_text(value))
+        if not unicodedata.combining(ch)
+    )
+    return any(ch.isalpha() and not ch.isascii() for ch in folded)
+
+
 def _title_candidates(video):
     title_key = "series" if (video or {}).get("kind") == "episode" else "title"
     alt_key = "alternative_series" if (video or {}).get("kind") == "episode" else "alternative_titles"
@@ -958,7 +1030,52 @@ def _title_candidates(video):
         values.append(alternatives)
     elif isinstance(alternatives, (list, tuple)):
         values.extend(alternatives)
-    return list(dict.fromkeys(_coerce_text(value) for value in values if _coerce_text(value)))
+    deduped = {}
+    for raw in values:
+        text = _coerce_text(raw)
+        if text:
+            deduped.setdefault(_normalize_title(text) or text.casefold(), text)
+    unique = list(deduped.values())
+    if len(unique) <= 2:
+        return unique
+    lead_non_ascii = _has_non_ascii_letter(unique[0])
+    return [unique[0]] + sorted(unique[1:], key=lambda item: _has_non_ascii_letter(item) == lead_non_ascii)
+
+
+def _matches_any_candidate(candidates, token_pool, raw_texts):
+    compact_texts = [_normalize_title(text) for text in raw_texts if text]
+    for candidate in candidates or ():
+        if _has_non_ascii_letter(candidate):
+            compact = _normalize_title(candidate)
+            if len(compact) >= 2 and any(compact in text for text in compact_texts):
+                return True
+        else:
+            tokens = _tokens(candidate)
+            if tokens and all(token in token_pool for token in tokens):
+                return True
+    return False
+
+
+def _canonical_detail_key(url):
+    parts = urllib.parse.urlsplit(_coerce_text(url))
+    path = parts.path.rstrip("/")
+    return f"{(parts.hostname or '').lower()}{path}" if parts.hostname else path
+
+
+def _merge_result(results_by_key, key, candidate, video):
+    existing = results_by_key.get(key)
+    if existing is None:
+        results_by_key[key] = candidate
+        return
+    winner = (
+        candidate
+        if (candidate["score"], len(candidate["matches"]), len(candidate.get("release_info") or ""))
+        > (existing["score"], len(existing["matches"]), len(existing.get("release_info") or ""))
+        else existing
+    )
+    merged = list(dict.fromkeys([*winner["matches"], *existing["matches"], *candidate["matches"]]))
+    score = max(existing["score"], candidate["score"], _score_for_matches(video, merged))
+    results_by_key[key] = {**winner, "matches": merged, "score": score, "score_without_hash": score}
 
 
 def _normalize_title(title):

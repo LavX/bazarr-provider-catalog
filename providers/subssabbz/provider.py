@@ -195,8 +195,9 @@ class SubsSabBzProvider:
                 failures += 1
                 if error.code != 403 or failures >= 3:
                     raise
+                delay = _retry_delay_seconds(error, failures)
                 error.close()
-                time.sleep(10)
+                time.sleep(delay)
 
     def search(self, video, languages, config):
         video = dict(video or {})
@@ -764,6 +765,23 @@ def _content_payload(content, subtitle_format):
 
 def _content_type(subtitle_format):
     return "text/plain" if subtitle_format == "sub" else "application/x-subrip"
+
+
+RETRY_BACKOFF_SECONDS = 1.0
+RETRY_BACKOFF_CAP_SECONDS = 4.0
+
+
+def _retry_delay_seconds(error, attempt):
+    headers = getattr(error, "headers", None)
+    raw = headers.get("Retry-After") if headers else None
+    if raw is not None:
+        try:
+            seconds = float(str(raw).strip())
+            if seconds >= 0:
+                return min(seconds, RETRY_BACKOFF_CAP_SECONDS)
+        except (TypeError, ValueError):
+            pass
+    return min(RETRY_BACKOFF_SECONDS * (2 ** max(attempt - 1, 0)), RETRY_BACKOFF_CAP_SECONDS)
 
 
 def _sleep(config):

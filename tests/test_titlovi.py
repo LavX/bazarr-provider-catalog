@@ -469,25 +469,27 @@ class TitloviProviderTests(unittest.TestCase):
 
     def test_http_get_converts_urllib_http_error_to_response(self):
         provider = self.mod.TitloviProvider()
-        original_urlopen = self.mod.urllib.request.urlopen
+        original_build_opener = self.mod.urllib.request.build_opener
         original_sleep = self.mod.time.sleep
 
-        def raise_http_error(request, timeout=10):
-            del request, timeout
-            raise self.mod.urllib.error.HTTPError(
-                "https://kodi.titlovi.com/api/subtitles/search",
-                429,
-                "Too Many Requests",
-                {},
-                io.BytesIO(b"limited"),
-            )
+        class _ErrorOpener:
+            def open(self, request, timeout=10):
+                del request, timeout
+                raise self.mod.urllib.error.HTTPError(
+                    "https://kodi.titlovi.com/api/subtitles/search",
+                    429,
+                    "Too Many Requests",
+                    {},
+                    io.BytesIO(b"limited"),
+                )
 
-        self.mod.urllib.request.urlopen = raise_http_error
+        _ErrorOpener.mod = self.mod
+        self.mod.urllib.request.build_opener = lambda *_handlers: _ErrorOpener()
         self.mod.time.sleep = lambda *_args, **_kwargs: None
         try:
             response = provider._http_get("https://kodi.titlovi.com/api/subtitles/search")
         finally:
-            self.mod.urllib.request.urlopen = original_urlopen
+            self.mod.urllib.request.build_opener = original_build_opener
             self.mod.time.sleep = original_sleep
 
         self.assertEqual(response.status_code, 429)
@@ -525,7 +527,20 @@ class TitloviTransportRetryTests(unittest.TestCase):
     def setUp(self):
         self.mod = _load_provider_module()
         self.sleeps = []
+        self._orig_build_opener = self.mod.urllib.request.build_opener
+        self._orig_sleep = self.mod.time.sleep
         self.mod.time.sleep = lambda seconds=0, *a, **k: self.sleeps.append(seconds)
+
+    def tearDown(self):
+        self.mod.urllib.request.build_opener = self._orig_build_opener
+        self.mod.time.sleep = self._orig_sleep
+
+    def _patch_open(self, fn):
+        class _Opener:
+            def open(self, request, timeout=10):
+                return fn(request, timeout=timeout)
+
+        self.mod.urllib.request.build_opener = lambda *_handlers: _Opener()
 
     def test_http_get_retries_transient_urlerror_then_succeeds(self):
         provider = self.mod.TitloviProvider()
@@ -538,7 +553,7 @@ class TitloviTransportRetryTests(unittest.TestCase):
                 raise self.mod.urllib.error.URLError("connection reset")
             return _FakeResponse(200, b'{"ok": true}', {})
 
-        self.mod.urllib.request.urlopen = fake_urlopen
+        self._patch_open(fake_urlopen)
         response = provider._http_get("https://kodi.titlovi.com/api/subtitles/search")
 
         self.assertEqual(len(calls), 3)
@@ -560,7 +575,7 @@ class TitloviTransportRetryTests(unittest.TestCase):
                 )
             return _FakeResponse(200, b'{"SubtitleResults": []}', {})
 
-        self.mod.urllib.request.urlopen = fake_urlopen
+        self._patch_open(fake_urlopen)
         response = provider._http_get("https://kodi.titlovi.com/api/subtitles/search")
 
         self.assertEqual(len(calls), 2)
@@ -578,7 +593,7 @@ class TitloviTransportRetryTests(unittest.TestCase):
                 raise self.mod.socket.timeout("timed out")
             return _FakeResponse(200, _fixture("titlovi_login.json"), {})
 
-        self.mod.urllib.request.urlopen = fake_urlopen
+        self._patch_open(fake_urlopen)
         response = provider._http_post(self.mod.TOKEN_URL, params={"username": "u"})
 
         self.assertEqual(len(calls), 2)
@@ -596,7 +611,7 @@ class TitloviTransportRetryTests(unittest.TestCase):
                 request.full_url, 404, "Not Found", {}, io.BytesIO(b"missing")
             )
 
-        self.mod.urllib.request.urlopen = fake_urlopen
+        self._patch_open(fake_urlopen)
         response = provider._http_get("https://kodi.titlovi.com/api/subtitles/search")
 
         # 4xx other than 429 is converted on the first attempt and never retried.
@@ -614,7 +629,7 @@ class TitloviTransportRetryTests(unittest.TestCase):
             calls.append(1)
             raise self.mod.urllib.error.URLError("dns failure")
 
-        self.mod.urllib.request.urlopen = fake_urlopen
+        self._patch_open(fake_urlopen)
         with self.assertRaises(self.mod.urllib.error.URLError):
             provider._http_get("https://kodi.titlovi.com/api/subtitles/search")
 
@@ -634,11 +649,227 @@ class TitloviTransportRetryTests(unittest.TestCase):
                 )
             return _FakeResponse(200, b"{}", {})
 
-        self.mod.urllib.request.urlopen = fake_urlopen
+        self._patch_open(fake_urlopen)
         response = provider._http_get("https://kodi.titlovi.com/api/subtitles/search")
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(self.sleeps, [2.0])
+
+
+class TitloviSeriesMatchingAndAuthTests(unittest.TestCase):
+    def setUp(self):
+        self.mod = _load_provider_module()
+
+    def test_episode_search_uses_series_imdb_id_and_matches_country_qualified_series(self):
+        provider = self.mod.TitloviProvider()
+        provider._http_post = lambda url, params=None, headers=None, timeout=10: self.mod.HttpResponse(
+            200, _fixture("titlovi_login.json"), {}
+        )
+        seen_params = []
+        payload = {
+            "PagesAvailable": 1,
+            "SubtitleResults": [
+                {
+                    "Id": 5001,
+                    "Title": "Shameless",
+                    "Lang": "Bosanski",
+                    "Link": "https://titlovi.com/download/?type=2&mediaid=5001",
+                    "Release": "WEB.x265-MiNX / WEB.h264-TBS / x264-mSD",
+                    "Season": 10,
+                    "Episode": 10,
+                    "Year": 2011,
+                    "Rating": 5.0,
+                    "DownloadCount": 3377,
+                }
+            ],
+        }
+
+        def get(url, params=None, headers=None, timeout=10):
+            del url, headers, timeout
+            seen_params.append(dict(params or {}))
+            if params.get("query") == "Shameless (US)":
+                return self.mod.HttpResponse(200, json.dumps({"PagesAvailable": 0, "SubtitleResults": []}), {})
+            return self.mod.HttpResponse(200, json.dumps(payload), {})
+
+        provider._http_get = get
+        video = {
+            "kind": "episode",
+            "series": "Shameless (US)",
+            "season": 10,
+            "episode": 10,
+            "year": 2011,
+            "imdb_id": None,
+            "series_imdb_id": "tt1586680",
+            "source": "Web",
+            "release_group": "TBS",
+        }
+        results = provider.search(
+            video,
+            [{"alpha3": "srp"}, {"alpha3": "hrv"}, {"alpha3": "bos"}],
+            {"username": "user", "password": "pass"},
+        )
+
+        self.assertEqual([call["query"] for call in seen_params], ["Shameless (US)", "Shameless"])
+        self.assertEqual(seen_params[0]["imdbID"], "tt1586680")
+        self.assertEqual(seen_params[1]["imdbID"], "tt1586680")
+        self.assertEqual([item["provider_payload"]["subtitle_id"] for item in results], ["5001"])
+        self.assertTrue(
+            {"series", "series_imdb_id", "season", "episode", "year", "source", "release_group"}.issubset(
+                results[0]["matches"]
+            )
+        )
+
+    def test_episode_search_retries_without_imdb_and_rejects_wrong_year_remake(self):
+        provider = self.mod.TitloviProvider()
+        provider._http_post = lambda url, params=None, headers=None, timeout=10: self.mod.HttpResponse(
+            200, _fixture("titlovi_login.json"), {}
+        )
+        seen_params = []
+        mixed_remakes = {
+            "PagesAvailable": 1,
+            "SubtitleResults": [
+                {
+                    "Id": 6001,
+                    "Title": "Shameless",
+                    "Lang": "Bosanski",
+                    "Link": "https://titlovi.com/download/?type=2&mediaid=6001",
+                    "Release": "DVDRip-UK",
+                    "Season": 10,
+                    "Episode": 10,
+                    "Year": 2004,
+                    "Rating": 4.0,
+                    "DownloadCount": 10,
+                },
+                {
+                    "Id": 6002,
+                    "Title": "Shameless",
+                    "Lang": "Bosanski",
+                    "Link": "https://titlovi.com/download/?type=2&mediaid=6002",
+                    "Release": "WEB.h264-TBS",
+                    "Season": 10,
+                    "Episode": 10,
+                    "Year": 2011,
+                    "Rating": 5.0,
+                    "DownloadCount": 3377,
+                },
+            ],
+        }
+
+        def get(url, params=None, headers=None, timeout=10):
+            del url, headers, timeout
+            seen_params.append(dict(params or {}))
+            if params.get("imdbID"):
+                return self.mod.HttpResponse(200, json.dumps({"PagesAvailable": 0, "SubtitleResults": []}), {})
+            return self.mod.HttpResponse(200, json.dumps(mixed_remakes), {})
+
+        provider._http_get = get
+        video = {
+            "kind": "episode",
+            "series": "Shameless (US)",
+            "season": 10,
+            "episode": 10,
+            "year": 2011,
+            "series_imdb_id": "tt1586680",
+        }
+        results = provider.search(video, [{"alpha3": "bos"}], {"username": "user", "password": "pass"})
+
+        self.assertEqual([item["provider_payload"]["subtitle_id"] for item in results], ["6002"])
+        self.assertIn("series", results[0]["matches"])
+        self.assertNotIn("series_imdb_id", results[0]["matches"])
+        # Direct derive_matches check: UK 2004 remake must not match US 2011 series.
+        uk_matches = self.mod.derive_matches(video, "Shameless", "", "DVDRip-UK", season=10, episode=10, year=2004)
+        self.assertNotIn("series", uk_matches)
+
+    def test_episode_search_scans_beyond_page_three_when_episode_is_on_later_page(self):
+        provider = self.mod.TitloviProvider()
+        provider._http_post = lambda url, params=None, headers=None, timeout=10: self.mod.HttpResponse(
+            200, _fixture("titlovi_login.json"), {}
+        )
+        pages_seen = []
+
+        def get(url, params=None, headers=None, timeout=10):
+            del url, headers, timeout
+            page = params.get("pg") or 1
+            pages_seen.append(page)
+            ep = 10 if page == 4 else (20 - page)
+            row = {
+                "Id": 7000 + page,
+                "Title": "Shameless",
+                "Lang": "Bosanski",
+                "Link": f"https://titlovi.com/download/?type=2&mediaid={7000 + page}",
+                "Release": "WEB.h264-TBS",
+                "Season": 10,
+                "Episode": ep,
+                "Year": 2011,
+                "Rating": 5.0,
+                "DownloadCount": 100,
+            }
+            return self.mod.HttpResponse(200, json.dumps({"PagesAvailable": 6, "SubtitleResults": [row]}), {})
+
+        provider._http_get = get
+        video = {
+            "kind": "episode",
+            "series": "Shameless (US)",
+            "season": 10,
+            "episode": 10,
+            "year": 2011,
+            "series_imdb_id": "tt1586680",
+        }
+        results = provider.search(video, [{"alpha3": "bos"}], {"username": "user", "password": "pass"})
+
+        self.assertEqual(pages_seen, [1, 2, 3, 4])
+        self.assertEqual([item["provider_payload"]["subtitle_id"] for item in results], ["7004"])
+
+    def test_expired_token_and_401_on_search_trigger_relogin(self):
+        provider = self.mod.TitloviProvider()
+        logins = []
+
+        def post(url, params=None, headers=None, timeout=10):
+            del url, headers, timeout
+            logins.append(dict(params or {}))
+            token_name = f"token-{len(logins)}"
+            exp = "2020-01-01T00:00:00Z" if len(logins) == 1 else "2035-01-01T00:00:00Z"
+            body = json.dumps({"Token": token_name, "UserId": 77, "ExpirationDate": exp})
+            return self.mod.HttpResponse(200, body, {})
+
+        tokens_sent = []
+
+        def get(url, params=None, headers=None, timeout=10):
+            del url, headers, timeout
+            tokens_sent.append(params.get("token"))
+            if params.get("token") == "token-1":
+                return self.mod.HttpResponse(401, b"unauthorized", {})
+            return self.mod.HttpResponse(200, _fixture("titlovi_search_chernobyl_s01.json"), {})
+
+        provider._http_post = post
+        provider._http_get = get
+        video = _video("titlovi_video_chernobyl_s01e01.json")
+        results = provider.search(video, [{"alpha3": "srp"}], {"username": "user", "password": "pass"})
+
+        self.assertEqual(len(logins), 2)
+        self.assertEqual(tokens_sent, ["token-1", "token-2"])
+        self.assertEqual([item["provider_payload"]["subtitle_id"] for item in results], ["2001", "2002"])
+
+        # Changing credentials forces a fresh login instead of reusing the previous token.
+        provider.search(video, [{"alpha3": "srp"}], {"username": "user2", "password": "pass2"})
+        self.assertEqual(len(logins), 3)
+        self.assertEqual(logins[-1]["username"], "user2")
+
+    def test_persistent_401_on_search_raises_permission_error(self):
+        provider = self.mod.TitloviProvider()
+        provider._http_post = lambda url, params=None, headers=None, timeout=10: self.mod.HttpResponse(
+            200, _fixture("titlovi_login.json"), {}
+        )
+        provider._http_get = lambda url, params=None, headers=None, timeout=10: self.mod.HttpResponse(
+            401, b"unauthorized", {}
+        )
+
+        with self.assertRaisesRegex(PermissionError, "Titlovi login failed"):
+            provider.search(
+                _video("titlovi_video_chernobyl_s01e01.json"),
+                [{"alpha3": "srp"}],
+                {"username": "user", "password": "pass"},
+            )
 
 
 if __name__ == "__main__":

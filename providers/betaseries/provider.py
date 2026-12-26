@@ -26,6 +26,33 @@ _WS_RE = re.compile(r"\s+")
 _NON_ALNUM_RE = re.compile(r"[\W_]+", re.UNICODE)
 
 
+def _require_betaseries_url(url):
+    try:
+        parts = urllib.parse.urlsplit(str(url or ""))
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError("betaseries URL must use https://betaseries.com") from exc
+    host = (parts.hostname or "").lower()
+    if (
+        parts.scheme.lower() != "https"
+        or port not in (None, 443)
+        or parts.username is not None
+        or parts.password is not None
+        or not (host == "betaseries.com" or host.endswith(".betaseries.com"))
+    ):
+        raise ValueError("betaseries URL must use https://betaseries.com")
+    return str(url)
+
+
+class _BetaSeriesRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follow HTTPS redirects only within betaseries.com."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        _require_betaseries_url(resolved)
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
 class BetaSeriesProvider:
     def search(self, video, languages, config):
         token = _token(config)
@@ -85,6 +112,7 @@ class BetaSeriesProvider:
 
     def _http_get_bytes(self, url, timeout=HTTP_TIMEOUT_SECONDS, config=None):
         del config
+        url = _require_betaseries_url(url)
         request = urllib.request.Request(
             url,
             headers={
@@ -92,7 +120,8 @@ class BetaSeriesProvider:
                 "Accept": "application/json,*/*",
             },
         )
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        opener = urllib.request.build_opener(_BetaSeriesRedirectHandler())
+        with opener.open(request, timeout=timeout) as response:
             return response.read()
 
     def _result(self, video, row, language, base_matches):

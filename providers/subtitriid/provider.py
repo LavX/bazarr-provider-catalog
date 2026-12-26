@@ -125,6 +125,33 @@ def derive_matches(video, row):
     return matches
 
 
+def _require_subtitriid_url(url):
+    try:
+        parts = urllib.parse.urlsplit(str(url or ""))
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError("subtitriid URL must use https://subtitri.do.am") from exc
+    host = (parts.hostname or "").lower()
+    if (
+        parts.scheme.lower() != "https"
+        or port not in (None, 443)
+        or parts.username is not None
+        or parts.password is not None
+        or not (host == "subtitri.do.am" or host.endswith(".subtitri.do.am"))
+    ):
+        raise ValueError("subtitriid URL must use https://subtitri.do.am")
+    return str(url)
+
+
+class _SubtitriIdRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follow HTTPS redirects only within subtitri.do.am."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        _require_subtitriid_url(resolved)
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
 class SubtitriIdProvider:
     def __init__(self):
         self._user_agent = ua_generator.generate(
@@ -133,8 +160,10 @@ class SubtitriIdProvider:
             browser=("firefox", "chrome"),
             options=Options(latest_versions=True),
         ).text
+        self._opener = urllib.request.build_opener(_SubtitriIdRedirectHandler())
 
     def _http_get(self, url, timeout=HTTP_TIMEOUT_SECONDS, referer=None):
+        url = _require_subtitriid_url(url)
         headers = {
             "User-Agent": self._user_agent,
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -143,7 +172,7 @@ class SubtitriIdProvider:
         if referer:
             headers["Referer"] = referer
         request = urllib.request.Request(url, headers=headers)
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with self._opener.open(request, timeout=timeout) as response:
             return response.read()
 
     def search(self, video, languages, config):

@@ -201,7 +201,6 @@ class KitsunekkoHttpTests(unittest.TestCase):
     def test_http_get_retries_transient_timeout(self):
         provider = self.mod.KitsunekkoProvider()
         calls = []
-        original_urlopen = self.mod.urllib.request.urlopen
 
         class Response:
             def __enter__(self):
@@ -213,17 +212,14 @@ class KitsunekkoHttpTests(unittest.TestCase):
             def read(self):
                 return b"ok"
 
-        def fake_urlopen(request, timeout=15):
+        def fake_open(request, timeout=15):
             calls.append((request, timeout))
             if len(calls) == 1:
                 raise socket.timeout("timed out")
             return Response()
 
-        self.mod.urllib.request.urlopen = fake_urlopen
-        try:
-            self.assertEqual(provider._http_get("https://kitsunekko.net/"), b"ok")
-        finally:
-            self.mod.urllib.request.urlopen = original_urlopen
+        provider._opener.open = fake_open
+        self.assertEqual(provider._http_get("https://kitsunekko.net/"), b"ok")
         self.assertEqual(len(calls), 2)
 
 

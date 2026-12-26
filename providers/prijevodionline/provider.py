@@ -192,6 +192,15 @@ CAPTCHA_RE = re.compile(r"captcha|turnstile|robot", re.I)
 PERMISSION_RE = re.compile(r"^[A-Za-z.]+( or [A-Za-z.]+)*$")
 ERROR_CODE_RE = re.compile(r"^[A-Za-z0-9_./-]{1,64}$")
 YEAR_SUFFIX_RE = re.compile(r"\((\d{4})\)$")
+COUNTRY_SUFFIX_RE = re.compile(r"\(([A-Za-z]{2})\)$")
+COUNTRY_SUFFIX_CODES = frozenset(
+    {
+        "ar", "at", "au", "ba", "be", "bg", "br", "ca", "ch", "cn", "cz", "de",
+        "dk", "es", "fi", "fr", "gb", "gr", "hk", "hr", "hu", "ie", "il", "in",
+        "is", "it", "jp", "kr", "me", "mk", "mx", "nl", "no", "nz", "pl", "pt",
+        "ro", "rs", "ru", "se", "si", "sk", "tr", "tw", "ua", "uk", "us", "za",
+    }
+)
 IMDB_RE = re.compile(r"^tt\d{5,10}$")
 
 CLOUDFLARE_STATUS_CODES = {403, 503}
@@ -487,6 +496,58 @@ def strip_year_suffix(title):
     return text[: match.start()].strip(), int(match.group(1))
 
 
+def strip_title_qualifiers(title):
+    """Split trailing '(YYYY)' and/or country '(US)' qualifiers off a title.
+
+    Returns (stripped_title, year, country_code). Never strips down to empty.
+    """
+    text = str(title or "").strip()
+    year = None
+    country = None
+    for _ in range(2):
+        year_match = YEAR_SUFFIX_RE.search(text)
+        if year_match and year is None:
+            candidate = text[: year_match.start()].strip()
+            if candidate:
+                text = candidate
+                year = int(year_match.group(1))
+                continue
+        country_match = COUNTRY_SUFFIX_RE.search(text)
+        if country_match and country is None:
+            code = country_match.group(1).lower()
+            candidate = text[: country_match.start()].strip()
+            if code in COUNTRY_SUFFIX_CODES and candidate:
+                text = candidate
+                country = code
+                continue
+        break
+    return text, year, country
+
+
+def _slug_matches_country(slug, country):
+    if not slug or not country:
+        return False
+    slug_text = str(slug).strip().lower()
+    code = str(country).strip().lower()
+    if code == "gb":
+        return slug_text.endswith("-gb") or slug_text.endswith("-uk")
+    if code == "uk":
+        return slug_text.endswith("-uk") or slug_text.endswith("-gb")
+    return slug_text.endswith(f"-{code}")
+
+
+def _premiere_year_of(item):
+    if not isinstance(item, dict):
+        return None
+    year = _as_int(item.get("premiereYear"))
+    if year is not None:
+        return year
+    premiere_date = str(item.get("premiereDate") or "").strip()
+    if len(premiere_date) >= 4 and premiere_date[:4].isdigit():
+        return int(premiere_date[:4])
+    return None
+
+
 def _titles_equal(wanted, candidate):
     wanted = normalize_title(wanted)
     candidate = normalize_title(candidate)
@@ -499,16 +560,19 @@ def _item_title_matches(item, title):
     return _titles_equal(title, item.get("title")) or _titles_equal(title, item.get("originalTitle"))
 
 
-def match_series(items, title, year):
+def match_series(items, title, year, country=None, strict_year=False):
     """The one series whose title or original title equals the query, or None.
 
-    The query also matches without a trailing '(YYYY)'. Several exact hits are
-    narrowed by premiere year (the video's year, or the year of the suffix).
+    The query also matches without trailing '(YYYY)' or country '(US)' qualifiers.
+    Several exact hits are narrowed by premiere year (the video's year, or the
+    year of the suffix) and then by a country slug suffix when present.
     Anything other than exactly one left is None.
     """
-    stripped, suffix_year = strip_year_suffix(title)
+    stripped, suffix_year, suffix_country = strip_title_qualifiers(title)
     if year is None:
         year = suffix_year
+    if country is None:
+        country = suffix_country
     exact = []
     seen = set()
     for item in items or []:
@@ -521,11 +585,24 @@ def match_series(items, title, year):
             seen.add(series_id)
             exact.append(item)
     if len(exact) == 1:
+        if (strict_year or stripped != title) and year is not None:
+            premiere = _premiere_year_of(exact[0])
+            if premiere is not None and abs(premiere - year) > 1:
+                return None
         return exact[0]
-    if len(exact) > 1 and year is not None:
-        same_year = [item for item in exact if _as_int(item.get("premiereYear")) == year]
-        if len(same_year) == 1:
-            return same_year[0]
+    if len(exact) > 1:
+        pool = exact
+        if year is not None:
+            same_year = [item for item in pool if _premiere_year_of(item) == year]
+            if len(same_year) == 1:
+                return same_year[0]
+            if not same_year:
+                return None
+            pool = same_year
+        if country:
+            same_country = [item for item in pool if _slug_matches_country(item.get("slug"), country)]
+            if len(same_country) == 1:
+                return same_country[0]
     return None
 
 
@@ -635,15 +712,18 @@ def language_payload(key):
 def _item_price(item):
     """(valid, price): price is 0 for free, an int >= 1 when priced.
 
-    Only an explicit 0 is free. A missing, null or unreadable price is unknown,
-    so the row is not valid and never taken as free: a free member row is
-    downloaded without a price quote. The site's detail route answers null for
-    rows its lists price at 1.
+    Only an explicit 0, or a null price explicitly marked behindTokens=False,
+    is free. A missing, null (with behindTokens true or omitted) or unreadable
+    price is unknown, so the row is not valid and never taken as free: a free
+    member row is downloaded without a price quote. The site's detail route
+    answers null (without behindTokens=False) for rows its lists price at 1.
     """
     if not isinstance(item, dict) or "price" not in item:
         return False, None
     raw = item.get("price")
     if raw is None:
+        if item.get("behindTokens") is False:
+            return True, 0
         return False, None
     price = _as_int(raw)
     if price is None or price < 0:
@@ -737,17 +817,37 @@ def release_tokens(item, kind="series"):
     return tokens
 
 
-def derive_matches(video, item, kind, verified=False, year=None):
+def _series_match_names(video):
+    names = []
+    raw_candidates = [video.get("series")] + list(video.get("alternative_series") or ())
+    for raw in raw_candidates:
+        text = str(raw or "").strip()
+        if not text:
+            continue
+        year_stripped = strip_year_suffix(text)[0]
+        qual_stripped = strip_title_qualifiers(text)[0]
+        for candidate in (text, year_stripped, qual_stripped):
+            if candidate and candidate not in names:
+                names.append(candidate)
+    return names
+
+
+def derive_matches(video, item, kind, verified=False, year=None, imdb_verified=False):
     """Subliminal match keys actually present for this row."""
     video = video or {}
     item = item or {}
     matches = []
     video_year = _as_int(video.get("year"))
     if kind == "series":
-        wanted = str(video.get("series") or "")
-        stripped = strip_year_suffix(wanted)[0]
+        raw_series = str(video.get("series") or "").strip()
+        year_conflicts = video_year is not None and year is not None and video_year != year
+        wanted_names = _series_match_names(video)
         titles = (item.get("seriesTitle"), item.get("seriesOriginalTitle"))
-        if any(_titles_equal(wanted, title) or _titles_equal(stripped, title) for title in titles):
+        exact_series = any(_titles_equal(raw_series, title) for title in titles)
+        fallback_series = not year_conflicts and any(
+            _titles_equal(wanted, title) for wanted in wanted_names for title in titles
+        )
+        if verified or exact_series or fallback_series:
             matches.append("series")
         season = _as_int(video.get("season"))
         if season is not None:
@@ -759,6 +859,8 @@ def derive_matches(video, item, kind, verified=False, year=None):
             matches.append("episode")
         if video_year is not None and year is not None and video_year == year:
             matches.append("year")
+        if imdb_verified:
+            matches.append("series_imdb_id")
     else:
         wanted = str(video.get("title") or "")
         titles = (item.get("movieTitle"), item.get("movieOriginalTitle"))
@@ -1664,16 +1766,26 @@ class PrijevodiOnlineProvider:
 
     # Search
 
-    def _find_series(self, session, title, year):
-        stripped, suffix_year = strip_year_suffix(title)
+    def _find_series(self, session, title, year, alternative_series=None, tmdb_id=None, imdb_id=None):
+        raw_title = str(title or "").strip()
+        year_stripped, suffix_year = strip_year_suffix(raw_title)
+        qual_stripped, qual_year, country = strip_title_qualifiers(raw_title)
         if year is None:
-            year = suffix_year
+            year = suffix_year if suffix_year is not None else qual_year
         queries = []
-        for query in (title.strip(), stripped):
+        candidates = [raw_title, year_stripped, qual_stripped]
+        for alt in alternative_series or ():
+            alt_text = str(alt or "").strip()
+            if alt_text:
+                candidates.append(alt_text)
+                candidates.append(strip_title_qualifiers(alt_text)[0])
+        for query in candidates:
             if 2 <= len(query) <= 255 and query not in queries:
                 queries.append(query)
+            if len(queries) >= 5:
+                break
         for query in queries:
-            key = (normalize_title(query), year)
+            key = (normalize_title(query), year, country if query != raw_title else None)
             cached = self._series_cache.get(key, _MISSING)
             if cached is _MISS:
                 continue
@@ -1683,7 +1795,13 @@ class PrijevodiOnlineProvider:
                 session, "/search/results", {"q": query, "type": "series", "perPage": SEARCH_PER_PAGE}
             )
             items, _total = _container(data, "results", "/search/results")
-            match = match_series(items, query, year)
+            match = match_series(
+                items,
+                query,
+                year,
+                country=country,
+                strict_year=(query != raw_title),
+            )
             if match is None:
                 if any(isinstance(item, dict) and _item_title_matches(item, query) for item in items):
                     self._log(logging.INFO, "Prijevodi-Online has several series titled like the query; skipping")
@@ -1692,10 +1810,38 @@ class PrijevodiOnlineProvider:
             value = {
                 "id": _as_int(match.get("id")),
                 "slug": str(match.get("slug") or ""),
-                "premiereYear": _as_int(match.get("premiereYear")),
+                "premiereYear": _premiere_year_of(match),
+                "verified": False,
+                "imdb_verified": False,
             }
             self._series_cache.set(key, value, SERIES_TTL_SECONDS)
             return value
+        series_tmdb = _as_int(tmdb_id)
+        if series_tmdb is not None and series_tmdb > 0:
+            wanted_imdb = _normalize_imdb(imdb_id)
+            tmdb_key = ("tmdb", series_tmdb, wanted_imdb)
+            cached = self._series_cache.get(tmdb_key, _MISSING)
+            if cached is _MISS:
+                return None
+            if cached is not _MISSING:
+                return cached
+            data = self._api_get(session, "/series", {"tmdbId": series_tmdb, "perPage": 5})
+            items, total = _container(data, "series", "/series")
+            if total == 1 and len(items) == 1 and isinstance(items[0], dict):
+                hit = items[0]
+                series_id = _as_int(hit.get("id"))
+                site_imdb = _normalize_imdb(hit.get("imdbId"))
+                if series_id and series_id > 0 and not (wanted_imdb and site_imdb and site_imdb != wanted_imdb):
+                    value = {
+                        "id": series_id,
+                        "slug": str(hit.get("slug") or ""),
+                        "premiereYear": _premiere_year_of(hit),
+                        "verified": True,
+                        "imdb_verified": bool(wanted_imdb and site_imdb == wanted_imdb),
+                    }
+                    self._series_cache.set(tmdb_key, value, SERIES_TTL_SECONDS)
+                    return value
+            self._series_cache.set(tmdb_key, _MISS, SERIES_MISS_TTL_SECONDS)
         return None
 
     def _seasons(self, session, series_id):
@@ -1750,7 +1896,14 @@ class PrijevodiOnlineProvider:
     def _search_episode(self, video, requested, identity, config):
         season = _as_int(video.get("season"))
         episode = _as_int(video.get("episode"))
-        series = self._find_series(identity.session, str(video.get("series") or ""), _as_int(video.get("year")))
+        series = self._find_series(
+            identity.session,
+            str(video.get("series") or ""),
+            _as_int(video.get("year")),
+            alternative_series=video.get("alternative_series"),
+            tmdb_id=video.get("series_tmdb_id"),
+            imdb_id=video.get("series_imdb_id"),
+        )
         if series is None or not series.get("id"):
             return [], _empty_hidden()
         season_id = season_id_for(self._seasons(identity.session, series["id"]), season)
@@ -1767,7 +1920,17 @@ class PrijevodiOnlineProvider:
             if season == 0 and normalize_title(item.get("episodeName")) != normalize_title(episode_title):
                 continue
             rows.append(item)
-        return self._candidates_for(video, rows, "series", requested, identity, config, year=series.get("premiereYear"))
+        return self._candidates_for(
+            video,
+            rows,
+            "series",
+            requested,
+            identity,
+            config,
+            year=series.get("premiereYear"),
+            verified=bool(series.get("verified")),
+            imdb_verified=bool(series.get("imdb_verified")),
+        )
 
     def _search_movie(self, video, requested, identity, config):
         session = identity.session
@@ -1853,7 +2016,9 @@ class PrijevodiOnlineProvider:
         self._movie_detail_cache.set(slug, detail, MOVIE_DETAIL_TTL_SECONDS)
         return detail
 
-    def _candidates_for(self, video, rows, kind, requested, identity, config, year=None, verified=False):
+    def _candidates_for(
+        self, video, rows, kind, requested, identity, config, year=None, verified=False, imdb_verified=False
+    ):
         hidden = _empty_hidden()
         member = identity.member
         snapshot = identity.snapshot
@@ -1887,16 +2052,31 @@ class PrijevodiOnlineProvider:
             candidates.append(
                 self._candidate(
                     video, item, kind, key, access, price, identity,
-                    year=year, verified=verified, may_cost=may_cost,
+                    year=year, verified=verified, imdb_verified=imdb_verified, may_cost=may_cost,
                 )
             )
         return candidates, hidden
 
-    def _candidate(self, video, item, kind, key, access, price, identity, year=None, verified=False, may_cost=None):
+    def _candidate(
+        self,
+        video,
+        item,
+        kind,
+        key,
+        access,
+        price,
+        identity,
+        year=None,
+        verified=False,
+        imdb_verified=False,
+        may_cost=None,
+    ):
         language = language_payload(key)
         language["hi"] = bool(item.get("hearingImpaired"))
         translation_id = _as_int(item.get("id"))
-        matches = derive_matches(video, item, kind, verified=verified, year=year)
+        matches = derive_matches(
+            video, item, kind, verified=verified, year=year, imdb_verified=imdb_verified
+        )
         score = score_for(matches, kind)
         # The file name and release tokens are the site's public data and feed
         # archive member selection, so they are not scrubbed: a configured

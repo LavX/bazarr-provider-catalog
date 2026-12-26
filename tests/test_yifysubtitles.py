@@ -2,9 +2,11 @@ import base64
 import hashlib
 import importlib.util
 import io
+import json
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 PROVIDER_DIR = ROOT / "providers" / "yifysubtitles"
@@ -137,6 +139,40 @@ DETAIL_HTML = b"""
 SRT_BODY = b"1\n00:00:01,000 --> 00:00:02,000\nYIFY subtitle.\n"
 
 
+def _row(label="English", rating="0", release="Dune.2021.1080p.WEBRip-CM"):
+    return f"""
+    <tr data-id="600001">
+      <td class="rating-cell"><span class="label">{rating}</span></td>
+      <td class="flag-cell"><span class="flag flag-"></span><span class="sub-lang">{label}</span></td>
+      <td>
+        <a href="/subtitles/dune-part-one-2021-yify-600001"><span class="text-muted">subtitle</span> {release}</a>
+      </td>
+      <td class="other-cell"></td>
+      <td class="uploader-cell">uploader</td>
+    </tr>"""
+
+
+def _page(rows):
+    return f'<table class="table other-subs"><tbody>{rows}</tbody></table>'.encode("utf-8")
+
+
+class _FakeOpener:
+    """Answers each request with the next status; 200 returns b"ok"."""
+
+    def __init__(self, module, statuses):
+        self.module = module
+        self.statuses = list(statuses)
+        self.calls = 0
+
+    def open(self, request, timeout=None):
+        del timeout
+        self.calls += 1
+        status = self.statuses.pop(0)
+        if status != 200:
+            raise self.module.urllib.error.HTTPError(request.full_url, status, "error", {}, io.BytesIO(b""))
+        return io.BytesIO(b"ok")
+
+
 def _zip_with(entries):
     stream = io.BytesIO()
     with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
@@ -202,7 +238,83 @@ class YifyParserTests(unittest.TestCase):
 
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["language"], "zho")
-        self.assertIsNone(rows[0]["country"])
+        self.assertEqual(rows[0]["country"], "TW")
+
+    def test_parse_movie_page_maps_labels_added_by_the_site(self):
+        expected = {
+            "Ukrainian": ("ukr", None),
+            "Slovak": ("slk", None),
+            "Cambodian/Khmer": ("khm", None),
+            "khmer": ("khm", None),
+            "Tagalog": ("tgl", None),
+            "filipino": ("tgl", None),
+            "spanish_spain": ("spa", None),
+            "Spanish (Latin America)": ("spa", "MX"),
+            "spanish_latin_america": ("spa", "MX"),
+            "Chinese (Simplified)": ("zho", None),
+            "chinese_traditional": ("zho", "TW"),
+            "big_5_code": ("zho", "TW"),
+        }
+        for label, language in expected.items():
+            with self.subTest(label=label):
+                rows = self.mod.parse_movie_page(_page(_row(label=label)))
+                self.assertEqual([(row["language"], row["country"]) for row in rows], [language])
+
+    def test_parse_movie_page_skips_labels_without_one_clear_language(self):
+        for label in ("English/ German", "Chinese Bilingual", "gaelician", ""):
+            with self.subTest(label=label):
+                self.assertEqual(self.mod.parse_movie_page(_page(_row(label=label))), [])
+
+    def test_parse_movie_page_keeps_one_release_per_line(self):
+        rows = self.mod.parse_movie_page(
+            _page(_row(release="Dune.2021.1080p.WEBRip-CM<br />\nDune.2021.720p.WEB-EVO<br />\nDune.2021.1080p.WEBRip-CM<br />"))
+        )
+
+        self.assertEqual(rows[0]["release"], "Dune.2021.1080p.WEBRip-CM\nDune.2021.720p.WEB-EVO")
+
+    def test_parse_movie_page_keeps_negative_rating(self):
+        rows = self.mod.parse_movie_page(_page(_row(rating="-1") + _row(rating="12")))
+
+        self.assertEqual([row["rating"] for row in rows], [-1, 12])
+        self.assertEqual(self.mod._score([], rows[0]), 0)
+
+    def test_parse_movie_page_links_underscore_slugs_at_the_hyphen_url(self):
+        page = _page(_row(label="farsi_persian")).replace(b"dune-part-one-2021-yify", b"dune-2021-farsi_persian-yify")
+
+        rows = self.mod.parse_movie_page(page)
+
+        self.assertEqual(
+            [row["page_url"] for row in rows],
+            ["https://yifysubtitles.ch/subtitles/dune-2021-farsi-persian-yify-600001"],
+        )
+
+    def test_web_source_matches_at_word_start_only(self):
+        self.assertFalse(self.mod._source_matches("Web", "Cobweb.2023.1080p.BluRay.x264"))
+        for release in ("Dune.2021.WEB.H264", "Dune.2021.WEB-DL", "Dune.2021.WEBRip"):
+            self.assertTrue(self.mod._source_matches("Web", release), release)
+
+    def test_extract_download_rejects_damaged_and_unsupported_archives(self):
+        damaged = _zip_with({"Dune.srt": SRT_BODY})[:40]
+        for body in (damaged, b"Rar!\x1a\x07\x01\x00data", b"7z\xbc\xaf\x27\x1cdata"):
+            with self.subTest(body=body[:4]), self.assertRaisesRegex(ValueError, "damaged or unsupported"):
+                self.mod.extract_download(body)
+
+    def test_search_skips_an_unusable_imdb_id_without_network(self):
+        provider = self.mod.YifySubtitlesProvider()
+        provider._http_get = mock.Mock(side_effect=AssertionError("unexpected request"))
+
+        self.assertEqual(provider.search({"kind": "movie", "imdb_id": "n/a"}, [{"alpha3": "eng"}], {}), [])
+
+    def test_manifest_languages_cover_every_mapped_variant(self):
+        # The host only sends a request whose exact language, country included,
+        # is declared in the manifest.
+        manifest = json.loads((PROVIDER_DIR / "provider.json").read_text(encoding="utf-8"))
+        mapped = {
+            f"{alpha3}-{country}" if country else alpha3
+            for alpha3, _alpha2, country in self.mod.LANGUAGE_NAMES.values()
+        }
+
+        self.assertEqual(set(manifest["languages"]), mapped)
 
     def test_parse_movie_page_normalizes_language_labels_and_logs_unsupported(self):
         with self.assertLogs(self.mod.logger, level="DEBUG") as captured:
@@ -386,6 +498,36 @@ class YifyProviderTests(unittest.TestCase):
 
         self.assertEqual(provider.search({"kind": "episode", "series": "Dune"}, [{"alpha3": "eng"}], {}), [])
         self.assertEqual(provider.search({"kind": "movie", "title": "Dune"}, [{"alpha3": "eng"}], {}), [])
+
+    def test_search_returns_traditional_chinese_only_when_requested(self):
+        provider = self.mod.YifySubtitlesProvider()
+        provider._http_get = lambda url, timeout=15, referer=None: BIG5_HTML
+        video = {"kind": "movie", "title": "Dune", "imdb_id": "tt1160419"}
+
+        plain = provider.search(video, [{"alpha3": "zho", "alpha2": "zh"}], {})
+        traditional = provider.search(video, [{"alpha3": "zho", "alpha2": "zh", "country_alpha2": "TW"}], {})
+
+        self.assertEqual(plain, [])
+        self.assertEqual([item["language"]["country_alpha2"] for item in traditional], ["TW"])
+
+    def _get_with_statuses(self, *statuses):
+        provider = self.mod.YifySubtitlesProvider()
+        provider._opener = _FakeOpener(self.mod, statuses)
+        with mock.patch.object(self.mod.time, "sleep"):
+            try:
+                outcome = provider._http_get("https://yifysubtitles.ch/movie-imdb/tt1160419")
+            except self.mod.urllib.error.HTTPError as error:
+                outcome = error.code
+                error.close()
+        return outcome, provider._opener.calls
+
+    def test_http_get_retries_a_transient_server_error_once(self):
+        self.assertEqual(self._get_with_statuses(500, 200), (b"ok", 2))
+        self.assertEqual(self._get_with_statuses(503, 500), (500, 2))
+
+    def test_http_get_does_not_retry_other_errors(self):
+        self.assertEqual(self._get_with_statuses(404), (404, 1))
+        self.assertEqual(self._get_with_statuses(429), (429, 1))
 
     def test_search_returns_empty_for_missing_imdb_page(self):
         provider = self.mod.YifySubtitlesProvider()

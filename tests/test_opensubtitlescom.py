@@ -1043,6 +1043,336 @@ class OpenSubtitlesComSearchTests(unittest.TestCase):
         self.assertLess(result["score_without_hash"], result["score"])
 
 
+class OpenSubtitlesComAbsoluteEpisodeTests(unittest.TestCase):
+    def setUp(self):
+        self.mod = _load_provider_module()
+
+    def _provider(self, get_json):
+        provider = self.mod.OpenSubtitlesComProvider()
+        provider._http_post_json = lambda path, payload, headers, timeout=30: {
+            "token": "jwt-token",
+            "base_url": "api.opensubtitles.com",
+            "status": 200,
+        }
+        provider._http_get_json = get_json
+        return provider
+
+    @staticmethod
+    def _reborn_item(season_number=1, episode_number=102, subtitle_id="1332740", file_id=5101010):
+        item = _subtitle_item(subtitle_id=subtitle_id, file_id=file_id, feature_type="Episode")
+        item["attributes"]["release"] = "Episode 102 - Mission Start"
+        item["attributes"]["feature_details"] = {
+            "feature_id": 1332740,
+            "feature_type": "Episode",
+            "year": None,
+            "title": '"Reborn!" Mission Start',
+            "movie_name": 'REBORN! - S01E102 "Reborn!" Mission Start',
+            "imdb_id": 5101010,
+            "season_number": season_number,
+            "episode_number": episode_number,
+            "parent_imdb_id": 1224144,
+            "parent_title": "REBORN!",
+            "parent_feature_id": 9669,
+        }
+        item["attributes"]["files"][0]["file_name"] = "Reborn.S01E102.en.srt"
+        return item
+
+    def test_normal_season_episode_results_do_not_trigger_absolute_fallback(self):
+        calls = []
+
+        def get_json(path, params, headers, timeout=30):
+            del path, headers, timeout
+            calls.append(params)
+            return {"data": [self._reborn_item(season_number=5, episode_number=1)]}
+
+        provider = self._provider(get_json)
+        results = provider.search(
+            {
+                "kind": "episode",
+                "series": "Katekyo Hitman Reborn!",
+                "season": 5,
+                "episode": 1,
+                "absolute_episode": 102,
+                "series_imdb_id": "tt1224144",
+                "year": 2006,
+            },
+            [{"alpha3": "eng", "alpha2": "en"}],
+            {"username": "user", "password": "pass", "use_hash": False},
+        )
+
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(dict(calls[0])["season_number"], 5)
+        self.assertEqual(dict(calls[0])["episode_number"], 1)
+        self.assertEqual(len(results), 1)
+        self.assertIn("season", results[0]["matches"])
+        self.assertIn("episode", results[0]["matches"])
+
+    def test_empty_season_episode_falls_back_to_season_one_absolute_episode(self):
+        calls = []
+
+        def get_json(path, params, headers, timeout=30):
+            del path, headers, timeout
+            calls.append(params)
+            param_map = dict(params)
+            if param_map.get("season_number") == 1 and param_map.get("episode_number") == 102:
+                return {"data": [self._reborn_item(season_number=1, episode_number=102)]}
+            return {"data": []}
+
+        provider = self._provider(get_json)
+        results = provider.search(
+            {
+                "kind": "episode",
+                "series": "Katekyo Hitman Reborn!",
+                "season": 5,
+                "episode": 1,
+                "absolute_episode": 102,
+                "series_imdb_id": "tt1224144",
+                "year": 2006,
+            },
+            [{"alpha3": "eng", "alpha2": "en"}],
+            {"username": "user", "password": "pass", "use_hash": False},
+        )
+
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(
+            calls[0],
+            [
+                ("ai_translated", "exclude"),
+                ("episode_number", 1),
+                ("hearing_impaired", "exclude"),
+                ("languages", "en"),
+                ("parent_imdb_id", 1224144),
+                ("season_number", 5),
+            ],
+        )
+        self.assertEqual(
+            calls[1],
+            [
+                ("ai_translated", "exclude"),
+                ("episode_number", 102),
+                ("hearing_impaired", "exclude"),
+                ("languages", "en"),
+                ("parent_imdb_id", 1224144),
+                ("season_number", 1),
+            ],
+        )
+        self.assertEqual(len(results), 1)
+        first = results[0]
+        self.assertIn("series", first["matches"])
+        self.assertIn("season", first["matches"])
+        self.assertIn("episode", first["matches"])
+        self.assertIn("series_imdb_id", first["matches"])
+        self.assertIn("year", first["matches"])
+        self.assertEqual(first["score"], 95)
+
+    def test_hash_miss_falls_back_to_no_hash_then_absolute_without_hash(self):
+        calls = []
+
+        def get_json(path, params, headers, timeout=30):
+            del path, headers, timeout
+            calls.append(params)
+            param_map = dict(params)
+            if param_map.get("season_number") == 1 and param_map.get("episode_number") == 102:
+                return {"data": [self._reborn_item(season_number=1, episode_number=102)]}
+            return {"data": []}
+
+        provider = self._provider(get_json)
+        results = provider.search(
+            {
+                "kind": "episode",
+                "series": "Katekyo Hitman Reborn!",
+                "season": 5,
+                "episode": 1,
+                "absolute_episode": 102,
+                "series_imdb_id": "tt1224144",
+                "hashes": {"opensubtitlescom": "8e245d9679d31e12"},
+            },
+            [{"alpha3": "eng", "alpha2": "en"}],
+            {"username": "user", "password": "pass", "use_hash": True},
+        )
+
+        self.assertEqual(len(calls), 3)
+        self.assertIn("moviehash", dict(calls[0]))
+        self.assertNotIn("moviehash", dict(calls[1]))
+        self.assertEqual(dict(calls[1])["season_number"], 5)
+        self.assertNotIn("moviehash", dict(calls[2]))
+        self.assertEqual(dict(calls[2])["season_number"], 1)
+        self.assertEqual(dict(calls[2])["episode_number"], 102)
+        self.assertEqual(len(results), 1)
+
+    def test_title_feature_search_reuses_parent_feature_id_for_absolute_fallback(self):
+        calls = []
+
+        def get_json(path, params, headers, timeout=30):
+            del headers, timeout
+            calls.append((path, params))
+            if path.endswith("/features"):
+                return {
+                    "data": [
+                        {
+                            "id": "9669",
+                            "attributes": {
+                                "title": "katekyo hitman reborn!",
+                                "year": "2006",
+                                "feature_type": "Tvshow",
+                            },
+                        }
+                    ]
+                }
+            param_map = dict(params)
+            if param_map.get("season_number") == 1 and param_map.get("episode_number") == 102:
+                return {"data": [self._reborn_item(season_number=1, episode_number=102)]}
+            return {"data": []}
+
+        provider = self._provider(get_json)
+        results = provider.search(
+            {
+                "kind": "episode",
+                "series": "Katekyo Hitman Reborn!",
+                "season": 5,
+                "episode": 1,
+                "absolute_episode": 102,
+                "year": 2006,
+            },
+            [{"alpha3": "eng", "alpha2": "en"}],
+            {"username": "user", "password": "pass", "use_hash": False},
+        )
+
+        self.assertEqual([path.rsplit("/", 1)[-1] for path, _ in calls], ["features", "subtitles", "subtitles"])
+        self.assertEqual(dict(calls[2][1])["parent_feature_id"], 9669)
+        self.assertEqual(dict(calls[2][1])["season_number"], 1)
+        self.assertEqual(dict(calls[2][1])["episode_number"], 102)
+        self.assertEqual(len(results), 1)
+
+    def test_already_searched_season_one_absolute_episode_skips_redundant_fallback(self):
+        calls = []
+
+        def get_json(path, params, headers, timeout=30):
+            del path, headers, timeout
+            calls.append(params)
+            return {"data": []}
+
+        provider = self._provider(get_json)
+        results = provider.search(
+            {
+                "kind": "episode",
+                "series": "Katekyo Hitman Reborn!",
+                "season": 1,
+                "episode": 102,
+                "absolute_episode": 102,
+                "series_imdb_id": "tt1224144",
+            },
+            [{"alpha3": "eng", "alpha2": "en"}],
+            {"username": "user", "password": "pass", "use_hash": False},
+        )
+
+        self.assertEqual(results, [])
+        self.assertEqual(len(calls), 1)
+
+    def test_missing_or_invalid_absolute_episode_skips_fallback(self):
+        for absolute_value in (None, 0, -5, "", False, "invalid"):
+            with self.subTest(absolute_episode=absolute_value):
+                calls = []
+
+                def get_json(path, params, headers, timeout=30):
+                    del path, headers, timeout
+                    calls.append(params)
+                    return {"data": []}
+
+                provider = self._provider(get_json)
+                video = {
+                    "kind": "episode",
+                    "series": "Katekyo Hitman Reborn!",
+                    "season": 5,
+                    "episode": 1,
+                    "series_imdb_id": "tt1224144",
+                }
+                if absolute_value is not None:
+                    video["absolute_episode"] = absolute_value
+                results = provider.search(
+                    video,
+                    [{"alpha3": "eng", "alpha2": "en"}],
+                    {"username": "user", "password": "pass", "use_hash": False},
+                )
+
+                self.assertEqual(results, [])
+                self.assertEqual(len(calls), 1)
+
+    def test_hash_only_episode_without_title_or_imdb_does_not_run_unscoped_absolute_fallback(self):
+        calls = []
+
+        def get_json(path, params, headers, timeout=30):
+            del path, headers, timeout
+            calls.append(params)
+            return {"data": []}
+
+        provider = self._provider(get_json)
+        results = provider.search(
+            {
+                "kind": "episode",
+                "season": 5,
+                "episode": 1,
+                "absolute_episode": 102,
+                "hashes": {"opensubtitlescom": "8e245d9679d31e12"},
+            },
+            [{"alpha3": "eng", "alpha2": "en"}],
+            {"username": "user", "password": "pass", "use_hash": True},
+        )
+
+        self.assertEqual(results, [])
+        self.assertEqual(len(calls), 1)
+
+    def test_derive_matches_absolute_episode_avoids_false_matches(self):
+        video = {
+            "kind": "episode",
+            "series": "Example Anime",
+            "season": 2,
+            "episode": 1,
+            "absolute_episode": 13,
+            "series_imdb_id": "tt1224144",
+        }
+
+        s01e13 = self.mod.derive_matches(
+            video, {}, {"season_number": 1, "episode_number": 13, "parent_imdb_id": 1224144}
+        )
+        self.assertIn("season", s01e13)
+        self.assertIn("episode", s01e13)
+
+        unseasoned_e13 = self.mod.derive_matches(
+            video, {}, {"season_number": None, "episode_number": 13, "parent_imdb_id": 1224144}
+        )
+        self.assertIn("season", unseasoned_e13)
+        self.assertIn("episode", unseasoned_e13)
+
+        # S02E13 must never match episode via absolute_episode=13.
+        s02e13 = self.mod.derive_matches(
+            video, {}, {"season_number": 2, "episode_number": 13, "parent_imdb_id": 1224144}
+        )
+        self.assertIn("season", s02e13)
+        self.assertNotIn("episode", s02e13)
+
+        # Season 0 specials and neighboring episodes must not match.
+        s00e13 = self.mod.derive_matches(
+            video, {}, {"season_number": 0, "episode_number": 13, "parent_imdb_id": 1224144}
+        )
+        self.assertNotIn("season", s00e13)
+        self.assertNotIn("episode", s00e13)
+
+        s01e14 = self.mod.derive_matches(
+            video, {}, {"season_number": 1, "episode_number": 14, "parent_imdb_id": 1224144}
+        )
+        self.assertNotIn("season", s01e14)
+        self.assertNotIn("episode", s01e14)
+
+        no_abs = dict(video)
+        no_abs.pop("absolute_episode")
+        without_abs = self.mod.derive_matches(
+            no_abs, {}, {"season_number": 1, "episode_number": 13, "parent_imdb_id": 1224144}
+        )
+        self.assertNotIn("season", without_abs)
+        self.assertNotIn("episode", without_abs)
+
+
 class OpenSubtitlesComDownloadTests(unittest.TestCase):
     def setUp(self):
         self.mod = _load_provider_module()
@@ -1381,6 +1711,316 @@ class OpenSubtitlesComTransportRetryTests(unittest.TestCase):
 
         self.assertEqual(calls["count"], 3)
         self.assertEqual(len(self.slept), 2)
+
+
+class OpenSubtitlesComTmdbAndAlternativeTitleTests(unittest.TestCase):
+    def setUp(self):
+        self.mod = _load_provider_module()
+
+    def _provider(self, get_json):
+        provider = self.mod.OpenSubtitlesComProvider()
+        provider._http_post_json = lambda path, payload, headers, timeout=30: {
+            "token": "jwt-token",
+            "base_url": "api.opensubtitles.com",
+            "status": 200,
+        }
+        provider._http_get_json = get_json
+        return provider
+
+    @staticmethod
+    def _item(language="en", feature_type="Movie", feature_details=None):
+        item = _subtitle_item(language=language, feature_type=feature_type)
+        if feature_details is not None:
+            item["attributes"]["feature_details"] = dict(feature_details)
+        return item
+
+    def test_movie_uses_tmdb_id_when_imdb_missing_and_awards_matches(self):
+        calls = []
+
+        def get_json(path, params, headers, timeout=30):
+            del headers, timeout
+            calls.append((path, params))
+            return {
+                "data": [
+                    self._item(
+                        language="en",
+                        feature_type="Movie",
+                        feature_details={
+                            "feature_type": "Movie",
+                            "movie_name": "Infernal Affairs",
+                            "year": 2002,
+                            "tmdb_id": 10775,
+                        },
+                    )
+                ]
+            }
+
+        provider = self._provider(get_json)
+        results = provider.search(
+            {
+                "kind": "movie",
+                "title": "无间道",
+                "alternative_titles": ["Infernal Affairs"],
+                "year": 2002,
+                "tmdb_id": "10775",
+            },
+            [{"alpha3": "eng", "alpha2": "en"}],
+            {"username": "user", "password": "pass", "use_hash": False},
+        )
+
+        self.assertEqual(len(calls), 1)
+        self.assertIn(("tmdb_id", 10775), calls[0][1])
+        self.assertEqual(len(results), 1)
+        self.assertIn("title", results[0]["matches"])
+        self.assertIn("tmdb_id", results[0]["matches"])
+        self.assertIn("year", results[0]["matches"])
+
+    def test_episode_uses_parent_tmdb_id_when_imdb_missing(self):
+        calls = []
+
+        def get_json(path, params, headers, timeout=30):
+            del headers, timeout
+            calls.append((path, params))
+            return {
+                "data": [
+                    self._item(
+                        language="en",
+                        feature_type="Episode",
+                        feature_details={
+                            "feature_type": "Episode",
+                            "movie_name": "Infernal Affairs S01E02",
+                            "season_number": 1,
+                            "episode_number": 2,
+                            "parent_tmdb_id": 68123,
+                            "year": 2016,
+                        },
+                    )
+                ]
+            }
+
+        provider = self._provider(get_json)
+        results = provider.search(
+            {
+                "kind": "episode",
+                "series": "无间道",
+                "alternative_series": ["Infernal Affairs"],
+                "year": 2016,
+                "season": 1,
+                "episode": 2,
+                "series_tmdb_id": "68123",
+            },
+            [{"alpha3": "eng", "alpha2": "en"}],
+            {"username": "user", "password": "pass", "use_hash": False},
+        )
+
+        self.assertEqual(len(calls), 1)
+        self.assertIn(("parent_tmdb_id", 68123), calls[0][1])
+        self.assertIn(("season_number", 1), calls[0][1])
+        self.assertIn(("episode_number", 2), calls[0][1])
+        self.assertEqual(len(results), 1)
+        self.assertIn("series", results[0]["matches"])
+        self.assertIn("series_tmdb_id", results[0]["matches"])
+
+    def test_movie_falls_back_from_imdb_to_tmdb_then_alternative_title_feature_lookup(self):
+        calls = []
+
+        def get_json(path, params, headers, timeout=30):
+            del headers, timeout
+            calls.append((path, params))
+            if path.endswith("/features"):
+                if params == [("query", "infernal affairs")]:
+                    return {
+                        "data": [
+                            {
+                                "id": "338564",
+                                "attributes": {
+                                    "title": "Infernal Affairs",
+                                    "year": 2002,
+                                    "feature_type": "Movie",
+                                },
+                            }
+                        ]
+                    }
+                return {"data": []}
+            if ("id", 338564) in params:
+                return {
+                    "data": [
+                        self._item(
+                            language="en",
+                            feature_type="Movie",
+                            feature_details={
+                                "feature_type": "Movie",
+                                "movie_name": "Infernal Affairs",
+                                "year": 2002,
+                            },
+                        )
+                    ]
+                }
+            return {"data": []}
+
+        provider = self._provider(get_json)
+        results = provider.search(
+            {
+                "kind": "movie",
+                "title": "无间道",
+                "alternative_titles": ["無間道", "Infernal Affairs", "Unused Alias"],
+                "year": 2002,
+                "imdb_id": "tt0338564",
+                "tmdb_id": "10775",
+            },
+            [{"alpha3": "eng", "alpha2": "en"}],
+            {"username": "user", "password": "pass", "use_hash": False},
+        )
+
+        self.assertEqual(
+            [(path.rsplit("/", 1)[-1], dict(params)) for path, params in calls],
+            [
+                ("subtitles", {"ai_translated": "exclude", "hearing_impaired": "exclude", "imdb_id": 338564, "languages": "en"}),
+                ("subtitles", {"ai_translated": "exclude", "hearing_impaired": "exclude", "languages": "en", "tmdb_id": 10775}),
+                ("features", {"query": "无间道"}),
+                ("features", {"query": "infernal affairs"}),
+                ("subtitles", {"ai_translated": "exclude", "hearing_impaired": "exclude", "id": 338564, "languages": "en"}),
+            ],
+        )
+        self.assertEqual(len(results), 1)
+        self.assertIn("title", results[0]["matches"])
+        self.assertIn("year", results[0]["matches"])
+
+    def test_no_extra_calls_when_imdb_succeeds(self):
+        calls = []
+
+        def get_json(path, params, headers, timeout=30):
+            del headers, timeout
+            calls.append((path, params))
+            return {
+                "data": [
+                    self._item(
+                        language="en",
+                        feature_type="Movie",
+                        feature_details={
+                            "feature_type": "Movie",
+                            "movie_name": "Infernal Affairs",
+                            "imdb_id": 338564,
+                            "year": 2002,
+                        },
+                    )
+                ]
+            }
+
+        provider = self._provider(get_json)
+        results = provider.search(
+            {
+                "kind": "movie",
+                "title": "无间道",
+                "alternative_titles": ["Infernal Affairs"],
+                "year": 2002,
+                "imdb_id": "tt0338564",
+                "tmdb_id": "10775",
+            },
+            [{"alpha3": "eng", "alpha2": "en"}],
+            {"username": "user", "password": "pass", "use_hash": False},
+        )
+
+        self.assertEqual(len(calls), 1)
+        self.assertIn(("imdb_id", 338564), calls[0][1])
+        self.assertEqual(len(results), 1)
+        self.assertIn("imdb_id", results[0]["matches"])
+
+    def test_feature_lookup_rejects_wrong_year_or_conflicting_imdb_and_bounds_queries(self):
+        calls = []
+
+        def get_json(path, params, headers, timeout=30):
+            del headers, timeout
+            calls.append((path, params))
+            return {
+                "data": [
+                    {
+                        "id": "999",
+                        "attributes": {
+                            "title": "Infernal Affairs",
+                            "year": 2020,
+                            "feature_type": "Movie",
+                            "imdb_id": 9999999,
+                        },
+                    }
+                ]
+            }
+
+        provider = self._provider(get_json)
+        results = provider.search(
+            {
+                "kind": "movie",
+                "title": "无间道",
+                "alternative_titles": ["Infernal Affairs", "Alias 2", "Alias 3", "Alias 4", "Alias 5"],
+                "year": 2002,
+            },
+            [{"alpha3": "eng", "alpha2": "en"}],
+            {"username": "user", "password": "pass", "use_hash": False},
+        )
+
+        self.assertEqual(results, [])
+        self.assertEqual(len(calls), self.mod.MAX_FEATURE_QUERIES)
+
+    def test_episode_absolute_fallback_preserves_imdb_scope_after_empty_tmdb_fallback(self):
+        calls = []
+
+        def get_json(path, params, headers, timeout=30):
+            del headers, timeout
+            calls.append((path, dict(params)))
+            if path.endswith("/features"):
+                return {"data": []}
+            param_map = dict(params)
+            if (
+                param_map.get("parent_imdb_id") == 1224144
+                and param_map.get("season_number") == 1
+                and param_map.get("episode_number") == 64
+            ):
+                return {
+                    "data": [
+                        self._item(
+                            language="en",
+                            feature_type="Episode",
+                            feature_details={
+                                "feature_type": "Episode",
+                                "parent_title": "Reborn",
+                                "parent_imdb_id": 1224144,
+                                "season_number": 1,
+                                "episode_number": 64,
+                                "year": 2006,
+                            },
+                        )
+                    ]
+                }
+            return {"data": []}
+
+        provider = self._provider(get_json)
+        results = provider.search(
+            {
+                "kind": "episode",
+                "series": "Reborn",
+                "season": 2,
+                "episode": 13,
+                "absolute_episode": 64,
+                "year": 2006,
+                "series_imdb_id": "tt1224144",
+                "series_tmdb_id": "26614",
+            },
+            [{"alpha3": "eng", "alpha2": "en"}],
+            {"username": "user", "password": "pass", "use_hash": False},
+        )
+
+        self.assertEqual(len(results), 1)
+        self.assertIn("series_imdb_id", results[0]["matches"])
+        self.assertIn("episode", results[0]["matches"])
+        subtitle_calls = [p for path, p in calls if path.endswith("/subtitles")]
+        self.assertTrue(
+            any(
+                p.get("parent_imdb_id") == 1224144
+                and p.get("season_number") == 1
+                and p.get("episode_number") == 64
+                for p in subtitle_calls
+            )
+        )
 
 
 if __name__ == "__main__":

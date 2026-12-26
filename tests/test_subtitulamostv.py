@@ -388,12 +388,12 @@ class TransportRetryTests(unittest.TestCase):
         self.sleeps = []
         self._http_errors = []
         self._orig_sleep = self.mod.time.sleep
-        self._orig_urlopen = self.mod.urllib.request.urlopen
+        self._orig_build_opener = self.mod.urllib.request.build_opener
         self.mod.time.sleep = self.sleeps.append
 
     def tearDown(self):
         self.mod.time.sleep = self._orig_sleep
-        self.mod.urllib.request.urlopen = self._orig_urlopen
+        self.mod.urllib.request.build_opener = self._orig_build_opener
         # urllib.error.HTTPError opens an internal buffer; close ours so the
         # interpreter does not emit a ResourceWarning during GC.
         for error in self._http_errors:
@@ -405,15 +405,16 @@ class TransportRetryTests(unittest.TestCase):
             if isinstance(item, urllib.error.HTTPError):
                 self._http_errors.append(item)
 
-        def fake_urlopen(request, timeout=None):
-            del request, timeout
-            calls["count"] += 1
-            item = sequence[calls["count"] - 1]
-            if isinstance(item, Exception):
-                raise item
-            return _FakeResponse(item)
+        class _Opener:
+            def open(self, request, timeout=None):
+                del request, timeout
+                calls["count"] += 1
+                item = sequence[calls["count"] - 1]
+                if isinstance(item, Exception):
+                    raise item
+                return _FakeResponse(item)
 
-        self.mod.urllib.request.urlopen = fake_urlopen
+        self.mod.urllib.request.build_opener = lambda *_handlers: _Opener()
         return calls
 
     def test_retries_url_error_then_succeeds(self):

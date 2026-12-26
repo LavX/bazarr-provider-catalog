@@ -1,0 +1,42 @@
+[
+  {
+    "_id": "dune-2021",
+    "title": "Dune",
+    "description": "Dune.2021.1080p.WEBRip.x264-SHITBOX\n\nFPS: 23.976 | CDs: 1",
+    "release_name": [
+      "Dune.2021.1080p.WEBRip.x264-SHITBOX",
+      "Dune.2021.1080p.BluRay.x264-BGG"
+    ],
+    "release_date": "2021-09-15",
+    "media_type": "movie"
+  },
+  {
+    "_id": "dune-2022-alt",
+    "title": "Dune",
+    "description": "Dune.2021.2160p.WEB-DL.DDP5.1.H.265-CM\n\nFPS: 24.0 | CD: 1",
+    "release_name": "Dune.2021.2160p.WEB-DL.DDP5.1.H.265-CM",
+    "release_date": "2022-01-10",
+    "media_type": "movie",
+    "subtitle_link": "/api/subtitles/download/dune-2022-alt"
+  },
+  {
+    "_id": "dune-1964",
+    "title": "Woman in the Dunes",
+    "description": "Suna No Onna\n\nFPS: 23.976 | CDs: 2",
+    "release_name": [
+      "Suna.No.Onna.1964"
+    ],
+    "release_date": "1964-02-15",
+    "media_type": "movie"
+  },
+  {
+    "_id": "dune-prophecy-tv",
+    "title": "Dune: Prophecy",
+    "description": "Dune.Prophecy.S01E01.1080p.WEB-DL.x264-NTb\n\nFPS: 23.976 | CDs: 1",
+    "release_name": [
+      "Dune.Prophecy.S01E01.1080p.WEB-DL.x264-NTb"
+    ],
+    "release_date": "2021-11-17",
+    "media_type": "tv"
+  }
+]

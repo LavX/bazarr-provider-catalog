@@ -2596,5 +2596,566 @@ class ReturnedIMDbScoringTests(unittest.TestCase):
                 self.assertIn("imdb_id", results[0]["matches"])
 
 
+class OpenSubtitlesOrgAbsoluteEpisodeTests(unittest.TestCase):
+    def setUp(self):
+        self.mod = _load_provider_module()
+
+    @staticmethod
+    def _reborn_video(**overrides):
+        video = {
+            "kind": "episode",
+            "series": "Katekyo Hitman Reborn!",
+            "alternative_series": ["Reborn!"],
+            "year": 2006,
+            "season": 5,
+            "episode": 1,
+            "absolute_episode": 102,
+            "series_imdb_id": "tt1224144",
+            "fps": "23.976",
+        }
+        video.update(overrides)
+        return video
+
+    @staticmethod
+    def _listing_html(rows):
+        body = []
+        for sub_id, title, release in rows:
+            body.append(
+                f"""
+                <tr>
+                  <td id="main{sub_id}">
+                    <strong><a href="/en/subtitles/{sub_id}/reborn-en">{title}</a></strong><br />
+                    {release}<br />
+                    <a href="/en/profile/uploader">fansub</a>
+                    <a href="/en/subtitleserve/sub/{sub_id}">120x</a>
+                    <span class="p">23.976</span>
+                  </td>
+                </tr>
+                """
+            )
+        return "<table>" + "".join(body) + "</table>"
+
+    def test_normal_season_episode_results_do_not_trigger_absolute_fallback(self):
+        provider = self.mod.OpenSubtitlesOrgProvider()
+        calls = []
+        html_s05e01 = self._listing_html([
+            ("5001", '"Katekyo Hitman Reborn!" S05E01 (2006)', "Katekyo.Hitman.Reborn.S05E01.720p"),
+        ])
+
+        def get(url, config, deadline=None):
+            del config, deadline
+            calls.append(url)
+            return FakeResponse(url, text=html_s05e01)
+
+        provider._http_get = get
+        results = provider.search(self._reborn_video(), LANGUAGES, {})
+
+        self.assertEqual(len(results), 1)
+        self.assertIn("season", results[0]["matches"])
+        self.assertIn("episode", results[0]["matches"])
+        self.assertFalse(any("Episode=102" in url for url in calls), calls)
+
+    def test_empty_season_episode_falls_back_to_season_one_absolute_episode_direct_listing(self):
+        provider = self.mod.OpenSubtitlesOrgProvider()
+        calls = []
+        html_s01e102 = self._listing_html([
+            ("10201", '"Reborn!" Mission Start (2006)', "Katekyo.Hitman.Reborn.S01E102.720p"),
+            ("10202", '"Reborn!" Mission Start (2006)', "Episode 102 - Mission Start"),
+            ("10203", '"Reborn!" Mission Start (2006)', "Katekyo.Hitman.Reborn.S05E01.720p"),
+            ("10204", '"Reborn!" Next Episode (2006)', "Katekyo.Hitman.Reborn.S01E103.720p"),
+            ("10205", '"Reborn!" Wrong Season (2006)', "Katekyo.Hitman.Reborn.S02E102.720p"),
+        ])
+
+        def get(url, config, deadline=None):
+            del config, deadline
+            calls.append(url)
+            params = parse_qs(urlparse(url).query)
+            if params.get("Season") == ["5"] and params.get("Episode") == ["1"]:
+                return FakeResponse(url, text="<table id=\"search_results\"></table>")
+            if params.get("Season") == ["1"] and params.get("Episode") == ["102"]:
+                return FakeResponse(
+                    f"{self.mod.BASE_URL}/en/search/sublanguageid-all/imdbid-5101010",
+                    text=html_s01e102,
+                )
+            if "sublanguageid-eng/imdbid-5101010" in url:
+                return FakeResponse(url, text=html_s01e102)
+            raise AssertionError(f"unexpected URL: {url}")
+
+        provider._http_get = get
+        results = provider.search(self._reborn_video(), LANGUAGES, {})
+
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(parse_qs(urlparse(calls[0]).query)["Season"], ["5"])
+        self.assertEqual(parse_qs(urlparse(calls[0]).query)["Episode"], ["1"])
+        self.assertEqual(parse_qs(urlparse(calls[1]).query)["Season"], ["1"])
+        self.assertEqual(parse_qs(urlparse(calls[1]).query)["Episode"], ["102"])
+        self.assertEqual(
+            [item["provider_payload"]["subtitle_id"] for item in results],
+            ["10201", "10202", "10203"],
+        )
+        for item in results:
+            self.assertIn("series", item["matches"])
+            self.assertIn("season", item["matches"])
+            self.assertIn("episode", item["matches"])
+            self.assertEqual(item["score"], 40)
+
+    def test_empty_season_episode_falls_back_via_search_results_table(self):
+        provider = self.mod.OpenSubtitlesOrgProvider()
+        calls = []
+        search_table = """
+        <table id="search_results">
+          <tr>
+            <td><a href="/en/search/sublanguageid-all/imdbid-5101010">"Reborn!" Mission Start (2006)</a></td>
+            <td><a href="https://www.imdb.com/title/tt1224144/">IMDb</a></td>
+            <td>3</td>
+          </tr>
+        </table>
+        """
+        html_s01e102 = self._listing_html([
+            ("10210", '"Reborn!" Mission Start (2006)', "Episode 102 - Mission Start"),
+        ])
+
+        def get(url, config, deadline=None):
+            del config, deadline
+            calls.append(url)
+            params = parse_qs(urlparse(url).query)
+            if params.get("Season") == ["5"] and params.get("Episode") == ["1"]:
+                return FakeResponse(url, text="<html><body>No results</body></html>")
+            if params.get("Season") == ["1"] and params.get("Episode") == ["102"]:
+                return FakeResponse(url, text=search_table)
+            if "sublanguageid-eng/imdbid-5101010" in url:
+                return FakeResponse(url, text=html_s01e102)
+            raise AssertionError(f"unexpected URL: {url}")
+
+        provider._http_get = get
+        results = provider.search(self._reborn_video(), LANGUAGES, {})
+
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["provider_payload"]["subtitle_id"], "10210")
+        self.assertIn("series", results[0]["matches"])
+        self.assertIn("season", results[0]["matches"])
+        self.assertIn("episode", results[0]["matches"])
+
+    def test_episode_imdb_id_miss_falls_back_to_season_one_absolute_search2(self):
+        provider = self.mod.OpenSubtitlesOrgProvider()
+        calls = []
+        html_s01e102 = self._listing_html([
+            ("10220", '"Reborn!" Mission Start (2006)', "Katekyo.Hitman.Reborn.S01E102.720p"),
+        ])
+
+        def get(url, config, deadline=None):
+            del config, deadline
+            calls.append(url)
+            if "imdbid-9999999" in url:
+                return FakeResponse(url, text="<html><body>No results</body></html>")
+            params = parse_qs(urlparse(url).query)
+            if params.get("Season") == ["1"] and params.get("Episode") == ["102"]:
+                return FakeResponse(url, text=html_s01e102)
+            raise AssertionError(f"unexpected URL: {url}")
+
+        provider._http_get = get
+        results = provider.search(
+            self._reborn_video(imdb_id="tt9999999"),
+            LANGUAGES,
+            {},
+        )
+
+        self.assertIn("imdbid-9999999", calls[0])
+        self.assertEqual(urlparse(calls[1]).path, "/en/search2")
+        self.assertEqual(parse_qs(urlparse(calls[1]).query)["Season"], ["1"])
+        self.assertEqual(parse_qs(urlparse(calls[1]).query)["Episode"], ["102"])
+        self.assertEqual(len(results), 1)
+        self.assertIn("season", results[0]["matches"])
+        self.assertIn("episode", results[0]["matches"])
+
+    def test_episode_only_imdb_does_not_leak_into_absolute_fallback_context(self):
+        video = self._reborn_video(imdb_id="tt9999999", series_imdb_id=None)
+        context = self.mod.build_search_context(video, {})
+        abs_context = self.mod._absolute_search_context(context, video, video["series"])
+
+        self.assertEqual(context.imdb_id, "tt9999999")
+        self.assertEqual(context.episode_imdb_id, "tt9999999")
+        self.assertIsNotNone(abs_context)
+        self.assertIsNone(abs_context.imdb_id)
+        self.assertIsNone(abs_context.episode_imdb_id)
+        self.assertEqual(abs_context.season, 1)
+        self.assertEqual(abs_context.episode, 102)
+
+        # Without the leaked S05E01 IMDb ID, title/year disambiguation picks the right entry.
+        wrong_entry = {"title": "Unrelated Show", "year": 2020, "imdb_id": "tt9999999"}
+        right_entry = {"title": "Katekyo Hitman Reborn!", "year": 2006, "imdb_id": "tt5101010"}
+        best = self.mod.select_best_result(
+            [wrong_entry, right_entry], abs_context.imdb_id, video["series"], video["year"]
+        )
+        self.assertEqual(best, right_entry)
+
+    def test_already_searched_season_one_absolute_episode_skips_redundant_fallback(self):
+        provider = self.mod.OpenSubtitlesOrgProvider()
+        calls = []
+
+        def get(url, config, deadline=None):
+            del config, deadline
+            calls.append(url)
+            return FakeResponse(url, text="<html><body>No results</body></html>")
+
+        provider._http_get = get
+        # Isolate absolute-episode fallback without alternative-series fallback.
+        results = provider.search(
+            self._reborn_video(season=1, episode=102, absolute_episode=102, alternative_series=[]),
+            LANGUAGES,
+            {},
+        )
+
+        self.assertEqual(results, [])
+        self.assertEqual(len(calls), 1)
+
+    def test_missing_or_invalid_absolute_episode_skips_fallback(self):
+        for absolute_value in (None, 0, -1, "", False, "invalid"):
+            with self.subTest(absolute_episode=absolute_value):
+                provider = self.mod.OpenSubtitlesOrgProvider()
+                calls = []
+
+                def get(url, config, deadline=None):
+                    del config, deadline
+                    calls.append(url)
+                    return FakeResponse(url, text="<html><body>No results</body></html>")
+
+                provider._http_get = get
+                # Isolate absolute-episode fallback without alternative-series fallback.
+                video = self._reborn_video(alternative_series=[])
+                if absolute_value is None:
+                    video.pop("absolute_episode")
+                else:
+                    video["absolute_episode"] = absolute_value
+                results = provider.search(video, LANGUAGES, {})
+
+                self.assertEqual(results, [])
+                self.assertEqual(len(calls), 1)
+
+    def test_four_digit_anime_absolute_episode_matches_and_filters_neighbors(self):
+        video = {
+            "kind": "episode",
+            "series": "One Piece",
+            "season": 21,
+            "episode": 1,
+            "absolute_episode": 1050,
+            "series_imdb_id": "tt0388629",
+        }
+        context = self.mod.build_search_context(video, {})
+        abs_context = self.mod._absolute_search_context(context, video, "One Piece")
+
+        self.assertFalse(
+            self.mod._episode_mismatch({"release_name": "One.Piece.S01E1050.1080p"}, abs_context, video)
+        )
+        self.assertTrue(
+            self.mod._episode_mismatch({"release_name": "One.Piece.S01E1051.1080p"}, abs_context, video)
+        )
+        matches = self.mod._matches_for_video(
+            video, "episode", "One Piece", "One.Piece.S01E1050.1080p", 1999, None, 1, 1050, None
+        )
+        self.assertIn("season", matches)
+        self.assertIn("episode", matches)
+
+    def test_absolute_episode_matching_rejects_same_number_in_other_season(self):
+        video = {
+            "kind": "episode",
+            "series": "Example Anime",
+            "season": 2,
+            "episode": 1,
+            "absolute_episode": 13,
+            "series_imdb_id": "tt1224144",
+        }
+        context = self.mod.build_search_context(video, {})
+
+        self.assertTrue(
+            self.mod._episode_mismatch({"release_name": "Example.Anime.S02E13.720p"}, context, video)
+        )
+        self.assertTrue(
+            self.mod._episode_mismatch({"release_name": "Example.Anime.S01E14.720p"}, context, video)
+        )
+        self.assertFalse(
+            self.mod._episode_mismatch({"release_name": "Example.Anime.S01E13.720p"}, context, video)
+        )
+
+        s02e13_matches = self.mod._matches_for_video(
+            video, "episode", "Example Anime", "Example.Anime.S02E13.720p", 2020, None, 2, 13, None
+        )
+        self.assertIn("season", s02e13_matches)
+        self.assertNotIn("episode", s02e13_matches)
+
+        s01e13_matches = self.mod._matches_for_video(
+            video, "episode", "Example Anime", "Example.Anime.S01E13.720p", 2020, None, 1, 13, None
+        )
+        self.assertIn("season", s01e13_matches)
+        self.assertIn("episode", s01e13_matches)
+
+
+class OpenSubtitlesOrgAlternativeTitleTests(unittest.TestCase):
+    def setUp(self):
+        self.mod = _load_provider_module()
+
+    @staticmethod
+    def _movie_listing_html(sub_id="33856401", title="Infernal Affairs (2002)", release="Infernal.Affairs.2002.1080p.BluRay"):
+        return f"""
+        <table>
+          <tr>
+            <td id="main{sub_id}">
+              <strong><a href="/en/subtitles/{sub_id}/infernal-affairs-en">{title}</a></strong><br />
+              {release}<br />
+              <a href="/en/profile/uploader">uploader</a>
+              <a href="/en/subtitleserve/sub/{sub_id}">250x</a>
+              <span class="p">23.976</span>
+            </td>
+          </tr>
+        </table>
+        """
+
+    def test_movie_matches_alternative_titles_parity(self):
+        video = {
+            "kind": "movie",
+            "title": "无间道",
+            "alternative_titles": ["Infernal Affairs"],
+            "year": 2002,
+            "imdb_id": "tt0338564",
+            "tmdb_id": "10775",
+        }
+        matches = self.mod._matches_for_video(
+            video,
+            "movie",
+            "Infernal Affairs",
+            "Infernal.Affairs.2002.1080p.BluRay",
+            2002,
+            "tt0338564",
+            None,
+            None,
+            None,
+        )
+        self.assertIn("title", matches)
+        self.assertIn("year", matches)
+        self.assertIn("imdb_id", matches)
+
+        unrelated = self.mod._matches_for_video(
+            video,
+            "movie",
+            "Completely Different Movie",
+            "Different.Movie.2002",
+            2002,
+            None,
+            None,
+            None,
+            None,
+        )
+        self.assertNotIn("title", unrelated)
+
+    def test_movie_text_search_falls_back_to_alternative_titles_when_primary_empty(self):
+        provider = self.mod.OpenSubtitlesOrgProvider()
+        calls = []
+        listing_html = self._movie_listing_html()
+
+        def get(url, config, deadline=None):
+            del config, deadline
+            calls.append(url)
+            params = parse_qs(urlparse(url).query)
+            if params.get("MovieName") == ["无间道"]:
+                return FakeResponse(url, text="<html><body>No results</body></html>")
+            if params.get("MovieName") == ["Infernal Affairs"]:
+                return FakeResponse(
+                    f"{self.mod.BASE_URL}/en/search/sublanguageid-all/imdbid-0338564",
+                    text=listing_html,
+                )
+            if "sublanguageid-eng/imdbid-0338564" in url:
+                return FakeResponse(url, text=listing_html)
+            raise AssertionError(f"unexpected URL: {url}")
+
+        provider._http_get = get
+        results = provider.search(
+            {
+                "kind": "movie",
+                "title": "无间道",
+                "alternative_titles": ["無間道", "Infernal Affairs", "Unused Alias"],
+                "year": 2002,
+            },
+            LANGUAGES,
+            {},
+        )
+
+        search_names = [
+            parse_qs(urlparse(url).query)["MovieName"][0]
+            for url in calls
+            if "/search2" in url and "SubLanguageID" not in parse_qs(urlparse(url).query)
+        ]
+        self.assertEqual(search_names, ["无间道", "Infernal Affairs"])
+        self.assertEqual(len(results), 1)
+        self.assertIn("title", results[0]["matches"])
+        self.assertIn("year", results[0]["matches"])
+
+    def test_movie_text_search_rejects_bogus_redirect_listing_and_falls_back_to_alt_title(self):
+        provider = self.mod.OpenSubtitlesOrgProvider()
+        calls = []
+        wrong_redirect_html = (
+            "<html><head><title>Avengers: Doomsday subtitles | 64 subtitles</title></head>"
+            "<body>"
+            + self._movie_listing_html(
+                sub_id="14275004",
+                title="Avengers: Doomsday (2026)",
+                release="Avengers.Doomsday.2026.CAM",
+            )
+            + "</body></html>"
+        )
+        right_listing_html = (
+            "<html><head><title>Infernal Affairs subtitles | 332 subtitles</title></head>"
+            "<body>"
+            + self._movie_listing_html()
+            + "</body></html>"
+        )
+
+        def get(url, config, deadline=None):
+            del config, deadline
+            calls.append(url)
+            params = parse_qs(urlparse(url).query)
+            if params.get("MovieName") == ["无间道"]:
+                return FakeResponse(
+                    f"{self.mod.BASE_URL}/en/search/imdbid-21357150/sublanguageid-all/moviename-foo",
+                    text=wrong_redirect_html,
+                )
+            if params.get("MovieName") == ["Infernal Affairs"]:
+                return FakeResponse(
+                    f"{self.mod.BASE_URL}/en/search/sublanguageid-all/imdbid-0338564",
+                    text=right_listing_html,
+                )
+            if "sublanguageid-eng/imdbid-0338564" in url:
+                return FakeResponse(url, text=right_listing_html)
+            raise AssertionError(f"unexpected URL: {url}")
+
+        provider._http_get = get
+        results = provider.search(
+            {
+                "kind": "movie",
+                "title": "无间道",
+                "alternative_titles": ["Infernal Affairs"],
+                "year": 2002,
+            },
+            LANGUAGES,
+            {},
+        )
+
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["provider_payload"]["subtitle_id"], "33856401")
+        self.assertIn("title", results[0]["matches"])
+        self.assertIn("year", results[0]["matches"])
+
+    def test_no_extra_alternative_query_when_primary_or_imdb_succeeds(self):
+        provider = self.mod.OpenSubtitlesOrgProvider()
+        calls = []
+        listing_html = self._movie_listing_html()
+
+        def get(url, config, deadline=None):
+            del config, deadline
+            calls.append(url)
+            return FakeResponse(url, text=listing_html)
+
+        provider._http_get = get
+        results = provider.search(
+            {
+                "kind": "movie",
+                "title": "无间道",
+                "alternative_titles": ["Infernal Affairs"],
+                "year": 2002,
+                "imdb_id": "tt0338564",
+            },
+            LANGUAGES,
+            {},
+        )
+
+        self.assertTrue(results)
+        self.assertFalse(any("/search2" in url for url in calls))
+        self.assertIn("imdb_id", results[0]["matches"])
+
+    def test_episode_text_search_falls_back_to_alternative_series_bounded(self):
+        provider = self.mod.OpenSubtitlesOrgProvider()
+        calls = []
+        listing_html = self._movie_listing_html(
+            sub_id="440101",
+            title='"Infernal Affairs" S01E02 (2016)',
+            release="Infernal.Affairs.S01E02.1080p.WEB-DL",
+        )
+
+        def get(url, config, deadline=None):
+            del config, deadline
+            calls.append(url)
+            params = parse_qs(urlparse(url).query)
+            if params.get("MovieName") == ["Infernal Affairs"]:
+                return FakeResponse(url, text=listing_html)
+            return FakeResponse(url, text="<html><body>No results</body></html>")
+
+        provider._http_get = get
+        results = provider.search(
+            {
+                "kind": "episode",
+                "series": "无间道",
+                "alternative_series": ["Infernal Affairs", "Unused 2", "Unused 3", "Unused 4"],
+                "year": 2016,
+                "season": 1,
+                "episode": 2,
+            },
+            LANGUAGES,
+            {},
+        )
+
+        search_names = [
+            parse_qs(urlparse(url).query)["MovieName"][0]
+            for url in calls
+            if "/search2" in url and "SubLanguageID" not in parse_qs(urlparse(url).query)
+        ]
+        self.assertEqual(search_names, ["无间道", "Infernal Affairs"])
+        self.assertEqual(len(results), 1)
+        self.assertIn("series", results[0]["matches"])
+        self.assertIn("season", results[0]["matches"])
+        self.assertIn("episode", results[0]["matches"])
+
+    def test_direct_listing_accepts_alternative_title_beyond_max_query_limit(self):
+        provider = self.mod.OpenSubtitlesOrgProvider()
+        right_listing_html = (
+            "<html><head><title>Infernal Affairs subtitles | 332 subtitles</title></head>"
+            "<body>"
+            + self._movie_listing_html()
+            + "</body></html>"
+        )
+        video = {
+            "kind": "movie",
+            "title": "无间道",
+            "alternative_titles": ["Alias One", "Alias Two", "Alias Three", "Infernal Affairs"],
+            "year": 2002,
+        }
+        context = self.mod.build_search_context(video, {})
+        self.assertEqual(len(context.query), self.mod.MAX_TITLE_QUERIES)
+        self.assertNotIn("Infernal Affairs", context.query)
+        self.assertFalse(
+            self.mod._direct_listing_conflicts(
+                right_listing_html,
+                f"{self.mod.BASE_URL}/en/search/sublanguageid-all/imdbid-0338564",
+                video,
+                context,
+            )
+        )
+
+        def get(url, config, deadline=None):
+            del config, deadline
+            params = parse_qs(urlparse(url).query)
+            if params.get("MovieName") == ["无间道"]:
+                return FakeResponse(
+                    f"{self.mod.BASE_URL}/en/search/sublanguageid-all/imdbid-0338564",
+                    text=right_listing_html,
+                )
+            if "sublanguageid-eng/imdbid-0338564" in url:
+                return FakeResponse(url, text=right_listing_html)
+            raise AssertionError(f"unexpected URL: {url}")
+
+        provider._http_get = get
+        results = provider.search(video, LANGUAGES, {})
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["provider_payload"]["subtitle_id"], "33856401")
+
+
 if __name__ == "__main__":
     unittest.main()
