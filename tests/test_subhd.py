@@ -716,5 +716,243 @@ class SubHDProviderDownloadTests(unittest.TestCase):
         self.assertTrue(self.mod._has_keyword("show.s03e07.简英.ass", ["简英"]))
 
 
+class SubHDCrossTitleMergeTests(unittest.TestCase):
+    def setUp(self):
+        self.mod = _load_provider_module()
+
+    @staticmethod
+    def _card(sid, media_title, release_info, downloads=10):
+        return (
+            '<div class="bg-white shadow-sm rounded-3 mb-4">'
+            '<a href="/d/999">Media</a>'
+            f'<a href="/a/{sid}">{media_title}</a>'
+            f'<a href="/a/{sid}">{release_info}</a>'
+            '<span class="p-1 fw-bold">简体</span>'
+            '<span class="p-1 text-secondary">SRT</span>'
+            f'<svg class="bi bi-download"></svg><span class="align-text-top me-3">{downloads}</span>'
+            "</div>"
+        ).encode("utf-8")
+
+    @staticmethod
+    def _detail(sid, en_title, release_info, downloads=10):
+        title_line = f"<b>Title</b>: {en_title}<br>" if en_title else ""
+        return (
+            f"<html><body>{title_line}"
+            f'<div class="f16 fw-bold mb-2">{release_info}</div>'
+            '<span class="p-1 fw-bold">简体</span>'
+            '<span class="p-1 text-secondary">SRT</span>'
+            f'<svg class="bi bi-download"></svg><span class="align-text-top me-3">{downloads}</span>'
+            f'<button class="btn down subtitle-prepare-download" data-sid="{sid}">Download</button>'
+            "</body></html>"
+        ).encode("utf-8")
+
+    def test_merges_primary_and_complementary_alternative_dedups_and_caps_at_two_titles(self):
+        provider = self.mod.SubHDProvider()
+        cn_url = "https://subhd.tv/search/%E6%97%A0%E9%97%B4%E9%81%93%202002"
+        en_url = "https://subhd.tv/search/Infernal%20Affairs%202002"
+        responses = {
+            cn_url: (
+                self._card("sub1", "无间道", "无间道.1080p", downloads=20)
+                + self._card("sub2", "无间道", "无间道2002蓝光中字", downloads=30)
+            ),
+            en_url: (
+                self._card("sub1", "Infernal Affairs", "Infernal.Affairs.2002.BluRay.1080p", downloads=20)
+                + self._card("sub3", "Infernal Affairs", "Infernal.Affairs.2002.1080p.BluRay", downloads=50)
+            ),
+            "https://subhd.tv/a/sub1": self._detail("sub1", "", "", downloads=20),
+            "https://subhd.tv/a/sub2": self._detail("sub2", "", "无间道2002蓝光中字", downloads=30),
+            "https://subhd.tv/a/sub3": self._detail(
+                "sub3", "Infernal Affairs", "Infernal.Affairs.2002.1080p.BluRay", downloads=50
+            ),
+        }
+        called = []
+
+        def stub(url, timeout=15, referer=None):
+            del timeout, referer
+            called.append(url)
+            if url not in responses:
+                raise AssertionError(f"unexpected URL: {url}")
+            return responses[url]
+
+        provider._http_get = stub
+        results = provider.search(
+            {
+                "kind": "movie",
+                "title": "无间道",
+                "year": 2002,
+                "source": "BluRay",
+                "alternative_titles": ["無間道", "Infernal Affairs", "Mou gaan dou"],
+            },
+            [{"alpha3": "zho", "alpha2": "zh"}],
+            {"request_delay_ms": 0},
+        )
+
+        search_calls = [u for u in called if "/search/" in u]
+        self.assertEqual(search_calls, [cn_url, en_url])
+        # Overlapping subtitle detail page is fetched only once across merged queries.
+        self.assertEqual(called.count("https://subhd.tv/a/sub1"), 1)
+        by_sid = {item["provider_payload"]["subtitle_id"]: item for item in results}
+        self.assertEqual(set(by_sid), {"sub1", "sub2", "sub3"})
+        self.assertIn("title", by_sid["sub1"]["matches"])
+        self.assertIn("year", by_sid["sub1"]["matches"])
+        self.assertIn("source", by_sid["sub1"]["matches"])
+        self.assertEqual(by_sid["sub1"]["score"], 100)
+        self.assertIn("title", by_sid["sub2"]["matches"])
+        self.assertIn("title", by_sid["sub3"]["matches"])
+        self.assertEqual(by_sid["sub3"]["score"], 100)
+
+    def test_ascii_primary_prioritizes_non_ascii_alternative(self):
+        provider = self.mod.SubHDProvider()
+        en_url = "https://subhd.tv/search/Infernal%20Affairs%202002"
+        cn_url = "https://subhd.tv/search/%E6%97%A0%E9%97%B4%E9%81%93%202002"
+        responses = {
+            en_url: self._card("e1", "Infernal Affairs", "Infernal.Affairs.2002.1080p"),
+            cn_url: self._card("c1", "无间道", "无间道.2002.1080p"),
+            "https://subhd.tv/a/e1": self._detail("e1", "Infernal Affairs", "Infernal.Affairs.2002.1080p"),
+            "https://subhd.tv/a/c1": self._detail("c1", "", "无间道.2002.1080p"),
+        }
+        search_calls = []
+
+        def stub(url, timeout=15, referer=None):
+            del timeout, referer
+            if "/search/" in url:
+                search_calls.append(url)
+            return responses[url]
+
+        provider._http_get = stub
+        results = provider.search(
+            {
+                "kind": "movie",
+                "title": "Infernal Affairs",
+                "year": 2002,
+                "alternative_titles": ["Infernal Affairs I", "无间道"],
+            },
+            [{"alpha3": "zho"}],
+            {"request_delay_ms": 0},
+        )
+
+        self.assertEqual(search_calls, [en_url, cn_url])
+        self.assertEqual({item["provider_payload"]["subtitle_id"] for item in results}, {"e1", "c1"})
+
+    def test_preserves_primary_results_on_complementary_http_error_or_rate_limit(self):
+        import urllib.error
+
+        provider = self.mod.SubHDProvider()
+        cn_url = "https://subhd.tv/search/%E6%97%A0%E9%97%B4%E9%81%93%202002"
+        en_url = "https://subhd.tv/search/Infernal%20Affairs%202002"
+        cn_html = self._card("p1", "无间道", "无间道.2002.1080p")
+        p1_detail = self._detail("p1", "Infernal Affairs", "Infernal.Affairs.2002.1080p")
+
+        def stub(url, timeout=15, referer=None):
+            del timeout, referer
+            if url == cn_url:
+                return cn_html
+            if url == "https://subhd.tv/a/p1":
+                return p1_detail
+            if url == en_url:
+                raise urllib.error.HTTPError(url, 429, "Too Many Requests", {}, io.BytesIO(b"rate limited"))
+            raise AssertionError(f"unexpected URL: {url}")
+
+        provider._http_get = stub
+        results = provider.search(
+            {
+                "kind": "movie",
+                "title": "无间道",
+                "year": 2002,
+                "alternative_titles": ["Infernal Affairs"],
+            },
+            [{"alpha3": "zho"}],
+            {"request_delay_ms": 0},
+        )
+
+        self.assertEqual([item["provider_payload"]["subtitle_id"] for item in results], ["p1"])
+
+    def test_no_extra_search_without_distinct_alternative(self):
+        provider = self.mod.SubHDProvider()
+        en_url = "https://subhd.tv/search/Infernal%20Affairs%202002"
+        responses = {
+            en_url: self._card("only1", "Infernal Affairs", "Infernal.Affairs.2002.1080p"),
+            "https://subhd.tv/a/only1": self._detail("only1", "Infernal Affairs", "Infernal.Affairs.2002.1080p"),
+        }
+        search_calls = []
+
+        def stub(url, timeout=15, referer=None):
+            del timeout, referer
+            if "/search/" in url:
+                search_calls.append(url)
+            return responses[url]
+
+        provider._http_get = stub
+        results = provider.search(
+            {
+                "kind": "movie",
+                "title": "Infernal Affairs",
+                "year": 2002,
+                "alternative_titles": ["infernal affairs", "Infernal Affairs!"],
+            },
+            [{"alpha3": "zho"}],
+            {"request_delay_ms": 0},
+        )
+
+        self.assertEqual(search_calls, [en_url])
+        self.assertEqual(len(results), 1)
+
+    def test_detail_rate_limit_preserves_already_collected_results(self):
+        import urllib.error
+
+        provider = self.mod.SubHDProvider()
+        cn_url = "https://subhd.tv/search/%E6%97%A0%E9%97%B4%E9%81%93%202002"
+        en_url = "https://subhd.tv/search/Infernal%20Affairs%202002"
+
+        def stub(url, timeout=15, referer=None):
+            del timeout, referer
+            if url == cn_url:
+                return self._card("k1", "无间道", "无间道.2002.1080p")
+            if url == "https://subhd.tv/a/k1":
+                return self._detail("k1", "", "无间道.2002.1080p")
+            if url == en_url:
+                return self._card("k2", "Infernal Affairs", "Infernal.Affairs.2002.1080p")
+            if url == "https://subhd.tv/a/k2":
+                raise urllib.error.HTTPError(url, 429, "Too Many Requests", {}, io.BytesIO(b"rate limited"))
+            raise AssertionError(f"unexpected URL: {url}")
+
+        provider._http_get = stub
+        results = provider.search(
+            {
+                "kind": "movie",
+                "title": "无间道",
+                "year": 2002,
+                "alternative_titles": ["Infernal Affairs"],
+            },
+            [{"alpha3": "zho"}],
+            {"request_delay_ms": 0},
+        )
+
+        self.assertEqual([item["provider_payload"]["subtitle_id"] for item in results], ["k1"])
+
+    def test_zero_result_fallback_is_bounded_for_many_alternatives(self):
+        provider = self.mod.SubHDProvider()
+        search_calls = []
+
+        def stub(url, timeout=15, referer=None):
+            del timeout, referer
+            search_calls.append(url)
+            return b"<html></html>"
+
+        provider._http_get = stub
+        results = provider.search(
+            {
+                "kind": "movie",
+                "title": "无间道",
+                "alternative_titles": [f"Alias {i}" for i in range(1, 9)],
+            },
+            [{"alpha3": "zho"}],
+            {"request_delay_ms": 0},
+        )
+
+        self.assertEqual(results, [])
+        self.assertEqual(len(search_calls), self.mod.MAX_FALLBACK_TITLE_SEARCHES)
+
+
 if __name__ == "__main__":
     unittest.main()

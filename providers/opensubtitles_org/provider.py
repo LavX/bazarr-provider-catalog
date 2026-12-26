@@ -43,6 +43,7 @@ DIRECT_HTTP_BUDGET_SECONDS = 110
 REQUEST_CONNECT_CAP_SECONDS = 10
 FLARESOLVERR_RESERVE_SECONDS = 1
 SUBTITLE_FORMAT = "srt"
+MAX_TITLE_QUERIES = 4
 
 # Transport-level retry for raw network blips only. Matches upstream subliminal's
 # RetryingSession/ProviderRetryMixin (about three tries with exponential backoff).
@@ -591,6 +592,28 @@ def _content_type(format_):
     return "application/x-subrip"
 
 
+def _collect_queries(primary_value, alt_values, limit=MAX_TITLE_QUERIES):
+    primary = _clean_text(primary_value)
+    queries = []
+    seen_keys = set()
+    if primary:
+        queries.append(primary)
+        seen_keys.add(_normalize(primary) or primary.casefold())
+    if isinstance(alt_values, (list, tuple, set)):
+        distinct_alts = []
+        for entry in alt_values:
+            text = _clean_text(entry)
+            key = _normalize(text) or text.casefold()
+            if text and key not in seen_keys:
+                seen_keys.add(key)
+                distinct_alts.append(text)
+        distinct_alts.sort(key=lambda text: 0 if any(ch.isascii() and ch.isalpha() for ch in text) else 1)
+        queries.extend(distinct_alts)
+    if limit is None:
+        return queries
+    return queries[:limit]
+
+
 def build_search_context(video, config):
     video = video or {}
     kind = video.get("kind")
@@ -600,9 +623,7 @@ def build_search_context(video, config):
     episode_imdb_id = None
     absolute_episode = None
     if kind == "episode":
-        series = _clean_text(video.get("series"))
-        if series:
-            query.append(series)
+        query = _collect_queries(video.get("series"), video.get("alternative_series"))
         season = _as_int(video.get("season"))
         episode_value = video.get("episode")
         if isinstance(episode_value, list):
@@ -616,9 +637,7 @@ def build_search_context(video, config):
         if _normalize_imdb(episode_imdb_id) == _normalize_imdb(series_imdb_id):
             episode_imdb_id = None
     elif kind == "movie":
-        title = _clean_text(video.get("title"))
-        if title:
-            query.append(title)
+        query = _collect_queries(video.get("title"), video.get("alternative_titles"))
         imdb_id = _clean_text(video.get("imdb_id")) or None
     else:
         imdb_id = None
@@ -666,7 +685,7 @@ def _matches_for_video(
         norm_movie = _normalize(movie_name)
         series_names = [video.get("series")]
         alt_series = video.get("alternative_series")
-        if isinstance(alt_series, (list, tuple)):
+        if isinstance(alt_series, (list, tuple, set)):
             series_names.extend(alt_series)
         for series_name in series_names:
             norm_series = _normalize(series_name)
@@ -707,8 +726,16 @@ def _matches_for_video(
                 matches.add("season")
                 matches.add("episode")
     elif kind == "movie" and movie_kind == "movie":
-        if video.get("title") and _normalize(video.get("title")) == _normalize(movie_name):
-            matches.add("title")
+        norm_movie = _normalize(movie_name)
+        movie_titles = [video.get("title")]
+        alt_titles = video.get("alternative_titles")
+        if isinstance(alt_titles, (list, tuple, set)):
+            movie_titles.extend(alt_titles)
+        for movie_title in movie_titles:
+            norm_title = _normalize(movie_title)
+            if norm_title and norm_title == norm_movie:
+                matches.add("title")
+                break
         if video.get("year") and movie_year and int(video.get("year")) == int(movie_year):
             matches.add("year")
 
@@ -1256,27 +1283,33 @@ def _parse_search_results(html_text, fallback_url, fallback_kind):
     return results
 
 
-def _score_result(result, imdb_id, query, year):
+def _score_result(result, imdb_id, query, year, alt_queries=None):
     normalized_imdb = _normalize_imdb(imdb_id)
     if normalized_imdb and _normalize_imdb(result.get("imdb_id")) == normalized_imdb:
         return 10_000
     score = 0
-    query_norm = _normalize(query)
     title_norm = _normalize(result.get("title"))
-    if query_norm and title_norm:
-        if query_norm == title_norm:
-            score += 100
-        elif query_norm in title_norm or title_norm in query_norm:
-            score += 50
+    if title_norm:
+        title_score = 0
+        for candidate_query in [query, *(alt_queries or ())]:
+            query_norm = _normalize(candidate_query)
+            if not query_norm:
+                continue
+            if query_norm == title_norm:
+                title_score = 100
+                break
+            if query_norm in title_norm or title_norm in query_norm:
+                title_score = max(title_score, 50)
+        score += title_score
     if year and result.get("year") == year:
         score += 30
     return score
 
 
-def select_best_result(results, imdb_id, query, year):
+def select_best_result(results, imdb_id, query, year, alt_queries=None):
     if not results:
         return None
-    return max(results, key=lambda item: _score_result(item, imdb_id, query, year))
+    return max(results, key=lambda item: _score_result(item, imdb_id, query, year, alt_queries=alt_queries))
 
 
 def _first_download_count(row):
@@ -1458,6 +1491,53 @@ def _backoff_delay(attempt):
     return min(RETRY_BACKOFF_SECONDS * (2 ** (attempt - 1)), RETRY_BACKOFF_CAP_SECONDS)
 
 
+_DIRECT_LISTING_SUBTITLES_RE = re.compile(r"\s+subtitles\b", re.I)
+
+
+def _uses_text_query(context):
+    if context.use_tag_search and context.tag:
+        return False
+    lookup_imdb_id = context.episode_imdb_id if context.kind == "episode" else context.imdb_id
+    return not lookup_imdb_id
+
+
+def _direct_listing_conflicts(search_html, listing_url, video, context):
+    if not _uses_text_query(context):
+        return False
+    landed_imdb = _listing_imdb_id(listing_url)
+    if context.kind == "movie" and context.imdb_id and landed_imdb:
+        if _normalize_imdb(landed_imdb) != _normalize_imdb(context.imdb_id):
+            return True
+    title_match = _TITLE_RE.search(search_html or "")
+    if not title_match:
+        return False
+    raw_title = _clean_text(title_match.group(1))
+    listing_match = _DIRECT_LISTING_SUBTITLES_RE.search(raw_title)
+    if not listing_match or listing_match.start() == 0:
+        return False
+    page_title = _strip_year_tail(raw_title[:listing_match.start()]).strip(" -|\"'")
+    page_norm = _normalize(page_title)
+    if not page_norm or "opensubtitles" in page_norm:
+        return False
+    video_data = video or {}
+    if context.kind == "episode":
+        known_titles = _collect_queries(
+            video_data.get("series"), video_data.get("alternative_series"), limit=None
+        )
+    elif context.kind == "movie":
+        known_titles = _collect_queries(
+            video_data.get("title"), video_data.get("alternative_titles"), limit=None
+        )
+    else:
+        known_titles = []
+    if not known_titles:
+        known_titles = list(context.query or [])
+    query_norms = [_normalize(item) for item in known_titles if _normalize(item)]
+    if not query_norms:
+        return False
+    return not any(q in page_norm or page_norm in q for q in query_norms)
+
+
 class OpenSubtitlesOrgProvider:
     def __init__(self):
         self._session = None
@@ -1476,12 +1556,26 @@ class OpenSubtitlesOrgProvider:
         candidates = self._hash_candidates(video or {}, languages or [], context, config, seen, deadline)
 
         regular = self._regular_candidates(video or {}, languages or [], context, config, query, seen, deadline)
+        absolute_context = None
         if not regular and not candidates:
             absolute_context = _absolute_search_context(context, video or {}, query)
             if absolute_context is not None:
                 regular = self._regular_candidates(
                     video or {}, languages or [], absolute_context, config, query, seen, deadline
                 )
+        if not regular and not candidates and _uses_text_query(context) and len(context.query) > 1:
+            for alt_query in context.query[1:]:
+                regular = self._regular_candidates(
+                    video or {}, languages or [], context, config, alt_query, seen, deadline
+                )
+                if regular:
+                    break
+                if absolute_context is not None:
+                    regular = self._regular_candidates(
+                        video or {}, languages or [], absolute_context, config, alt_query, seen, deadline
+                    )
+                    if regular:
+                        break
         candidates.extend(regular)
         return candidates
 
@@ -1524,6 +1618,8 @@ class OpenSubtitlesOrgProvider:
             search_html, listing_url, _language_source_url(listing_url, search_url)
         )
         if direct_items:
+            if _direct_listing_conflicts(search_html, listing_url, video, context):
+                return []
             language_codes = _subtitle_language_codes(languages)
             filter_url = self._language_filter_base(language_codes, listing_url, search_url)
             direct_result = {
@@ -1552,7 +1648,9 @@ class OpenSubtitlesOrgProvider:
                 direct_items, direct_result, video, languages, context, config, seen
             )
         results = _parse_search_results(search_html, listing_url, context.kind)
-        best_result = select_best_result(results, context.imdb_id, query, video.get("year"))
+        best_result = select_best_result(
+            results, context.imdb_id, query, video.get("year"), alt_queries=context.query[1:]
+        )
         if not best_result:
             return []
         return self._subtitles_for_result(best_result, video, languages, context, config, seen, deadline=deadline)

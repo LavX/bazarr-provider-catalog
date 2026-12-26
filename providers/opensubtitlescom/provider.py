@@ -140,7 +140,8 @@ API_TO_ALPHA3.update({"ea": "spa", "me": "cnr", "pt-br": "por", "pt-pt": "por", 
 NON_ALNUM_RE = re.compile(r"[\W_]+")
 # Search params that scope a /subtitles query to a specific title. Episode and
 # season numbers only narrow an already scoped parent, so they do not count.
-MEDIA_SCOPE_KEYS = {"imdb_id", "parent_imdb_id", "parent_feature_id", "id"}
+MEDIA_SCOPE_KEYS = {"imdb_id", "parent_imdb_id", "tmdb_id", "parent_tmdb_id", "parent_feature_id", "id"}
+MAX_FEATURE_QUERIES = 4
 
 
 class RateLimited(RuntimeError):
@@ -313,10 +314,40 @@ class OpenSubtitlesComProvider:
             ),
             config,
         )
+        attempted_scopes = [params]
         if not (result.get("data") or []) and any(key == "moviehash" for key, _value in params):
             params_no_hash = [(key, value) for key, value in params if key != "moviehash"]
             if any(key in MEDIA_SCOPE_KEYS for key, _value in params_no_hash):
                 params = params_no_hash
+                attempted_scopes = [params]
+                result = self._with_auth_retry(
+                    lambda: self._http_get_json(
+                        self._api_url("subtitles"),
+                        params,
+                        self._search_headers(config),
+                        timeout=HTTP_TIMEOUT_SECONDS,
+                    ),
+                    config,
+                )
+        if not (result.get("data") or []):
+            tmdb_fallback_params = self._tmdb_fallback_params(video, params)
+            if tmdb_fallback_params:
+                params = tmdb_fallback_params
+                attempted_scopes.append(params)
+                result = self._with_auth_retry(
+                    lambda: self._http_get_json(
+                        self._api_url("subtitles"),
+                        params,
+                        self._search_headers(config),
+                        timeout=HTTP_TIMEOUT_SECONDS,
+                    ),
+                    config,
+                )
+        if not (result.get("data") or []):
+            feature_fallback_params = self._feature_fallback_params(video, params, config)
+            if feature_fallback_params:
+                params = feature_fallback_params
+                attempted_scopes.append(params)
                 result = self._with_auth_retry(
                     lambda: self._http_get_json(
                         self._api_url("subtitles"),
@@ -328,18 +359,27 @@ class OpenSubtitlesComProvider:
                 )
         results = self._results_from_response(video, languages, result, config)
         if not results:
-            absolute_params = self._absolute_search_params(video, params, config)
-            if absolute_params:
+            seen_absolute = set()
+            for scope_params in attempted_scopes:
+                absolute_params = self._absolute_search_params(video, scope_params, config)
+                if not absolute_params:
+                    continue
+                absolute_key = tuple(absolute_params)
+                if absolute_key in seen_absolute:
+                    continue
+                seen_absolute.add(absolute_key)
                 fallback_result = self._with_auth_retry(
-                    lambda: self._http_get_json(
+                    lambda ap=absolute_params: self._http_get_json(
                         self._api_url("subtitles"),
-                        absolute_params,
+                        ap,
                         self._search_headers(config),
                         timeout=HTTP_TIMEOUT_SECONDS,
                     ),
                     config,
                 )
                 results = self._results_from_response(video, languages, fallback_result, config)
+                if results:
+                    break
         return results
 
     def _absolute_search_params(self, video, params, config):
@@ -359,12 +399,15 @@ class OpenSubtitlesComProvider:
             if key not in {"moviehash", "season_number", "episode_number", "imdb_id"}
         ]
         has_parent_scope = any(
-            key in {"parent_imdb_id", "parent_feature_id"} for key, _value in fallback_params
+            key in {"parent_imdb_id", "parent_tmdb_id", "parent_feature_id"} for key, _value in fallback_params
         )
         if not has_parent_scope:
             series_imdb_id = _imdb_id(video.get("series_imdb_id"))
+            series_tmdb_id = _positive_int(video.get("series_tmdb_id"))
             if series_imdb_id:
                 fallback_params.append(("parent_imdb_id", series_imdb_id))
+            elif series_tmdb_id:
+                fallback_params.append(("parent_tmdb_id", series_tmdb_id))
             else:
                 title_id = self._search_title_id(video, config, episode=True)
                 if title_id is None:
@@ -374,6 +417,50 @@ class OpenSubtitlesComProvider:
         fallback_params.append(("season_number", 1))
         fallback_params.append(("episode_number", absolute_episode))
         return sorted(fallback_params, key=lambda item: item[0])
+
+    def _tmdb_fallback_params(self, video, params):
+        param_keys = {key for key, _value in params}
+        if video.get("kind") == "episode":
+            series_tmdb_id = _positive_int(video.get("series_tmdb_id"))
+            if not series_tmdb_id or "parent_tmdb_id" in param_keys or "parent_imdb_id" not in param_keys:
+                return []
+            next_params = [
+                (key, value)
+                for key, value in params
+                if key not in {"moviehash", "parent_imdb_id", "imdb_id"}
+            ]
+            next_params.append(("parent_tmdb_id", series_tmdb_id))
+            return sorted(next_params, key=lambda item: item[0])
+        if video.get("kind") == "movie":
+            tmdb_id = _positive_int(video.get("tmdb_id"))
+            if not tmdb_id or "tmdb_id" in param_keys or "imdb_id" not in param_keys:
+                return []
+            next_params = [
+                (key, value)
+                for key, value in params
+                if key not in {"moviehash", "imdb_id"}
+            ]
+            next_params.append(("tmdb_id", tmdb_id))
+            return sorted(next_params, key=lambda item: item[0])
+        return []
+
+    def _feature_fallback_params(self, video, params, config):
+        param_keys = {key for key, _value in params}
+        if param_keys & {"id", "parent_feature_id", "imdb_id", "parent_imdb_id"}:
+            return []
+        episode = video.get("kind") == "episode"
+        if video.get("kind") not in {"movie", "episode"}:
+            return []
+        title_id = self._search_title_id(video, config, episode=episode)
+        if title_id is None:
+            return []
+        next_params = [
+            (key, value)
+            for key, value in params
+            if key not in {"moviehash", "tmdb_id", "parent_tmdb_id"}
+        ]
+        next_params.append(("parent_feature_id" if episode else "id", title_id))
+        return sorted(next_params, key=lambda item: item[0])
 
     def _build_search_params(self, video, languages, language_codes, config):
         params = [("languages", ",".join(language_codes))]
@@ -385,10 +472,17 @@ class OpenSubtitlesComProvider:
         imdb_id = _imdb_id(video.get("imdb_id"))
         if video.get("kind") == "episode":
             series_imdb_id = _imdb_id(video.get("series_imdb_id"))
+            series_tmdb_id = _positive_int(video.get("series_tmdb_id"))
             if imdb_id and not series_imdb_id:
                 params.append(("imdb_id", imdb_id))
             elif series_imdb_id:
                 params.append(("parent_imdb_id", series_imdb_id))
+                if episode_number is not None:
+                    params.append(("episode_number", episode_number))
+                if season_number is not None:
+                    params.append(("season_number", season_number))
+            elif series_tmdb_id:
+                params.append(("parent_tmdb_id", series_tmdb_id))
                 if episode_number is not None:
                     params.append(("episode_number", episode_number))
                 if season_number is not None:
@@ -408,8 +502,11 @@ class OpenSubtitlesComProvider:
                 if season_number is not None:
                     params.append(("season_number", season_number))
         elif video.get("kind") == "movie":
+            tmdb_id = _positive_int(video.get("tmdb_id"))
             if imdb_id:
                 params.append(("imdb_id", imdb_id))
+            elif tmdb_id:
+                params.append(("tmdb_id", tmdb_id))
             elif moviehash:
                 pass
             else:
@@ -432,31 +529,42 @@ class OpenSubtitlesComProvider:
         return sorted(params, key=lambda item: item[0])
 
     def _search_title_id(self, video, config, episode=False):
-        title = (video.get("series") if episode else video.get("title")) or ""
-        title = str(title).strip()
-        if not title:
+        queries, all_titles = _feature_query_candidates(video, episode=episode)
+        if not queries:
             return None
-        data = self._with_auth_retry(
-            lambda: self._http_get_json(
-                self._api_url("features"),
-                [("query", title.lower())],
-                self._search_headers(config),
-                timeout=HTTP_TIMEOUT_SECONDS,
-            ),
-            config,
-        )
         wanted_year = _int_or_none(video.get("year"))
-        wanted_title = title.lower()
+        wanted_imdb = _imdb_id(video.get("series_imdb_id") if episode else video.get("imdb_id"))
+        wanted_tmdb = _positive_int(video.get("series_tmdb_id") if episode else video.get("tmdb_id"))
         wanted_types = {"movie"} if not episode else {"series", "tvshow", "tv show", "show"}
-        for item in data.get("data") or []:
-            attrs = item.get("attributes") or {}
-            item_title = str(attrs.get("title") or "").lower()
-            item_year = _int_or_none(attrs.get("year"))
-            feature_type = _feature_type(attrs)
-            if feature_type and feature_type not in wanted_types:
-                continue
-            if item_title == wanted_title and (wanted_year is None or item_year == wanted_year):
-                return sanitize_external_id(item.get("id") or attrs.get("feature_id"))
+        for query in queries:
+            data = self._with_auth_retry(
+                lambda q=query: self._http_get_json(
+                    self._api_url("features"),
+                    [("query", q.lower())],
+                    self._search_headers(config),
+                    timeout=HTTP_TIMEOUT_SECONDS,
+                ),
+                config,
+            )
+            for item in data.get("data") or []:
+                attrs = item.get("attributes") or {}
+                feature_type = _feature_type(attrs)
+                if feature_type and feature_type not in wanted_types:
+                    continue
+                item_imdb = _imdb_id(attrs.get("imdb_id"))
+                if wanted_imdb and item_imdb and item_imdb != wanted_imdb:
+                    continue
+                item_tmdb = _positive_int(attrs.get("tmdb_id"))
+                if wanted_tmdb and item_tmdb and item_tmdb != wanted_tmdb:
+                    continue
+                item_titles = {
+                    str(attrs.get(field) or "").strip().lower()
+                    for field in ("title", "original_title")
+                    if str(attrs.get(field) or "").strip()
+                }
+                item_year = _int_or_none(attrs.get("year"))
+                if (item_titles & all_titles) and (wanted_year is None or item_year == wanted_year):
+                    return sanitize_external_id(item.get("id") or attrs.get("feature_id"))
         return None
 
     def _results_from_response(self, video, languages, result, config):
@@ -685,10 +793,33 @@ class OpenSubtitlesComProvider:
         return RuntimeError(f"OpenSubtitles.com request failed with status {exc.code}: {message}")
 
 
+def _feature_query_candidates(video, episode=False):
+    video = video or {}
+    primary = str((video.get("series") if episode else video.get("title")) or "").strip()
+    alt_field = "alternative_series" if episode else "alternative_titles"
+    raw_alts = video.get(alt_field)
+    seen = set()
+    ordered = []
+    if primary:
+        ordered.append(primary)
+        seen.add(primary.lower())
+    if isinstance(raw_alts, (list, tuple, set)):
+        alt_items = []
+        for entry in raw_alts:
+            text = str(entry or "").strip()
+            lower = text.lower()
+            if text and lower not in seen:
+                seen.add(lower)
+                alt_items.append(text)
+        alt_items.sort(key=lambda item: 0 if any(c.isascii() and c.isalpha() for c in item) else 1)
+        ordered.extend(alt_items)
+    return ordered[:MAX_FEATURE_QUERIES], set(seen)
+
+
 def derive_matches(video, attrs, feature):
     video = video or {}
     matches = []
-    imdb_match = False
+    id_match = False
 
     def add(value):
         if value not in matches:
@@ -715,20 +846,28 @@ def derive_matches(video, attrs, feature):
         series_imdb_id = _imdb_id(video.get("series_imdb_id"))
         if series_imdb_id and series_imdb_id == _int_or_none(feature.get("parent_imdb_id")):
             add("series_imdb_id")
-            imdb_match = True
+            id_match = True
+        series_tmdb_id = _positive_int(video.get("series_tmdb_id"))
+        if series_tmdb_id and series_tmdb_id == _positive_int(feature.get("parent_tmdb_id")):
+            add("series_tmdb_id")
+            id_match = True
         episode_imdb_id = _imdb_id(video.get("imdb_id"))
         if episode_imdb_id and episode_imdb_id == _imdb_id(feature.get("imdb_id")):
             add("imdb_id")
-            imdb_match = True
+            id_match = True
     else:
         add("title")
         movie_imdb_id = _imdb_id(video.get("imdb_id"))
         if movie_imdb_id and movie_imdb_id == _int_or_none(feature.get("imdb_id")):
             add("imdb_id")
-            imdb_match = True
+            id_match = True
+        movie_tmdb_id = _positive_int(video.get("tmdb_id"))
+        if movie_tmdb_id and movie_tmdb_id == _positive_int(feature.get("tmdb_id")):
+            add("tmdb_id")
+            id_match = True
     video_year = _int_or_none(video.get("year"))
     feature_year = _int_or_none(feature.get("year"))
-    if imdb_match or (video_year is not None and video_year == feature_year):
+    if id_match or (video_year is not None and video_year == feature_year):
         add("year")
     if attrs.get("moviehash_match"):
         add("hash")
@@ -746,7 +885,9 @@ def compute_score(matches):
         "season": 15,
         "episode": 20,
         "series_imdb_id": 30,
+        "series_tmdb_id": 25,
         "imdb_id": 30,
+        "tmdb_id": 25,
         "year": 10,
         "hash": 35,
         "release_group": 15,

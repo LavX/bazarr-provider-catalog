@@ -5,10 +5,12 @@ import hashlib as _hashlib
 import html
 import io
 import json
+import logging
 import os
 import re
 import time
 import unicodedata
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -17,12 +19,16 @@ from http.cookiejar import CookieJar
 import ua_generator
 from ua_generator.options import Options
 
+logger = logging.getLogger(__name__)
+
 PROVIDER_ID = "subhd"
 BASE_URL = "https://subhd.tv"
 API_DOWN_URL = f"{BASE_URL}/api/sub/down"
 API_PREPARE_DOWNLOAD_URL = f"{BASE_URL}/api/sub/prepare-download"
 HTTP_TIMEOUT_SECONDS = 15
 MAX_CANDIDATES_PER_QUERY = 12
+MAX_MERGED_TITLE_SEARCHES = 2
+MAX_FALLBACK_TITLE_SEARCHES = 5
 SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".vtt")
 
 
@@ -85,6 +91,58 @@ def _unique_names(primary, alternatives):
             seen.add(key)
             names.append(text)
     return names
+
+
+def _is_non_latin_text(text):
+    folded = "".join(
+        ch for ch in unicodedata.normalize("NFKD", text or "")
+        if not unicodedata.combining(ch)
+    )
+    return any(ch.isalpha() and not ch.isascii() for ch in folded)
+
+
+def _prioritized_names(primary, alternatives):
+    deduped = {}
+    for raw in [primary] + list(alternatives):
+        text = (raw or "").strip()
+        if not text:
+            continue
+        key = _NON_ALNUM_RE.sub("", _normalize(text)) or text.casefold()
+        deduped.setdefault(key, text)
+    ordered = list(deduped.values())
+    if len(ordered) <= 2:
+        return ordered
+    lead_non_latin = _is_non_latin_text(ordered[0])
+    return [ordered[0]] + sorted(ordered[1:], key=lambda name: _is_non_latin_text(name) == lead_non_latin)
+
+
+def _title_query_groups(video):
+    video = video or {}
+    kind = video.get("kind")
+    if kind == "episode":
+        names = _prioritized_names(
+            _coerce_text(video.get("series")) or "",
+            _alternative_names(video.get("alternative_series")),
+        )
+        season = video.get("season")
+        episode = video.get("episode")
+        if not names or season is None or episode is None:
+            return []
+        try:
+            tag = f"S{int(season):02d}E{int(episode):02d}"
+        except (TypeError, ValueError):
+            return []
+        return [(name, [f"{name} {tag}", name]) for name in names]
+    if kind == "movie":
+        names = _prioritized_names(
+            _coerce_text(video.get("title")) or "",
+            _alternative_names(video.get("alternative_titles")),
+        )
+        if not names:
+            return []
+        year = video.get("year")
+        return [(name, [f"{name} {year}", name] if year else [name]) for name in names]
+    return []
 
 
 def build_queries(video):
@@ -430,6 +488,19 @@ def _episode_tag_in(text, season, episode):
     return re.search(rf"\bs0*{int(season)}e0*{int(episode)}\b", normalized) is not None
 
 
+def _title_matches_candidate(titles, candidate_title, candidate_tokens):
+    compact_candidate = _NON_ALNUM_RE.sub("", _normalize(candidate_title))
+    for title in titles:
+        tokens = _tokens(title)
+        if tokens and all(token in candidate_tokens for token in tokens):
+            return True
+        if _is_non_latin_text(title):
+            compact_title = _NON_ALNUM_RE.sub("", _normalize(title))
+            if len(compact_title) >= 2 and compact_title in compact_candidate:
+                return True
+    return False
+
+
 def derive_matches(video, candidate_title):
     if not video:
         return []
@@ -441,10 +512,7 @@ def derive_matches(video, candidate_title):
             _coerce_text(video.get("title")) or "",
             _alternative_names(video.get("alternative_titles")),
         )
-        if any(
-            (tokens := _tokens(title)) and all(token in candidate_tokens for token in tokens)
-            for title in title_candidates
-        ):
+        if _title_matches_candidate(title_candidates, candidate_title, candidate_tokens):
             matches.append("title")
         year = video.get("year")
         if year and str(year) in candidate_tokens:
@@ -454,10 +522,7 @@ def derive_matches(video, candidate_title):
             _coerce_text(video.get("series")) or "",
             _alternative_names(video.get("alternative_series")),
         )
-        if any(
-            (tokens := _tokens(series)) and all(token in candidate_tokens for token in tokens)
-            for series in series_candidates
-        ):
+        if _title_matches_candidate(series_candidates, candidate_title, candidate_tokens):
             matches.append("series")
         try:
             season = int(video.get("season"))
@@ -477,21 +542,25 @@ def derive_matches(video, candidate_title):
     return matches
 
 
-def compute_score(video, candidate_title):
-    matches = derive_matches(video, candidate_title)
-    if (video or {}).get("kind") == "movie":
+def _score_from_matches(video, matches):
+    kind = (video or {}).get("kind")
+    if kind == "movie":
         if "title" in matches and "year" in matches:
             return 100
         if "title" in matches:
             return 90
         return 60
-    if (video or {}).get("kind") == "episode":
+    if kind == "episode":
         if "series" in matches and "episode" in matches:
             return 95
         if "series" in matches:
             return 85
         return 60
     return 60
+
+
+def compute_score(video, candidate_title):
+    return _score_from_matches(video, derive_matches(video, candidate_title))
 
 
 def _alpha3_for_language(language):
@@ -613,12 +682,69 @@ class SubHDProvider:
         if not requested:
             return []
         requested_alpha3 = {alpha3 for alpha3, _country in requested}
-        results = []
-        seen = set()
-        for query in build_queries(video):
+        results_by_key = {}
+        detail_cache = {}
+        primary_matched = False
+        title_searches = 0
+        stop_on_error = False
+        for index, (title_name, queries) in enumerate(_title_query_groups(video)):
+            if index > 0:
+                if stop_on_error:
+                    break
+                if primary_matched and title_searches >= MAX_MERGED_TITLE_SEARCHES:
+                    break
+                if title_searches >= MAX_FALLBACK_TITLE_SEARCHES:
+                    break
+            title_had_hits, stop_on_error = self._search_title_group(
+                video=video,
+                title_name=title_name,
+                queries=queries,
+                base_url=base_url,
+                requested=requested,
+                requested_alpha3=requested_alpha3,
+                config=config,
+                detail_cache=detail_cache,
+                results_by_key=results_by_key,
+            )
+            title_searches += 1
+            if stop_on_error:
+                break
+            if index == 0:
+                primary_matched = title_had_hits
+            elif primary_matched or title_had_hits:
+                break
+        return sorted(results_by_key.values(), key=lambda item: item["score"], reverse=True)
+
+    def _search_title_group(
+        self,
+        video,
+        title_name,
+        queries,
+        base_url,
+        requested,
+        requested_alpha3,
+        config,
+        detail_cache,
+        results_by_key,
+    ):
+        title_had_hits = False
+        stop_on_error = False
+        for query in queries:
             url = f"{base_url}/search/{urllib.parse.quote(query, safe='')}"
             _sleep(config)
-            rows = parse_search_results(self._http_get(url), base_url=base_url)
+            try:
+                rows = parse_search_results(self._http_get(url), base_url=base_url)
+            except Exception as error:
+                if results_by_key:
+                    if isinstance(error, urllib.error.HTTPError):
+                        error.close()
+                    logger.warning(
+                        "SubHD complementary search for %r failed (%s); keeping primary hits",
+                        title_name,
+                        error,
+                    )
+                    return title_had_hits, True
+                raise
             for row in rows[:MAX_CANDIDATES_PER_QUERY]:
                 if row["languages"] and not any(lang in requested_alpha3 for lang in row["languages"]):
                     continue
@@ -627,16 +753,37 @@ class SubHDProvider:
                     for alpha3, country in requested
                 ) and row["languages"]:
                     continue
-                _sleep(config)
-                try:
-                    detail = parse_detail_page(
-                        self._http_get(row["detail_url"], referer=url),
-                        row["detail_url"],
-                    )
-                except Exception:
-                    continue
+                detail_key = row["subtitle_id"] or row["detail_url"]
+                if detail_key in detail_cache:
+                    detail = detail_cache[detail_key]
+                else:
+                    _sleep(config)
+                    try:
+                        detail = parse_detail_page(
+                            self._http_get(row["detail_url"], referer=url),
+                            row["detail_url"],
+                        )
+                    except urllib.error.HTTPError as error:
+                        if error.code == 429:
+                            if results_by_key:
+                                error.close()
+                                logger.warning(
+                                    "SubHD detail fetch rate-limited (%s); keeping collected hits",
+                                    error.code,
+                                )
+                                stop_on_error = True
+                                break
+                            raise
+                        error.close()
+                        continue
+                    except Exception:
+                        continue
+                    detail_cache[detail_key] = detail
                 merged = dict(row)
+                card_title = row.get("media_title")
                 merged.update({key: value for key, value in detail.items() if value})
+                if card_title and card_title != merged.get("media_title"):
+                    merged["search_media_title"] = card_title
                 usable = [
                     (alpha3, country)
                     for alpha3, country in requested
@@ -645,20 +792,21 @@ class SubHDProvider:
                 ]
                 if not usable:
                     continue
+                title_had_hits = True
                 for alpha3, country in usable:
-                    key = (merged["subtitle_id"], alpha3, country)
-                    if key in seen:
-                        continue
-                    seen.add(key)
-                    results.append(self._result(video, merged, alpha3, country_alpha2=country))
-            if results:
+                    key = (merged["subtitle_id"] or merged["detail_url"], alpha3, country)
+                    candidate = self._result(video, merged, alpha3, country_alpha2=country)
+                    _merge_subhd_result(results_by_key, key, candidate, video)
+            if title_had_hits or stop_on_error:
                 break
-        return results
+        return title_had_hits, stop_on_error
 
     def _result(self, video, entry, alpha3, country_alpha2=None):
         alpha2 = _alpha2_for_alpha3(alpha3)
-        candidate_title = f"{entry.get('media_title', '')} {entry.get('release_info', '')}"
-        score = compute_score(video, candidate_title)
+        title_parts = [entry.get("search_media_title", ""), entry.get("media_title", ""), entry.get("release_info", "")]
+        candidate_title = " ".join(part for part in title_parts if part)
+        matches = derive_matches(video, candidate_title)
+        score = _score_from_matches(video, matches)
         subtitle_id = entry["subtitle_id"]
         fmt = entry.get("format") or "srt"
         language = {
@@ -689,7 +837,7 @@ class SubHDProvider:
             "language": language,
             "release_info": entry.get("release_info") or entry.get("media_title"),
             "filename": f"subhd.{subtitle_id}.{alpha2}.{fmt}",
-            "matches": derive_matches(video, candidate_title),
+            "matches": matches,
             "score": score,
             "score_without_hash": score,
             "score_out_of": 100,
@@ -758,6 +906,19 @@ class SubHDProvider:
             raise ValueError("subhd downloaded unsupported SUP/PGS subtitle")
         fmt = _format_from_url(final_url, payload.get("format"))
         return _content_payload(body, fmt)
+
+
+def _merge_subhd_result(results_by_key, key, candidate, video):
+    prev = results_by_key.get(key)
+    if prev is None:
+        results_by_key[key] = candidate
+        return
+    cand_key = (candidate["score"], len(candidate["matches"]), (candidate.get("display") or {}).get("downloads", 0))
+    prev_key = (prev["score"], len(prev["matches"]), (prev.get("display") or {}).get("downloads", 0))
+    best = candidate if cand_key > prev_key else prev
+    matches = list(dict.fromkeys([*best["matches"], *prev["matches"], *candidate["matches"]]))
+    score = max(prev["score"], candidate["score"], _score_from_matches(video, matches))
+    results_by_key[key] = {**best, "matches": matches, "score": score, "score_without_hash": score}
 
 
 def _format_from_url(url, fallback=None):

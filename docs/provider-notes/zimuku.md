@@ -14,7 +14,8 @@
 - Uses episode season query suffixes such as `.S01`, retrying with the bare title when a season-suffixed search returns no items.
 - Parses non-shooter result pages from `div.item` rows, handling protocol-relative `//` URLs safely.
 - Filters episode search results by Chinese (`第一季`, `第二期`, `2期`), English (`Season N`, `SN`), and Roman numeral (`Ⅲ`, `III`) season markers.
-- Supports anime season packs with episode-range matching, `sc`/`tc` script labels, and stopping alternative-title searches once a valid match hits.
+- Supports anime season packs with episode-range matching, `sc`/`tc` script labels, and bounded alternative-title fallback when the primary title returns no valid match.
+- Merges and deduplicates results from the primary title plus at most one complementary alternative title (prioritizing Latin/ASCII alternatives when the primary title is non-ASCII, and vice versa), awarding full title/series match credit across aliases and preserving primary hits if the complementary lookup fails or rate-limits.
 - Preserves Zimuku's season-year behavior, where an episode result year can be the season year rather than the show year.
 - Parses subtitle rows from `tbody tr` blocks while skipping SUP-only listings.
 - Expands rows with Simplified and Traditional Chinese flags into separate candidates and tracks mixed-Chinese listings.
