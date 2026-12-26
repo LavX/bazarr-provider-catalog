@@ -6,7 +6,6 @@ import contextvars
 import email.message
 import functools
 import hashlib
-import html
 import http.cookiejar
 import json
 import os
@@ -72,7 +71,6 @@ _SXE_TAIL_RE = re.compile(r"[ ._]*(?:(-)[ ._]*)?e(\d{1,3})|-(\d{1,3})(?![a-z0-9]
 _NXNN_TAIL_RE = re.compile(r"-(?:\d{1,2}x)?(\d{2})(?![a-z0-9])", re.I)
 _CARD_HREF_RE = re.compile(r"^(?P<kind>movie|show)_details\.php\?id=(?P<id>\d+)$", re.I)
 _LEADING_YEAR_RE = re.compile(r"^(\d{4})")
-_TAG_RE = re.compile(r"<[^>]+>")
 
 
 class _TitlePageParser(HTMLParser):
@@ -1020,16 +1018,15 @@ def _strip_qualifiers(name):
     while True:
         trimmed = current.rstrip()
         if not trimmed.endswith(")"):
-            return current
+            break
         open_idx = trimmed.rfind("(")
-        if open_idx <= 0:
-            return current
-        if not _QUALIFIER_INNER_RE.match(trimmed[open_idx + 1 : -1]):
-            return current
+        if open_idx <= 0 or not _QUALIFIER_INNER_RE.match(trimmed[open_idx + 1 : -1]):
+            break
         stripped = trimmed[:open_idx].rstrip()
         if not stripped:
-            return current
+            break
         current = stripped
+    return current
 
 
 def _normalize_name(value):
@@ -1173,10 +1170,6 @@ def _retry_delay(attempt, retry_after):
     except ValueError:
         pass
     return min(delay, RETRY_BACKOFF_CAP_SECONDS)
-
-
-def _strip_tags(value):
-    return _clean_text(html.unescape(_TAG_RE.sub(" ", value or "")))
 
 
 def _decode(body):

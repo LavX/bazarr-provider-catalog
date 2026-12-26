@@ -2183,7 +2183,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "695564e45405c96dcaf1a53172b9e10c6881aa675b1d1176f700b5881f20a431",
+        "bundle_sha256": "7875ac190b16ed189f732eaefd240adc288294aaf8960bf2fe244095ebdd9b08",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -2262,7 +2262,7 @@
         "entry_class": "GreekSubsProProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "3ab55a6de2f0b9188a6d69bc9b2627c9798db452c55cc01fb05f90b179dce5c8"
+          "provider.py": "9df0acf472d44f37bfbb66972ad7ed6bf61d21041662857167b66ebd6a7a56e7"
         },
         "languages": [
           "ell"
