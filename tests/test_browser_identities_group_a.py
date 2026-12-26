@@ -42,7 +42,7 @@ PROVIDER_CASES = {
             ("_http_post", ("https://fansubs.ru/second", {"search": "test"}), {}),
         ],
     ),
-    "greeksubs": (
+    "greeksubsnet": (
         "GreekSubsProvider",
         [
             ("_http_request", ("https://greeksubs.net/first",), {}),
@@ -130,7 +130,7 @@ PROVIDER_CASES = {
 
 COOKIE_PROVIDERS = {
     "animekalesi",
-    "greeksubs",
+    "greeksubsnet",
     "pipocas",
     "regielive",
     "soustitreseu",

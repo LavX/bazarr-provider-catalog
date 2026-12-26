@@ -416,6 +416,34 @@ class RedosHardeningTests(unittest.TestCase):
         )
         self.assertEqual(subtitlestar.parse_detail_page(star_html)["year"], "2024")
 
+    def test_greeksubsnet_title_suffixes_adversarial_inputs(self):
+        mod = _load_provider("greeksubsnet")
+        # A season span "(S" + digits + ")" not at the end: the old pattern took over a second.
+        self.assertEqual(
+            self._assert_fast("greeksubsnet._strip_title_suffix", mod._strip_title_suffix, "(s" + "1" * 40000 + ")x"),
+            "(s" + "1" * 40000 + ")x",
+        )
+        self._assert_fast("greeksubsnet._strip_title_suffix", mod._strip_title_suffix, "(s1" + " " * 40000 + "x")
+        # Spaces before a namesake suffix that is not at the end: the old pattern took over a second.
+        names = self._assert_fast(
+            "greeksubsnet._video_names", mod._video_names, {"series": "(US)" + " " * 40000 + "x"}, "series"
+        )
+        self.assertEqual(len(names), 1)
+        # Semantics stay as they were.
+        for title, expected in (
+            ("Love Legend (S01)", "Love Legend"),
+            ("Abbott Elementary (έως S06E07)", "Abbott Elementary"),
+            ("Black Mirror (S01 - S07)", "Black Mirror"),
+            ("Dune (2021)", "Dune"),
+            ("Spaces (S1) ", "Spaces"),
+            ("Mission (Impossible)", "Mission (Impossible)"),
+            ("Babylon 5 (S05", "Babylon 5 (S05"),
+        ):
+            self.assertEqual(mod._strip_title_suffix(title), expected, title)
+        self.assertEqual(mod._video_names({"series": "Doctor Who (2005)"}, "series"), ["Doctor Who", "Doctor Who (2005)"])
+        self.assertEqual(mod._video_names({"series": "M*A*S*H (TV)"}, "series"), ["M*A*S*H", "M*A*S*H (TV)"])
+        self.assertEqual(mod._video_names({"series": "Heroes (Reborn)"}, "series"), ["Heroes (Reborn)"])
+
 
 if __name__ == "__main__":
     unittest.main()
