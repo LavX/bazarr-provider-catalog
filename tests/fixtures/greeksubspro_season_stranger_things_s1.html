@@ -1,0 +1,2850 @@
+
+<!DOCTYPE html>
+
+<html lang="en">
+
+<head>
+
+    <meta charset="UTF-8">
+
+    <title>Season 1 - Stranger Things</title>
+
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=Bebas+Neue&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/5.15.4/css/all.min.css">
+    <link rel="stylesheet" href="css/cinema-tokens.css?v=20261004pagesearch">
+    <link rel="stylesheet" href="css/style.css?v=20261004pagesearch">
+    <link rel="stylesheet" href="css/site-ops.css?v=20261004pagesearch">
+                    <meta name="csrf-token" content="0000000000000000000000000000000000000000000000000000000000000000">
+</head>
+
+<body class="logged-in">
+
+    
+
+
+<nav class="navbar" style="position: fixed; top: 0; left: 0; right: 0; width: 100%; z-index: 1000;">
+
+
+
+    <div class="nav-content">
+
+
+
+        <a href="/index.php" class="nav-logo">GreekSubs</a>
+
+        <div class="nav-links">
+
+
+
+            <a href="/movies.php">Ταινίες</a>
+
+
+
+            <a href="/tv_shows.php">Σειρές</a>
+
+
+
+            <a href="/subtitles.php">Υπότιτλοι</a>
+
+
+
+            <a href="/forum/index.php">Forum</a>
+
+
+
+            
+
+
+            
+
+
+                
+
+
+                                <div class="notif-bell" id="notifBell">
+                    <button type="button" class="notif-bell-toggle" aria-label="Ειδοποιήσεις" aria-expanded="false" aria-haspopup="true">
+                        <i class="fas fa-bell"></i>
+                        <span class="notif-badge" hidden>0</span>
+                    </button>
+                    <div class="notif-panel" role="menu">
+                        <div class="notif-panel-head">
+                            <strong>Ειδοποιήσεις</strong>
+                            <button type="button" class="notif-mark-all">Όλα ως διαβασμένα</button>
+                        </div>
+                        <div class="notif-empty" hidden>Δεν έχεις ειδοποιήσεις</div>
+                        <div class="notif-list"></div>
+                    </div>
+                </div>
+                <script src="/js/notifications.js?v=20260726notif2"></script>
+
+
+
+                <a href="/profile.php" title="Προφίλ"><i class="fas fa-user"></i> fixture_user</a>
+
+
+
+                <a href="/logout.php">Αποσύνδεση</a>
+
+
+
+            
+
+
+        </div>
+
+
+
+    </div>
+
+
+
+</nav>
+<section class="hero-section page-global-search">
+    <div class="search-box">
+        <input type="text"
+               id="globalSearch"
+               placeholder="Αναζήτηση ταινιών και στα ελληνικά..σειρών μόνο στα αγγλικά..."
+               value=""
+               autocomplete="off"
+               spellcheck="false">
+        <div id="searchResults" class="search-results"></div>
+    </div>
+</section>
+<script src="/js/global-search.js?v=20261004pagesearch"></script>
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+    const navbar = document.querySelector('.navbar');
+    const body = document.body;
+
+    if (!navbar) {
+        return;
+    }
+
+    const syncNavbarOffset = function () {
+        body.style.paddingTop = navbar.offsetHeight + 'px';
+    };
+
+    const syncNavbarScrollState = function () {
+        if (window.scrollY > 12) {
+            navbar.style.background = 'rgba(10, 18, 30, 0.55)';
+            navbar.style.borderBottom = '1px solid rgba(255, 255, 255, 0.12)';
+            navbar.style.backdropFilter = 'blur(8px)';
+            navbar.style.webkitBackdropFilter = 'blur(8px)';
+            navbar.style.boxShadow = '0 10px 30px rgba(0, 0, 0, 0.18)';
+        } else {
+            navbar.style.background = 'rgba(10, 18, 30, 0)';
+            navbar.style.borderBottom = '1px solid rgba(255, 255, 255, 0)';
+            navbar.style.backdropFilter = 'blur(0)';
+            navbar.style.webkitBackdropFilter = 'blur(0)';
+            navbar.style.boxShadow = '0 2px 4px rgba(0,0,0,0.1)';
+        }
+    };
+
+    syncNavbarOffset();
+    syncNavbarScrollState();
+
+    window.addEventListener('scroll', syncNavbarScrollState, { passive: true });
+    window.addEventListener('resize', syncNavbarOffset);
+
+    // Back-to-top control (sitewide)
+    if (!document.getElementById('backToTopBtn')) {
+        const backBtn = document.createElement('button');
+        backBtn.type = 'button';
+        backBtn.id = 'backToTopBtn';
+        backBtn.className = 'back-to-top';
+        backBtn.setAttribute('aria-label', 'Πίσω στην κορυφή');
+        backBtn.title = 'Πίσω στην κορυφή';
+        backBtn.innerHTML = '<i class="fas fa-chevron-up" aria-hidden="true"></i>';
+        document.body.appendChild(backBtn);
+
+        const syncBackToTop = function () {
+            if (window.scrollY > 320) {
+                backBtn.classList.add('is-visible');
+            } else {
+                backBtn.classList.remove('is-visible');
+            }
+        };
+
+        backBtn.addEventListener('click', function () {
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+        });
+
+        syncBackToTop();
+        window.addEventListener('scroll', syncBackToTop, { passive: true });
+    }
+});
+</script>
+
+
+
+
+
+
+    <div class="container">
+
+        <div class="season-details">
+
+            
+            <div class="season-header">
+
+                <h1>
+
+                    <a href="show_details.php?id=66732">Stranger Things</a>
+
+                    - Season 1
+                </h1>
+
+                <p class="season-overview">Strange things are afoot in Hawkins, Indiana, where a young boy&#039;s sudden disappearance unearths a young girl with otherworldly powers.</p>
+
+                
+            </div>
+
+
+
+            <div class="episodes-grid">
+
+                <form id="multiDownloadForm" action="download_multiple.php" method="post">
+                    <input type="hidden" name="csrf_token" value="0000000000000000000000000000000000000000000000000000000000000000">
+                                        <div class="season-select-toolbar">
+                        <button type="button" class="btn btn-secondary" id="selectAllSubtitles" aria-pressed="false">
+                            <i class="fas fa-check-double"></i> Επιλογή όλων των υποτίτλων
+                        </button>
+                        <span class="season-select-hint">Μαρκάρισμα όλων για μαζικό κατέβασμα</span>
+                    </div>
+                    
+                    
+                        <div class="episode-card" id="episode-1">
+
+                            <div class="episode-content">
+
+                                <div class="episode-header">
+
+                                    <div class="episode-info">
+
+                                        <div class="episode-title-row">
+
+                                            <!-- Episode thumbnail -->
+
+                                            <div class="episode-thumbnail">
+
+                                                
+                                                    <img src="https://image.tmdb.org/t/p/w300/6jSA6JpxNDV63aDXpmsUFCjCINb.jpg" 
+
+                                                         alt="Episode 1"
+
+                                                         loading="lazy">
+
+                                                
+                                            </div>
+
+                                            <h3>
+
+                                                <span class="episode-number">E01</span>
+
+                                                Chapter One: The Vanishing of Will Byers
+                                            </h3>
+
+                                        </div>
+
+                                        <span class="air-date">Jul 15, 2016</span>
+
+                                    </div>
+
+                                </div>
+
+
+
+                                <p class="episode-overview">On his way home from a friend&#039;s house, young Will sees something terrifying. Nearby, a sinister secret lurks in the depths of a government lab.</p>
+
+
+
+                                <div id="subtitles-1" class="episode-subtitles">
+
+                                    
+                                        
+                                            <div class="subtitle-item" data-subtitle-id="12956">
+
+                                                <!-- Add checkbox for subtitle selection -->
+
+
+                                                <div class="subtitle-select">
+
+                                                    
+                                                        <input type="checkbox" 
+
+                                                               name="subtitles[]" 
+
+                                                               value="12956"
+
+                                                               id="sub-12956">
+
+                                                    
+                                                    <label for="sub-12956" class="subtitle-label">
+
+                                                        <div class="subtitle-info">
+
+                                                            <div class="subtitle-header">
+
+                                                                <span class="lang-flag" title="Ελληνικά" data-lang="el">🇬🇷<span class="lang-flag-code">EL</span></span>                                                                
+                                                                
+                                                                    <span class="quality-tag" title="Quality">720p-BluRay</span>
+
+                                                                
+                                                            </div>
+
+                                                            <p class="original-name">Stranger_Things-1x01-Chapter_One_The_Vanishing_of_Will_Byers_REWARD_720p.BluRay.srt</p>
+
+                                                            
+
+                                                            
+                                                            
+
+                                                            
+                                                            
+
+                                                            <div class="subtitle-meta">
+
+                                                                <span><i class="fas fa-user"></i> <a href="profile.php?id=4" class="user-profile-link">tsatilas</a></span>
+
+                                                                <span><i class="fas fa-download"></i> 0</span>
+
+                                                                <span class="upload-time">
+
+                                                                    <i class="far fa-clock"></i> 
+
+                                                                    25/10/2026 03:59
+                                                                </span>
+
+                                                            </div>
+
+                                                        </div>
+
+                                                    </label>
+
+                                                </div>
+
+                                                <div class="subtitle-actions">
+
+                                                    
+                                                        <a href="download.php?id=12956" class="btn btn-primary btn-download btn-small">
+
+                                                            <i class="fas fa-download"></i> Download
+
+                                                        </a>
+
+                                                    
+                                                    
+                                                    
+                                                </div>
+
+                                            </div>
+
+                                        
+                                            <div class="subtitle-item" data-subtitle-id="5372">
+
+                                                <!-- Add checkbox for subtitle selection -->
+
+
+                                                <div class="subtitle-select">
+
+                                                    
+                                                        <input type="checkbox" 
+
+                                                               name="subtitles[]" 
+
+                                                               value="5372"
+
+                                                               id="sub-5372">
+
+                                                    
+                                                    <label for="sub-5372" class="subtitle-label">
+
+                                                        <div class="subtitle-info">
+
+                                                            <div class="subtitle-header">
+
+                                                                <span class="lang-flag" title="Ελληνικά" data-lang="el">🇬🇷<span class="lang-flag-code">EL</span></span>                                                                
+                                                                
+                                                                    <span class="quality-tag" title="Quality">1080p-bluray</span>
+
+                                                                
+                                                            </div>
+
+                                                            <p class="original-name">stranger things-s01e01-chapter one the vanishing of will byers shortbrehd 1080p.bluray.srt</p>
+
+                                                            
+
+                                                            
+                                                            
+
+                                                            
+                                                            
+
+                                                            <div class="subtitle-meta">
+
+                                                                <span><i class="fas fa-user"></i> <a href="profile.php?id=4" class="user-profile-link">tsatilas</a></span>
+
+                                                                <span><i class="fas fa-download"></i> 50</span>
+
+                                                                <span class="upload-time">
+
+                                                                    <i class="far fa-clock"></i> 
+
+                                                                    16/09/2025 18:49
+                                                                </span>
+
+                                                            </div>
+
+                                                        </div>
+
+                                                    </label>
+
+                                                </div>
+
+                                                <div class="subtitle-actions">
+
+                                                    
+                                                        <a href="download.php?id=5372" class="btn btn-primary btn-download btn-small">
+
+                                                            <i class="fas fa-download"></i> Download
+
+                                                        </a>
+
+                                                    
+                                                    
+                                                    
+                                                </div>
+
+                                            </div>
+
+                                        
+                                    
+                                </div>
+
+                            </div>
+
+                        </div>
+
+                    
+                        <div class="episode-card" id="episode-2">
+
+                            <div class="episode-content">
+
+                                <div class="episode-header">
+
+                                    <div class="episode-info">
+
+                                        <div class="episode-title-row">
+
+                                            <!-- Episode thumbnail -->
+
+                                            <div class="episode-thumbnail">
+
+                                                
+                                                    <img src="https://image.tmdb.org/t/p/w300/8iA56ugQyHZmX81wSsNqwXjCE6F.jpg" 
+
+                                                         alt="Episode 2"
+
+                                                         loading="lazy">
+
+                                                
+                                            </div>
+
+                                            <h3>
+
+                                                <span class="episode-number">E02</span>
+
+                                                Chapter Two: The Weirdo on Maple Street
+                                            </h3>
+
+                                        </div>
+
+                                        <span class="air-date">Jul 15, 2016</span>
+
+                                    </div>
+
+                                </div>
+
+
+
+                                <p class="episode-overview">Lucas, Mike and Dustin try to talk to the girl they found in the woods. Hopper questions an anxious Joyce about an unsettling phone call.</p>
+
+
+
+                                <div id="subtitles-2" class="episode-subtitles">
+
+                                    
+                                        
+                                            <div class="subtitle-item" data-subtitle-id="12955">
+
+                                                <!-- Add checkbox for subtitle selection -->
+
+
+                                                <div class="subtitle-select">
+
+                                                    
+                                                        <input type="checkbox" 
+
+                                                               name="subtitles[]" 
+
+                                                               value="12955"
+
+                                                               id="sub-12955">
+
+                                                    
+                                                    <label for="sub-12955" class="subtitle-label">
+
+                                                        <div class="subtitle-info">
+
+                                                            <div class="subtitle-header">
+
+                                                                <span class="lang-flag" title="Ελληνικά" data-lang="el">🇬🇷<span class="lang-flag-code">EL</span></span>                                                                
+                                                                
+                                                                    <span class="quality-tag" title="Quality">720p-BluRay</span>
+
+                                                                
+                                                            </div>
+
+                                                            <p class="original-name">Stranger_Things-1x02-Chapter_Two_The_Weirdo_on_Maple_Street_REWARD_720p.BluRay.srt</p>
+
+                                                            
+
+                                                            
+                                                            
+
+                                                            
+                                                            
+
+                                                            <div class="subtitle-meta">
+
+                                                                <span><i class="fas fa-user"></i> <a href="profile.php?id=4" class="user-profile-link">tsatilas</a></span>
+
+                                                                <span><i class="fas fa-download"></i> 0</span>
+
+                                                                <span class="upload-time">
+
+                                                                    <i class="far fa-clock"></i> 
+
+                                                                    25/10/2026 03:59
+                                                                </span>
+
+                                                            </div>
+
+                                                        </div>
+
+                                                    </label>
+
+                                                </div>
+
+                                                <div class="subtitle-actions">
+
+                                                    
+                                                        <a href="download.php?id=12955" class="btn btn-primary btn-download btn-small">
+
+                                                            <i class="fas fa-download"></i> Download
+
+                                                        </a>
+
+                                                    
+                                                    
+                                                    
+                                                </div>
+
+                                            </div>
+
+                                        
+                                            <div class="subtitle-item" data-subtitle-id="5373">
+
+                                                <!-- Add checkbox for subtitle selection -->
+
+
+                                                <div class="subtitle-select">
+
+                                                    
+                                                        <input type="checkbox" 
+
+                                                               name="subtitles[]" 
+
+                                                               value="5373"
+
+                                                               id="sub-5373">
+
+                                                    
+                                                    <label for="sub-5373" class="subtitle-label">
+
+                                                        <div class="subtitle-info">
+
+                                                            <div class="subtitle-header">
+
+                                                                <span class="lang-flag" title="Ελληνικά" data-lang="el">🇬🇷<span class="lang-flag-code">EL</span></span>                                                                
+                                                                
+                                                                    <span class="quality-tag" title="Quality">720p-bluray</span>
+
+                                                                
+                                                            </div>
+
+                                                            <p class="original-name">stranger things-s01e02-chapter two the weirdo on maple street reward 720p.bluray.srt</p>
+
+                                                            
+
+                                                            
+                                                            
+
+                                                            
+                                                            
+
+                                                            <div class="subtitle-meta">
+
+                                                                <span><i class="fas fa-user"></i> <a href="profile.php?id=4" class="user-profile-link">tsatilas</a></span>
+
+                                                                <span><i class="fas fa-download"></i> 49</span>
+
+                                                                <span class="upload-time">
+
+                                                                    <i class="far fa-clock"></i> 
+
+                                                                    16/09/2025 18:49
+                                                                </span>
+
+                                                            </div>
+
+                                                        </div>
+
+                                                    </label>
+
+                                                </div>
+
+                                                <div class="subtitle-actions">
+
+                                                    
+                                                        <a href="download.php?id=5373" class="btn btn-primary btn-download btn-small">
+
+                                                            <i class="fas fa-download"></i> Download
+
+                                                        </a>
+
+                                                    
+                                                    
+                                                    
+                                                </div>
+
+                                            </div>
+
+                                        
+                                    
+                                </div>
+
+                            </div>
+
+                        </div>
+
+                    
+                        <div class="episode-card" id="episode-3">
+
+                            <div class="episode-content">
+
+                                <div class="episode-header">
+
+                                    <div class="episode-info">
+
+                                        <div class="episode-title-row">
+
+                                            <!-- Episode thumbnail -->
+
+                                            <div class="episode-thumbnail">
+
+                                                
+                                                    <img src="https://image.tmdb.org/t/p/w300/5snULpWQWp7aqFto7UbRcEkEyyS.jpg" 
+
+                                                         alt="Episode 3"
+
+                                                         loading="lazy">
+
+                                                
+                                            </div>
+
+                                            <h3>
+
+                                                <span class="episode-number">E03</span>
+
+                                                Chapter Three: Holly, Jolly
+                                            </h3>
+
+                                        </div>
+
+                                        <span class="air-date">Jul 15, 2016</span>
+
+                                    </div>
+
+                                </div>
+
+
+
+                                <p class="episode-overview">An increasingly concerned Nancy looks for Barb and finds out what Jonathan&#039;s been up to. Joyce is convinced Will is trying to talk to her.</p>
+
+
+
+                                <div id="subtitles-3" class="episode-subtitles">
+
+                                    
+                                        
+                                            <div class="subtitle-item" data-subtitle-id="12954">
+
+                                                <!-- Add checkbox for subtitle selection -->
+
+
+                                                <div class="subtitle-select">
+
+                                                    
+                                                        <input type="checkbox" 
+
+                                                               name="subtitles[]" 
+
+                                                               value="12954"
+
+                                                               id="sub-12954">
+
+                                                    
+                                                    <label for="sub-12954" class="subtitle-label">
+
+                                                        <div class="subtitle-info">
+
+                                                            <div class="subtitle-header">
+
+                                                                <span class="lang-flag" title="Ελληνικά" data-lang="el">🇬🇷<span class="lang-flag-code">EL</span></span>                                                                
+                                                                
+                                                                    <span class="quality-tag" title="Quality">720p-BluRay</span>
+
+                                                                
+                                                            </div>
+
+                                                            <p class="original-name">Stranger_Things-1x03-Chapter_Three_Holly__Jolly_REWARD_720p.BluRay.srt</p>
+
+                                                            
+
+                                                            
+                                                            
+
+                                                            
+                                                            
+
+                                                            <div class="subtitle-meta">
+
+                                                                <span><i class="fas fa-user"></i> <a href="profile.php?id=4" class="user-profile-link">tsatilas</a></span>
+
+                                                                <span><i class="fas fa-download"></i> 0</span>
+
+                                                                <span class="upload-time">
+
+                                                                    <i class="far fa-clock"></i> 
+
+                                                                    25/10/2026 03:59
+                                                                </span>
+
+                                                            </div>
+
+                                                        </div>
+
+                                                    </label>
+
+                                                </div>
+
+                                                <div class="subtitle-actions">
+
+                                                    
+                                                        <a href="download.php?id=12954" class="btn btn-primary btn-download btn-small">
+
+                                                            <i class="fas fa-download"></i> Download
+
+                                                        </a>
+
+                                                    
+                                                    
+                                                    
+                                                </div>
+
+                                            </div>
+
+                                        
+                                            <div class="subtitle-item" data-subtitle-id="5374">
+
+                                                <!-- Add checkbox for subtitle selection -->
+
+
+                                                <div class="subtitle-select">
+
+                                                    
+                                                        <input type="checkbox" 
+
+                                                               name="subtitles[]" 
+
+                                                               value="5374"
+
+                                                               id="sub-5374">
+
+                                                    
+                                                    <label for="sub-5374" class="subtitle-label">
+
+                                                        <div class="subtitle-info">
+
+                                                            <div class="subtitle-header">
+
+                                                                <span class="lang-flag" title="Ελληνικά" data-lang="el">🇬🇷<span class="lang-flag-code">EL</span></span>                                                                
+                                                                
+                                                                    <span class="quality-tag" title="Quality">1080p-bluray</span>
+
+                                                                
+                                                            </div>
+
+                                                            <p class="original-name">stranger things-s01e03-chapter three holly_ jolly shortbrehd 1080p.bluray.srt</p>
+
+                                                            
+
+                                                            
+                                                            
+
+                                                            
+                                                            
+
+                                                            <div class="subtitle-meta">
+
+                                                                <span><i class="fas fa-user"></i> <a href="profile.php?id=4" class="user-profile-link">tsatilas</a></span>
+
+                                                                <span><i class="fas fa-download"></i> 50</span>
+
+                                                                <span class="upload-time">
+
+                                                                    <i class="far fa-clock"></i> 
+
+                                                                    16/09/2025 18:49
+                                                                </span>
+
+                                                            </div>
+
+                                                        </div>
+
+                                                    </label>
+
+                                                </div>
+
+                                                <div class="subtitle-actions">
+
+                                                    
+                                                        <a href="download.php?id=5374" class="btn btn-primary btn-download btn-small">
+
+                                                            <i class="fas fa-download"></i> Download
+
+                                                        </a>
+
+                                                    
+                                                    
+                                                    
+                                                </div>
+
+                                            </div>
+
+                                        
+                                    
+                                </div>
+
+                            </div>
+
+                        </div>
+
+                    
+                        <div class="episode-card" id="episode-4">
+
+                            <div class="episode-content">
+
+                                <div class="episode-header">
+
+                                    <div class="episode-info">
+
+                                        <div class="episode-title-row">
+
+                                            <!-- Episode thumbnail -->
+
+                                            <div class="episode-thumbnail">
+
+                                                
+                                                    <img src="https://image.tmdb.org/t/p/w300/60wmC1e20HV8gu688GAhsWxqxPx.jpg" 
+
+                                                         alt="Episode 4"
+
+                                                         loading="lazy">
+
+                                                
+                                            </div>
+
+                                            <h3>
+
+                                                <span class="episode-number">E04</span>
+
+                                                Chapter Four: The Body
+                                            </h3>
+
+                                        </div>
+
+                                        <span class="air-date">Jul 15, 2016</span>
+
+                                    </div>
+
+                                </div>
+
+
+
+                                <p class="episode-overview">Refusing to believe Will is dead, Joyce tries to connect with her son. The boys give Eleven a makeover. Nancy and Jonathan form an unlikely alliance.</p>
+
+
+
+                                <div id="subtitles-4" class="episode-subtitles">
+
+                                    
+                                        
+                                            <div class="subtitle-item" data-subtitle-id="12953">
+
+                                                <!-- Add checkbox for subtitle selection -->
+
+
+                                                <div class="subtitle-select">
+
+                                                    
+                                                        <input type="checkbox" 
+
+                                                               name="subtitles[]" 
+
+                                                               value="12953"
+
+                                                               id="sub-12953">
+
+                                                    
+                                                    <label for="sub-12953" class="subtitle-label">
+
+                                                        <div class="subtitle-info">
+
+                                                            <div class="subtitle-header">
+
+                                                                <span class="lang-flag" title="Ελληνικά" data-lang="el">🇬🇷<span class="lang-flag-code">EL</span></span>                                                                
+                                                                
+                                                                    <span class="quality-tag" title="Quality">720p-BluRay</span>
+
+                                                                
+                                                            </div>
+
+                                                            <p class="original-name">Stranger_Things-1x04-Chapter_Four_The_Body_REWARD_720p.BluRay.srt</p>
+
+                                                            
+
+                                                            
+                                                            
+
+                                                            
+                                                            
+
+                                                            <div class="subtitle-meta">
+
+                                                                <span><i class="fas fa-user"></i> <a href="profile.php?id=4" class="user-profile-link">tsatilas</a></span>
+
+                                                                <span><i class="fas fa-download"></i> 0</span>
+
+                                                                <span class="upload-time">
+
+                                                                    <i class="far fa-clock"></i> 
+
+                                                                    25/10/2026 03:59
+                                                                </span>
+
+                                                            </div>
+
+                                                        </div>
+
+                                                    </label>
+
+                                                </div>
+
+                                                <div class="subtitle-actions">
+
+                                                    
+                                                        <a href="download.php?id=12953" class="btn btn-primary btn-download btn-small">
+
+                                                            <i class="fas fa-download"></i> Download
+
+                                                        </a>
+
+                                                    
+                                                    
+                                                    
+                                                </div>
+
+                                            </div>
+
+                                        
+                                            <div class="subtitle-item" data-subtitle-id="5375">
+
+                                                <!-- Add checkbox for subtitle selection -->
+
+
+                                                <div class="subtitle-select">
+
+                                                    
+                                                        <input type="checkbox" 
+
+                                                               name="subtitles[]" 
+
+                                                               value="5375"
+
+                                                               id="sub-5375">
+
+                                                    
+                                                    <label for="sub-5375" class="subtitle-label">
+
+                                                        <div class="subtitle-info">
+
+                                                            <div class="subtitle-header">
+
+                                                                <span class="lang-flag" title="Ελληνικά" data-lang="el">🇬🇷<span class="lang-flag-code">EL</span></span>                                                                
+                                                                
+                                                                    <span class="quality-tag" title="Quality">1080p-bluray</span>
+
+                                                                
+                                                            </div>
+
+                                                            <p class="original-name">stranger things-s01e04-chapter four the body shortbrehd 1080p.bluray.srt</p>
+
+                                                            
+
+                                                            
+                                                            
+
+                                                            
+                                                            
+
+                                                            <div class="subtitle-meta">
+
+                                                                <span><i class="fas fa-user"></i> <a href="profile.php?id=4" class="user-profile-link">tsatilas</a></span>
+
+                                                                <span><i class="fas fa-download"></i> 50</span>
+
+                                                                <span class="upload-time">
+
+                                                                    <i class="far fa-clock"></i> 
+
+                                                                    16/09/2025 18:49
+                                                                </span>
+
+                                                            </div>
+
+                                                        </div>
+
+                                                    </label>
+
+                                                </div>
+
+                                                <div class="subtitle-actions">
+
+                                                    
+                                                        <a href="download.php?id=5375" class="btn btn-primary btn-download btn-small">
+
+                                                            <i class="fas fa-download"></i> Download
+
+                                                        </a>
+
+                                                    
+                                                    
+                                                    
+                                                </div>
+
+                                            </div>
+
+                                        
+                                    
+                                </div>
+
+                            </div>
+
+                        </div>
+
+                    
+                        <div class="episode-card" id="episode-5">
+
+                            <div class="episode-content">
+
+                                <div class="episode-header">
+
+                                    <div class="episode-info">
+
+                                        <div class="episode-title-row">
+
+                                            <!-- Episode thumbnail -->
+
+                                            <div class="episode-thumbnail">
+
+                                                
+                                                    <img src="https://image.tmdb.org/t/p/w300/idAoStMju7xrMmCvHiLldKXUaPk.jpg" 
+
+                                                         alt="Episode 5"
+
+                                                         loading="lazy">
+
+                                                
+                                            </div>
+
+                                            <h3>
+
+                                                <span class="episode-number">E05</span>
+
+                                                Chapter Five: The Flea and the Acrobat
+                                            </h3>
+
+                                        </div>
+
+                                        <span class="air-date">Jul 15, 2016</span>
+
+                                    </div>
+
+                                </div>
+
+
+
+                                <p class="episode-overview">Hopper breaks into the lab while Nancy and Jonathan confront the force that took Will. The boys ask Mr. Clarke how to travel to another dimension.</p>
+
+
+
+                                <div id="subtitles-5" class="episode-subtitles">
+
+                                    
+                                        
+                                            <div class="subtitle-item" data-subtitle-id="12952">
+
+                                                <!-- Add checkbox for subtitle selection -->
+
+
+                                                <div class="subtitle-select">
+
+                                                    
+                                                        <input type="checkbox" 
+
+                                                               name="subtitles[]" 
+
+                                                               value="12952"
+
+                                                               id="sub-12952">
+
+                                                    
+                                                    <label for="sub-12952" class="subtitle-label">
+
+                                                        <div class="subtitle-info">
+
+                                                            <div class="subtitle-header">
+
+                                                                <span class="lang-flag" title="Ελληνικά" data-lang="el">🇬🇷<span class="lang-flag-code">EL</span></span>                                                                
+                                                                
+                                                                    <span class="quality-tag" title="Quality">720p-BluRay</span>
+
+                                                                
+                                                            </div>
+
+                                                            <p class="original-name">Stranger_Things-1x05-Chapter_Five_The_Flea_and_the_Acrobat_REWARD_720p.BluRay.srt</p>
+
+                                                            
+
+                                                            
+                                                            
+
+                                                            
+                                                            
+
+                                                            <div class="subtitle-meta">
+
+                                                                <span><i class="fas fa-user"></i> <a href="profile.php?id=4" class="user-profile-link">tsatilas</a></span>
+
+                                                                <span><i class="fas fa-download"></i> 0</span>
+
+                                                                <span class="upload-time">
+
+                                                                    <i class="far fa-clock"></i> 
+
+                                                                    25/10/2026 03:59
+                                                                </span>
+
+                                                            </div>
+
+                                                        </div>
+
+                                                    </label>
+
+                                                </div>
+
+                                                <div class="subtitle-actions">
+
+                                                    
+                                                        <a href="download.php?id=12952" class="btn btn-primary btn-download btn-small">
+
+                                                            <i class="fas fa-download"></i> Download
+
+                                                        </a>
+
+                                                    
+                                                    
+                                                    
+                                                </div>
+
+                                            </div>
+
+                                        
+                                            <div class="subtitle-item" data-subtitle-id="5376">
+
+                                                <!-- Add checkbox for subtitle selection -->
+
+
+                                                <div class="subtitle-select">
+
+                                                    
+                                                        <input type="checkbox" 
+
+                                                               name="subtitles[]" 
+
+                                                               value="5376"
+
+                                                               id="sub-5376">
+
+                                                    
+                                                    <label for="sub-5376" class="subtitle-label">
+
+                                                        <div class="subtitle-info">
+
+                                                            <div class="subtitle-header">
+
+                                                                <span class="lang-flag" title="Ελληνικά" data-lang="el">🇬🇷<span class="lang-flag-code">EL</span></span>                                                                
+                                                                
+                                                                    <span class="quality-tag" title="Quality">1080p-bluray</span>
+
+                                                                
+                                                            </div>
+
+                                                            <p class="original-name">stranger things-s01e05-chapter five the flea and the acrobat shortbrehd 1080p.bluray.srt</p>
+
+                                                            
+
+                                                            
+                                                            
+
+                                                            
+                                                            
+
+                                                            <div class="subtitle-meta">
+
+                                                                <span><i class="fas fa-user"></i> <a href="profile.php?id=4" class="user-profile-link">tsatilas</a></span>
+
+                                                                <span><i class="fas fa-download"></i> 47</span>
+
+                                                                <span class="upload-time">
+
+                                                                    <i class="far fa-clock"></i> 
+
+                                                                    16/09/2025 18:49
+                                                                </span>
+
+                                                            </div>
+
+                                                        </div>
+
+                                                    </label>
+
+                                                </div>
+
+                                                <div class="subtitle-actions">
+
+                                                    
+                                                        <a href="download.php?id=5376" class="btn btn-primary btn-download btn-small">
+
+                                                            <i class="fas fa-download"></i> Download
+
+                                                        </a>
+
+                                                    
+                                                    
+                                                    
+                                                </div>
+
+                                            </div>
+
+                                        
+                                    
+                                </div>
+
+                            </div>
+
+                        </div>
+
+                    
+                        <div class="episode-card" id="episode-6">
+
+                            <div class="episode-content">
+
+                                <div class="episode-header">
+
+                                    <div class="episode-info">
+
+                                        <div class="episode-title-row">
+
+                                            <!-- Episode thumbnail -->
+
+                                            <div class="episode-thumbnail">
+
+                                                
+                                                    <img src="https://image.tmdb.org/t/p/w300/lNS6qycyucewz3duTr1tf1LU688.jpg" 
+
+                                                         alt="Episode 6"
+
+                                                         loading="lazy">
+
+                                                
+                                            </div>
+
+                                            <h3>
+
+                                                <span class="episode-number">E06</span>
+
+                                                Chapter Six: The Monster
+                                            </h3>
+
+                                        </div>
+
+                                        <span class="air-date">Jul 15, 2016</span>
+
+                                    </div>
+
+                                </div>
+
+
+
+                                <p class="episode-overview">A frantic Jonathan looks for Nancy in the darkness, but Steve&#039;s looking for her, too. Hopper and Joyce uncover the truth about the lab&#039;s experiments.</p>
+
+
+
+                                <div id="subtitles-6" class="episode-subtitles">
+
+                                    
+                                        
+                                            <div class="subtitle-item" data-subtitle-id="12951">
+
+                                                <!-- Add checkbox for subtitle selection -->
+
+
+                                                <div class="subtitle-select">
+
+                                                    
+                                                        <input type="checkbox" 
+
+                                                               name="subtitles[]" 
+
+                                                               value="12951"
+
+                                                               id="sub-12951">
+
+                                                    
+                                                    <label for="sub-12951" class="subtitle-label">
+
+                                                        <div class="subtitle-info">
+
+                                                            <div class="subtitle-header">
+
+                                                                <span class="lang-flag" title="Ελληνικά" data-lang="el">🇬🇷<span class="lang-flag-code">EL</span></span>                                                                
+                                                                
+                                                                    <span class="quality-tag" title="Quality">720p-BluRay</span>
+
+                                                                
+                                                            </div>
+
+                                                            <p class="original-name">Stranger_Things-1x06-Chapter_Six_The_Monster_REWARD_720p.BluRay.srt</p>
+
+                                                            
+
+                                                            
+                                                            
+
+                                                            
+                                                            
+
+                                                            <div class="subtitle-meta">
+
+                                                                <span><i class="fas fa-user"></i> <a href="profile.php?id=4" class="user-profile-link">tsatilas</a></span>
+
+                                                                <span><i class="fas fa-download"></i> 0</span>
+
+                                                                <span class="upload-time">
+
+                                                                    <i class="far fa-clock"></i> 
+
+                                                                    25/10/2026 03:59
+                                                                </span>
+
+                                                            </div>
+
+                                                        </div>
+
+                                                    </label>
+
+                                                </div>
+
+                                                <div class="subtitle-actions">
+
+                                                    
+                                                        <a href="download.php?id=12951" class="btn btn-primary btn-download btn-small">
+
+                                                            <i class="fas fa-download"></i> Download
+
+                                                        </a>
+
+                                                    
+                                                    
+                                                    
+                                                </div>
+
+                                            </div>
+
+                                        
+                                            <div class="subtitle-item" data-subtitle-id="5377">
+
+                                                <!-- Add checkbox for subtitle selection -->
+
+
+                                                <div class="subtitle-select">
+
+                                                    
+                                                        <input type="checkbox" 
+
+                                                               name="subtitles[]" 
+
+                                                               value="5377"
+
+                                                               id="sub-5377">
+
+                                                    
+                                                    <label for="sub-5377" class="subtitle-label">
+
+                                                        <div class="subtitle-info">
+
+                                                            <div class="subtitle-header">
+
+                                                                <span class="lang-flag" title="Ελληνικά" data-lang="el">🇬🇷<span class="lang-flag-code">EL</span></span>                                                                
+                                                                
+                                                                    <span class="quality-tag" title="Quality">1080p-bluray</span>
+
+                                                                
+                                                            </div>
+
+                                                            <p class="original-name">stranger things-s01e06-chapter six the monster shortbrehd 1080p.bluray.srt</p>
+
+                                                            
+
+                                                            
+                                                            
+
+                                                            
+                                                            
+
+                                                            <div class="subtitle-meta">
+
+                                                                <span><i class="fas fa-user"></i> <a href="profile.php?id=4" class="user-profile-link">tsatilas</a></span>
+
+                                                                <span><i class="fas fa-download"></i> 48</span>
+
+                                                                <span class="upload-time">
+
+                                                                    <i class="far fa-clock"></i> 
+
+                                                                    16/09/2025 18:49
+                                                                </span>
+
+                                                            </div>
+
+                                                        </div>
+
+                                                    </label>
+
+                                                </div>
+
+                                                <div class="subtitle-actions">
+
+                                                    
+                                                        <a href="download.php?id=5377" class="btn btn-primary btn-download btn-small">
+
+                                                            <i class="fas fa-download"></i> Download
+
+                                                        </a>
+
+                                                    
+                                                    
+                                                    
+                                                </div>
+
+                                            </div>
+
+                                        
+                                    
+                                </div>
+
+                            </div>
+
+                        </div>
+
+                    
+                        <div class="episode-card" id="episode-7">
+
+                            <div class="episode-content">
+
+                                <div class="episode-header">
+
+                                    <div class="episode-info">
+
+                                        <div class="episode-title-row">
+
+                                            <!-- Episode thumbnail -->
+
+                                            <div class="episode-thumbnail">
+
+                                                
+                                                    <img src="https://image.tmdb.org/t/p/w300/fjsTVEnqTKUO0GJSpiWKBZRUBcx.jpg" 
+
+                                                         alt="Episode 7"
+
+                                                         loading="lazy">
+
+                                                
+                                            </div>
+
+                                            <h3>
+
+                                                <span class="episode-number">E07</span>
+
+                                                Chapter Seven: The Bathtub
+                                            </h3>
+
+                                        </div>
+
+                                        <span class="air-date">Jul 15, 2016</span>
+
+                                    </div>
+
+                                </div>
+
+
+
+                                <p class="episode-overview">Eleven struggles to reach Will, while Lucas warns that &quot;the bad men are coming.&quot; Nancy and Jonathan show the police what Jonathan caught on camera.</p>
+
+
+
+                                <div id="subtitles-7" class="episode-subtitles">
+
+                                    
+                                        
+                                            <div class="subtitle-item" data-subtitle-id="12950">
+
+                                                <!-- Add checkbox for subtitle selection -->
+
+
+                                                <div class="subtitle-select">
+
+                                                    
+                                                        <input type="checkbox" 
+
+                                                               name="subtitles[]" 
+
+                                                               value="12950"
+
+                                                               id="sub-12950">
+
+                                                    
+                                                    <label for="sub-12950" class="subtitle-label">
+
+                                                        <div class="subtitle-info">
+
+                                                            <div class="subtitle-header">
+
+                                                                <span class="lang-flag" title="Ελληνικά" data-lang="el">🇬🇷<span class="lang-flag-code">EL</span></span>                                                                
+                                                                
+                                                                    <span class="quality-tag" title="Quality">720p-BluRay</span>
+
+                                                                
+                                                            </div>
+
+                                                            <p class="original-name">Stranger_Things-1x07-Chapter_Seven_The_Bathtub_REWARD_720p.BluRay.srt</p>
+
+                                                            
+
+                                                            
+                                                            
+
+                                                            
+                                                            
+
+                                                            <div class="subtitle-meta">
+
+                                                                <span><i class="fas fa-user"></i> <a href="profile.php?id=4" class="user-profile-link">tsatilas</a></span>
+
+                                                                <span><i class="fas fa-download"></i> 0</span>
+
+                                                                <span class="upload-time">
+
+                                                                    <i class="far fa-clock"></i> 
+
+                                                                    25/10/2026 03:59
+                                                                </span>
+
+                                                            </div>
+
+                                                        </div>
+
+                                                    </label>
+
+                                                </div>
+
+                                                <div class="subtitle-actions">
+
+                                                    
+                                                        <a href="download.php?id=12950" class="btn btn-primary btn-download btn-small">
+
+                                                            <i class="fas fa-download"></i> Download
+
+                                                        </a>
+
+                                                    
+                                                    
+                                                    
+                                                </div>
+
+                                            </div>
+
+                                        
+                                            <div class="subtitle-item" data-subtitle-id="5378">
+
+                                                <!-- Add checkbox for subtitle selection -->
+
+
+                                                <div class="subtitle-select">
+
+                                                    
+                                                        <input type="checkbox" 
+
+                                                               name="subtitles[]" 
+
+                                                               value="5378"
+
+                                                               id="sub-5378">
+
+                                                    
+                                                    <label for="sub-5378" class="subtitle-label">
+
+                                                        <div class="subtitle-info">
+
+                                                            <div class="subtitle-header">
+
+                                                                <span class="lang-flag" title="Ελληνικά" data-lang="el">🇬🇷<span class="lang-flag-code">EL</span></span>                                                                
+                                                                
+                                                                    <span class="quality-tag" title="Quality">1080p-bluray</span>
+
+                                                                
+                                                            </div>
+
+                                                            <p class="original-name">stranger things-s01e07-chapter seven the bathtub shortbrehd 1080p.bluray.srt</p>
+
+                                                            
+
+                                                            
+                                                            
+
+                                                            
+                                                            
+
+                                                            <div class="subtitle-meta">
+
+                                                                <span><i class="fas fa-user"></i> <a href="profile.php?id=4" class="user-profile-link">tsatilas</a></span>
+
+                                                                <span><i class="fas fa-download"></i> 49</span>
+
+                                                                <span class="upload-time">
+
+                                                                    <i class="far fa-clock"></i> 
+
+                                                                    16/09/2025 18:49
+                                                                </span>
+
+                                                            </div>
+
+                                                        </div>
+
+                                                    </label>
+
+                                                </div>
+
+                                                <div class="subtitle-actions">
+
+                                                    
+                                                        <a href="download.php?id=5378" class="btn btn-primary btn-download btn-small">
+
+                                                            <i class="fas fa-download"></i> Download
+
+                                                        </a>
+
+                                                    
+                                                    
+                                                    
+                                                </div>
+
+                                            </div>
+
+                                        
+                                    
+                                </div>
+
+                            </div>
+
+                        </div>
+
+                    
+                        <div class="episode-card" id="episode-8">
+
+                            <div class="episode-content">
+
+                                <div class="episode-header">
+
+                                    <div class="episode-info">
+
+                                        <div class="episode-title-row">
+
+                                            <!-- Episode thumbnail -->
+
+                                            <div class="episode-thumbnail">
+
+                                                
+                                                    <img src="https://image.tmdb.org/t/p/w300/1teJ5dbuepfqOOs9uYhYTUjr2qs.jpg" 
+
+                                                         alt="Episode 8"
+
+                                                         loading="lazy">
+
+                                                
+                                            </div>
+
+                                            <h3>
+
+                                                <span class="episode-number">E08</span>
+
+                                                Chapter Eight: The Upside Down
+                                            </h3>
+
+                                        </div>
+
+                                        <span class="air-date">Jul 15, 2016</span>
+
+                                    </div>
+
+                                </div>
+
+
+
+                                <p class="episode-overview">Dr. Brenner holds Hopper and Joyce for questioning while the boys wait with Eleven in the gym. Back at Will&#039;s, Nancy and Jonathan prepare for battle.</p>
+
+
+
+                                <div id="subtitles-8" class="episode-subtitles">
+
+                                    
+                                        
+                                            <div class="subtitle-item" data-subtitle-id="12949">
+
+                                                <!-- Add checkbox for subtitle selection -->
+
+
+                                                <div class="subtitle-select">
+
+                                                    
+                                                        <input type="checkbox" 
+
+                                                               name="subtitles[]" 
+
+                                                               value="12949"
+
+                                                               id="sub-12949">
+
+                                                    
+                                                    <label for="sub-12949" class="subtitle-label">
+
+                                                        <div class="subtitle-info">
+
+                                                            <div class="subtitle-header">
+
+                                                                <span class="lang-flag" title="Ελληνικά" data-lang="el">🇬🇷<span class="lang-flag-code">EL</span></span>                                                                
+                                                                
+                                                                    <span class="quality-tag" title="Quality">720p-BluRay</span>
+
+                                                                
+                                                            </div>
+
+                                                            <p class="original-name">Stranger_Things-1x08-Chapter_Eight_The_Upside_Down_REWARD_720p.BluRay.srt</p>
+
+                                                            
+
+                                                            
+                                                            
+
+                                                            
+                                                            
+
+                                                            <div class="subtitle-meta">
+
+                                                                <span><i class="fas fa-user"></i> <a href="profile.php?id=4" class="user-profile-link">tsatilas</a></span>
+
+                                                                <span><i class="fas fa-download"></i> 0</span>
+
+                                                                <span class="upload-time">
+
+                                                                    <i class="far fa-clock"></i> 
+
+                                                                    25/10/2026 03:59
+                                                                </span>
+
+                                                            </div>
+
+                                                        </div>
+
+                                                    </label>
+
+                                                </div>
+
+                                                <div class="subtitle-actions">
+
+                                                    
+                                                        <a href="download.php?id=12949" class="btn btn-primary btn-download btn-small">
+
+                                                            <i class="fas fa-download"></i> Download
+
+                                                        </a>
+
+                                                    
+                                                    
+                                                    
+                                                </div>
+
+                                            </div>
+
+                                        
+                                            <div class="subtitle-item" data-subtitle-id="5379">
+
+                                                <!-- Add checkbox for subtitle selection -->
+
+
+                                                <div class="subtitle-select">
+
+                                                    
+                                                        <input type="checkbox" 
+
+                                                               name="subtitles[]" 
+
+                                                               value="5379"
+
+                                                               id="sub-5379">
+
+                                                    
+                                                    <label for="sub-5379" class="subtitle-label">
+
+                                                        <div class="subtitle-info">
+
+                                                            <div class="subtitle-header">
+
+                                                                <span class="lang-flag" title="Ελληνικά" data-lang="el">🇬🇷<span class="lang-flag-code">EL</span></span>                                                                
+                                                                
+                                                                    <span class="quality-tag" title="Quality">1080p-bluray</span>
+
+                                                                
+                                                            </div>
+
+                                                            <p class="original-name">stranger things-s01e08-chapter eight the upside down shortbrehd 1080p.bluray.srt</p>
+
+                                                            
+
+                                                            
+                                                            
+
+                                                            
+                                                            
+
+                                                            <div class="subtitle-meta">
+
+                                                                <span><i class="fas fa-user"></i> <a href="profile.php?id=4" class="user-profile-link">tsatilas</a></span>
+
+                                                                <span><i class="fas fa-download"></i> 51</span>
+
+                                                                <span class="upload-time">
+
+                                                                    <i class="far fa-clock"></i> 
+
+                                                                    16/09/2025 18:49
+                                                                </span>
+
+                                                            </div>
+
+                                                        </div>
+
+                                                    </label>
+
+                                                </div>
+
+                                                <div class="subtitle-actions">
+
+                                                    
+                                                        <a href="download.php?id=5379" class="btn btn-primary btn-download btn-small">
+
+                                                            <i class="fas fa-download"></i> Download
+
+                                                        </a>
+
+                                                    
+                                                    
+                                                    
+                                                </div>
+
+                                            </div>
+
+                                        
+                                    
+                                </div>
+
+                            </div>
+
+                        </div>
+
+                    
+                    
+
+                    <!-- Multi-download button -->
+
+                    <div class="multi-download-actions">
+
+                        
+                            <button type="button" class="btn btn-secondary" id="deselectAllSubtitles">
+
+                                <i class="fas fa-times"></i> Αποεπιλογή όλων
+
+                            </button>
+
+                            <button type="submit" class="btn btn-primary btn-download" id="downloadSelected" disabled>
+
+                                <i class="fas fa-download"></i> Download Selected Subtitles
+
+                            </button>
+
+                        
+                    </div>
+
+                </form>
+
+            </div>
+
+        </div>
+
+    </div>
+
+
+
+    <script src="js/config.js?v=20260726sec"></script>
+
+    <script>
+
+        function editNotes(subtitleId) {
+
+            const editDiv = document.getElementById(`notes-edit-${subtitleId}`);
+
+            const displayDiv = document.getElementById(`notes-display-${subtitleId}`);
+
+            const editBtn = document.getElementById(`edit-notes-btn-${subtitleId}`);
+
+            
+
+            editDiv.style.display = 'block';
+
+            if (displayDiv) displayDiv.style.display = 'none';
+
+            editBtn.style.display = 'none';
+
+        }
+
+        
+
+        function cancelEditNotes(subtitleId) {
+
+            const editDiv = document.getElementById(`notes-edit-${subtitleId}`);
+
+            const displayDiv = document.getElementById(`notes-display-${subtitleId}`);
+
+            const editBtn = document.getElementById(`edit-notes-btn-${subtitleId}`);
+
+            
+
+            editDiv.style.display = 'none';
+
+            if (displayDiv) displayDiv.style.display = 'block';
+
+            editBtn.style.display = 'inline-block';
+
+        }
+
+        
+
+        async function saveNotes(subtitleId) {
+
+            const textarea = document.getElementById(`notes-textarea-${subtitleId}`);
+
+            const notes = textarea.value.trim();
+
+            
+
+            try {
+
+                const response = await fetch('ajax/update_uploader_notes.php', {
+
+                    method: 'POST',
+
+                    headers: {
+
+                        'Content-Type': 'application/x-www-form-urlencoded',
+
+                    },
+
+                    body: `subtitle_id=${subtitleId}&notes=${encodeURIComponent(notes)}`
+
+                });
+
+                
+
+                const data = await response.json();
+
+                
+
+                if (data.success) {
+
+                    // Update or hide the display div
+
+                    let displayDiv = document.getElementById(`notes-display-${subtitleId}`);
+
+                    
+
+                    if (data.notes) {
+
+                        // Helper function to escape HTML
+
+                        const escapeHtml = (text) => {
+
+                            const div = document.createElement('div');
+
+                            div.textContent = text;
+
+                            return div.innerHTML;
+
+                        };
+
+                        
+
+                        if (!displayDiv) {
+
+                            // Create the display div if it doesn't exist
+
+                            displayDiv = document.createElement('div');
+
+                            displayDiv.id = `notes-display-${subtitleId}`;
+
+                            displayDiv.className = 'uploader-notes';
+
+                            
+
+                            const editDiv = document.getElementById(`notes-edit-${subtitleId}`);
+
+                            editDiv.parentNode.insertBefore(displayDiv, editDiv);
+
+                        }
+
+                        
+
+                        // Properly escape HTML and convert newlines to <br>
+
+                        const escapedNotes = escapeHtml(data.notes).replace(/\n/g, '<br>');
+
+                        displayDiv.innerHTML = '<i class="fas fa-info-circle"></i> ' + escapedNotes;
+
+                        displayDiv.style.display = 'block';
+
+                        
+
+                        // Update button text to "Edit Notes"
+
+                        const editBtn = document.getElementById(`edit-notes-btn-${subtitleId}`);
+
+                        editBtn.innerHTML = '<i class="fas fa-edit"></i> Edit Notes';
+
+                    } else {
+
+                        // Hide the display div if notes are empty
+
+                        if (displayDiv) {
+
+                            displayDiv.style.display = 'none';
+
+                        }
+
+                        
+
+                        // Update button text to "Add Notes"
+
+                        const editBtn = document.getElementById(`edit-notes-btn-${subtitleId}`);
+
+                        editBtn.innerHTML = '<i class="fas fa-edit"></i> Add Notes';
+
+                    }
+
+                    
+
+                    cancelEditNotes(subtitleId);
+
+                } else {
+
+                    alert('Error: ' + (data.error || 'Failed to save notes'));
+
+                }
+
+            } catch (error) {
+
+                console.error('Error:', error);
+
+                alert('Failed to save notes');
+
+            }
+
+        }
+
+        
+
+        async function deleteSubtitle(subtitleId) {
+
+            if (!confirm('Are you sure you want to delete this subtitle?')) {
+
+                return;
+
+            }
+
+
+
+            try {
+
+                const response = await fetch('delete_subtitle.php', {
+
+                    method: 'POST',
+
+                    headers: {
+
+                        'Content-Type': 'application/x-www-form-urlencoded',
+
+                    },
+
+                    body: `subtitle_id=${subtitleId}`
+
+                });
+
+
+
+                const data = await response.json();
+
+                
+
+                if (data.success) {
+
+                    // Remove the subtitle element from the page
+
+                    const subtitleElement = document.querySelector(`[data-subtitle-id="${subtitleId}"]`);
+
+                    if (subtitleElement) {
+
+                        subtitleElement.remove();
+
+                    } else {
+
+                        // If we can't find the element, reload the page
+
+                        window.location.reload();
+
+                    }
+
+                } else {
+
+                    alert(data.error || 'Failed to delete subtitle');
+
+                }
+
+            } catch (error) {
+
+                console.error('Error:', error);
+
+                alert('Failed to delete subtitle');
+
+            }
+
+        }
+
+
+
+        async function deleteSeason(showId, seasonNumber) {
+
+            if (!confirm('Delete Season ' + seasonNumber + '?\nThis will delete all subtitles for this season only. The show and other seasons stay.')) {
+
+                return;
+
+            }
+
+
+
+            try {
+
+                const response = await fetch('ajax/delete_content.php', {
+
+                    method: 'POST',
+
+                    headers: {
+
+                        'Content-Type': 'application/x-www-form-urlencoded',
+
+                    },
+
+                    body: `type=season&id=${encodeURIComponent(showId)}&season=${encodeURIComponent(seasonNumber)}`
+
+                });
+
+
+
+                const data = await response.json();
+
+
+
+                if (data.success) {
+
+                    window.location.href = 'show_details.php?id=' + encodeURIComponent(showId);
+
+                } else {
+
+                    alert(data.error || 'Failed to delete season');
+
+                }
+
+            } catch (error) {
+
+                console.error('Error:', error);
+
+                alert('Failed to delete season');
+
+            }
+
+        }
+
+
+
+        function toggleSubtitles(episodeNumber) {
+
+            const subtitlesDiv = document.getElementById(`subtitles-${episodeNumber}`);
+
+            subtitlesDiv.classList.toggle('hidden');
+
+        }
+
+
+
+        // Add this to your existing JavaScript
+
+        document.addEventListener('DOMContentLoaded', function() {
+
+            const form = document.getElementById('multiDownloadForm');
+
+            const downloadButton = document.getElementById('downloadSelected');
+
+            const multiDownloadActions = document.querySelector('.multi-download-actions');
+
+            const selectAllBtn = document.getElementById('selectAllSubtitles');
+
+            const deselectAllBtn = document.getElementById('deselectAllSubtitles');
+
+            if (!form || !downloadButton || !multiDownloadActions) {
+
+                return;
+
+            }
+
+            function getSubtitleBoxes() {
+                return form.querySelectorAll('input[type="checkbox"][name="subtitles[]"]');
+            }
+
+            function updateSelectionUI() {
+                const boxes = getSubtitleBoxes();
+                const checkedCount = form.querySelectorAll('input[type="checkbox"][name="subtitles[]"]:checked').length;
+                const allSelected = boxes.length > 0 && checkedCount === boxes.length;
+
+                downloadButton.disabled = checkedCount === 0;
+                multiDownloadActions.classList.toggle('visible', checkedCount > 0);
+                if (downloadButton.dataset.dlBusy !== '1') {
+                    downloadButton.innerHTML = '<i class="fas fa-download"></i> Download Selected Subtitles (' + checkedCount + ')';
+                }
+
+                if (selectAllBtn) {
+                    selectAllBtn.setAttribute('aria-pressed', allSelected ? 'true' : 'false');
+                    selectAllBtn.innerHTML = allSelected
+                        ? '<i class="fas fa-times"></i> Αποεπιλογή όλων'
+                        : '<i class="fas fa-check-double"></i> Επιλογή όλων των υποτίτλων';
+                }
+            }
+
+            function setAllSubtitles(checked) {
+                getSubtitleBoxes().forEach(function(box) {
+                    box.checked = checked;
+                });
+                updateSelectionUI();
+            }
+
+            form.addEventListener('change', function() {
+                updateSelectionUI();
+            });
+
+            if (selectAllBtn) {
+                selectAllBtn.addEventListener('click', function() {
+                    const boxes = getSubtitleBoxes();
+                    const allSelected = boxes.length > 0 &&
+                        form.querySelectorAll('input[type="checkbox"][name="subtitles[]"]:checked').length === boxes.length;
+                    setAllSubtitles(!allSelected);
+                });
+            }
+
+            if (deselectAllBtn) {
+                deselectAllBtn.addEventListener('click', function() {
+                    setAllSubtitles(false);
+                });
+            }
+
+        });
+
+    </script>
+
+    <!-- CSRF Protection for AJAX requests -->
+    <script src="js/csrf-protection.js"></script>
+    <script src="js/download-feedback.js?v=20260826uncheck"></script>
+
+    <style>
+
+        .episode-image {
+
+            position: relative;
+
+            width: 100%;
+
+            height: 169px; /* 16:9 aspect ratio for 300px width */
+
+            overflow: hidden;
+
+            border-radius: 8px 8px 0 0;
+
+        }
+
+
+
+        .episode-image img {
+
+            width: 100%;
+
+            height: 100%;
+
+            object-fit: cover;
+
+        }
+
+
+
+        .episode-image.fallback img {
+
+            opacity: 0.5;
+
+            filter: blur(1px);
+
+        }
+
+
+
+        .episode-card {
+
+            display: flex;
+
+            flex-direction: column;
+
+            background: rgba(0, 0, 0, 0.30);
+
+            margin-bottom: 15px;
+
+            border-radius: 8px;
+
+            border: 1px solid rgba(255, 255, 255, 0.10);
+
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+
+        }
+
+        .season-header {
+            background: rgba(0, 0, 0, 0.30) !important;
+            border: 1px solid rgba(255, 255, 255, 0.10) !important;
+            border-radius: 12px;
+            padding: 18px;
+            margin-bottom: 16px;
+        }
+
+        .season-header h1,
+        .season-header h1 a {
+            color: #e8edf3 !important;
+        }
+
+        .season-overview {
+            color: rgba(232, 237, 243, 0.78) !important;
+        }
+
+
+
+        .episode-content {
+
+            padding: 15px;
+
+        }
+
+
+
+        .episode-select {
+
+            display: flex;
+
+            align-items: center;
+
+            gap: 10px;
+
+        }
+
+
+
+        .subtitle-select {
+
+            display: flex;
+
+            align-items: center;
+
+            gap: 15px;
+
+            flex: 1;
+
+        }
+
+
+
+        .subtitle-select input[type="checkbox"] {
+
+            width: 20px;
+
+            height: 20px;
+
+            cursor: pointer;
+
+        }
+
+        
+
+        .uploader-notes {
+
+            background: rgba(20, 22, 26, 0.98);
+
+            border-left: 3px solid #40a5ff;
+
+            padding: 8px 12px;
+
+            margin: 10px 0;
+
+            border-radius: 4px;
+
+            font-size: 0.9em;
+
+            color: #e6edf5;
+
+        }
+
+        
+
+        .uploader-notes i {
+
+            color: #40a5ff;
+
+            margin-right: 5px;
+
+        }
+
+        
+
+        .uploader-notes-edit {
+
+            margin: 10px 0;
+
+        }
+
+        
+
+        .notes-textarea {
+
+            width: 100%;
+
+            min-height: 60px;
+
+            padding: 8px;
+
+            border: 1px solid rgba(255, 255, 255, 0.12);
+
+            border-radius: 4px;
+
+            font-family: inherit;
+
+            font-size: 0.9em;
+
+            background: rgba(10, 12, 16, 0.92);
+
+            color: #e6edf5;
+
+            resize: vertical;
+
+        }
+
+        
+
+        .notes-actions {
+
+            margin-top: 8px;
+
+            display: flex;
+
+            gap: 8px;
+
+        }
+
+        
+
+        .btn-secondary {
+
+            background: rgba(255, 255, 255, 0.08);
+
+            color: #e6edf5;
+
+            border: 1px solid rgba(255, 255, 255, 0.1);
+
+        }
+
+        
+
+        .btn-secondary:hover {
+
+            background: rgba(255, 255, 255, 0.12);
+
+        }
+
+        .season-details .btn-login-required {
+            background: linear-gradient(135deg, rgba(220, 53, 69, 0.35), rgba(183, 28, 28, 0.35)) !important;
+            border: 1px solid rgba(255, 120, 120, 0.35) !important;
+            color: var(--ops-panel) !important;
+        }
+
+        .season-details .btn-login-required i {
+            color: var(--ops-panel) !important;
+        }
+
+        .season-details .btn-login-required:hover {
+            background: linear-gradient(135deg, rgba(220, 53, 69, 0.5), rgba(183, 28, 28, 0.5)) !important;
+            box-shadow: 0 4px 12px rgba(220, 53, 69, 0.22) !important;
+        }
+
+
+
+        .subtitle-label {
+
+            flex: 1;
+
+            cursor: pointer;
+
+            padding: 10px;
+
+            border-radius: 4px;
+
+            transition: background-color 0.2s;
+
+        }
+
+
+
+        .subtitle-label:hover {
+
+            background: rgba(0, 123, 255, 0.15);
+
+        }
+
+
+
+        .season-select-toolbar {
+
+            display: flex;
+
+            align-items: center;
+
+            flex-wrap: wrap;
+
+            gap: 12px;
+
+            margin-bottom: 16px;
+
+            padding: 12px 16px;
+
+            background: rgba(0, 0, 0, 0.30);
+
+            border: 1px solid rgba(255, 255, 255, 0.10);
+
+            border-radius: 8px;
+
+        }
+
+
+
+        .season-select-toolbar .btn {
+
+            display: inline-flex;
+
+            align-items: center;
+
+            gap: 8px;
+
+            cursor: pointer;
+
+        }
+
+
+
+        .season-select-hint {
+
+            color: rgba(232, 237, 243, 0.72);
+
+            font-size: 0.92em;
+
+        }
+
+
+
+        .multi-download-actions {
+
+            position: fixed;
+
+            bottom: 88px;
+
+            right: 20px;
+
+            padding: 15px;
+
+            background: rgba(0, 0, 0, 0.30);
+
+            border: 1px solid rgba(255, 255, 255, 0.10);
+
+            border-radius: 8px;
+
+            box-shadow: 0 2px 8px rgba(0,0,0,0.2);
+
+            z-index: 1100;
+
+            display: none;
+
+            align-items: center;
+
+            gap: 10px;
+
+        }
+
+
+
+        .multi-download-actions.visible {
+
+            display: flex;
+
+        }
+
+
+
+        @media (max-width: 640px) {
+
+            .multi-download-actions {
+
+                bottom: 72px;
+
+                right: 14px;
+
+                flex-wrap: wrap;
+
+                max-width: calc(100vw - 28px);
+
+            }
+
+        }
+
+
+
+        .episode-header {
+
+            display: flex;
+
+            align-items: center;
+
+            padding: 10px;
+
+            cursor: pointer;
+
+            border-bottom: 1px solid rgba(255, 255, 255, 0.10);
+
+        }
+
+
+
+        .episode-info {
+
+            display: flex;
+
+            justify-content: space-between;
+
+            align-items: center;
+
+            width: 100%;
+
+        }
+
+
+
+        .episode-title-row {
+
+            display: flex;
+
+            align-items: center;
+
+            gap: 15px;
+
+        }
+
+
+
+        .episode-thumbnail {
+
+            width: 80px;
+
+            height: 45px;
+
+            border-radius: 4px;
+
+            overflow: hidden;
+
+            flex-shrink: 0;
+
+        }
+
+
+
+        .episode-thumbnail img {
+
+            width: 100%;
+
+            height: 100%;
+
+            object-fit: cover;
+
+            transition: transform 0.3s ease;
+
+        }
+
+
+
+        .episode-thumbnail img:hover {
+
+            transform: scale(1.05);
+
+        }
+
+
+
+        .episode-thumbnail img.fallback {
+
+            opacity: 0.7;
+
+            filter: blur(1px);
+
+        }
+
+
+
+        .episode-overview {
+
+            margin: 10px 0;
+
+            color: rgba(232, 237, 243, 0.86);
+
+            line-height: 1.4;
+
+        }
+
+
+
+        .user-profile-link {
+
+            color: var(--ops-cyan);
+
+            text-decoration: none;
+
+        }
+
+        
+
+        .user-profile-link:hover {
+
+            text-decoration: underline;
+
+        }
+
+        .episode-card.is-target-episode {
+            outline: 2px solid var(--ops-cyan, #2ec4d6);
+            box-shadow: 0 0 0 4px rgba(46, 196, 214, 0.18);
+            border-radius: 12px;
+        }
+    </style>
+    <script>
+    (function () {
+        function focusEpisodeFromHash() {
+            var hash = window.location.hash || '';
+            if (!hash || hash.indexOf('#episode-') !== 0) return;
+            var el = document.getElementById(hash.slice(1));
+            if (!el) return;
+            el.classList.add('is-target-episode');
+            setTimeout(function () {
+                el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }, 120);
+        }
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', focusEpisodeFromHash);
+        } else {
+            focusEpisodeFromHash();
+        }
+        window.addEventListener('hashchange', focusEpisodeFromHash);
+    })();
+    </script>
+
+</body>
+
+</html>
+

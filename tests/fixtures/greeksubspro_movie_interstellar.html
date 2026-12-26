@@ -1,0 +1,1146 @@
+
+<!DOCTYPE html>
+
+<html lang="en">
+
+<head>
+
+    <meta charset="UTF-8">
+
+    <title>Interstellar - Movie Subtitles</title>
+
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=Bebas+Neue&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/5.15.4/css/all.min.css">
+    <link rel="stylesheet" href="css/cinema-tokens.css?v=20261004pagesearch">
+    <link rel="stylesheet" href="css/style.css?v=20261004pagesearch">
+    <link rel="stylesheet" href="css/site-ops.css?v=20261004pagesearch">
+                    <style>
+        .subtitles-section .subtitle-item .original-name {
+            background: rgba(10, 12, 16, 0.92) !important;
+            border: 1px solid rgba(255, 255, 255, 0.12) !important;
+            border-left: 3px solid #40a5ff !important;
+            color: #e6edf5 !important;
+            padding: 8px 12px !important;
+            border-radius: 6px !important;
+            word-break: break-all;
+        }
+
+        .subtitles-section {
+            margin-top: 20px;
+        }
+
+        .subtitles-section .subtitle-item {
+            background: rgba(0, 0, 0, 0.30) !important;
+            border: 1px solid rgba(255, 255, 255, 0.10) !important;
+            border-radius: 12px !important;
+            padding: 16px !important;
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28) !important;
+        }
+
+        .subtitles-section .subtitle-header {
+            display: flex;
+            gap: 8px;
+            flex-wrap: wrap;
+            margin-bottom: 10px;
+        }
+
+        .subtitles-section .subtitle-meta {
+            color: #aab6c2 !important;
+        }
+
+        .subtitles-section .subtitle-meta a,
+        .subtitles-section .subtitle-meta i {
+            color: #40a5ff !important;
+        }
+
+        .subtitles-section .subtitle-actions {
+            display: flex;
+            gap: 8px;
+            flex-wrap: wrap;
+            align-items: center;
+        }
+
+        .uploader-notes {
+            background: rgba(20, 22, 26, 0.98);
+            border-left: 3px solid #40a5ff;
+            padding: 8px 12px;
+            margin: 10px 0;
+            border-radius: 4px;
+            font-size: 0.9em;
+            color: #e6edf5;
+        }
+
+        .uploader-notes i {
+            color: #40a5ff;
+            margin-right: 5px;
+        }
+
+        .uploader-notes-edit {
+            margin: 10px 0;
+        }
+
+        .notes-textarea {
+            width: 100%;
+            min-height: 60px;
+            padding: 8px;
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            border-radius: 4px;
+            font-family: inherit;
+            font-size: 0.9em;
+            background: rgba(10, 12, 16, 0.92);
+            color: #e6edf5;
+            resize: vertical;
+        }
+
+        .notes-actions {
+            margin-top: 8px;
+            display: flex;
+            gap: 8px;
+        }
+
+        .btn-secondary {
+            background: rgba(255, 255, 255, 0.08);
+            color: #e6edf5;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+        }
+
+        .btn-secondary:hover {
+            background: rgba(255, 255, 255, 0.12);
+        }
+    </style>
+    <meta name="csrf-token" content="0000000000000000000000000000000000000000000000000000000000000000">
+</head>
+<body>
+
+    
+
+
+<nav class="navbar" style="position: fixed; top: 0; left: 0; right: 0; width: 100%; z-index: 1000;">
+
+
+
+    <div class="nav-content">
+
+
+
+        <a href="/index.php" class="nav-logo">GreekSubs</a>
+
+        <div class="nav-links">
+
+
+
+            <a href="/movies.php">Ταινίες</a>
+
+
+
+            <a href="/tv_shows.php">Σειρές</a>
+
+
+
+            <a href="/subtitles.php">Υπότιτλοι</a>
+
+
+
+            <a href="/forum/index.php">Forum</a>
+
+
+
+            
+
+
+            
+
+
+                <a href="/login.php">Σύνδεση</a>
+
+
+
+                <a href="/register.php">Εγγραφή</a>
+
+
+
+            
+
+
+        </div>
+
+
+
+    </div>
+
+
+
+</nav>
+<section class="hero-section page-global-search">
+    <div class="search-box">
+        <input type="text"
+               id="globalSearch"
+               placeholder="Αναζήτηση ταινιών και στα ελληνικά..σειρών μόνο στα αγγλικά..."
+               value=""
+               autocomplete="off"
+               spellcheck="false">
+        <div id="searchResults" class="search-results"></div>
+    </div>
+</section>
+<script src="/js/global-search.js?v=20261004pagesearch"></script>
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+    const navbar = document.querySelector('.navbar');
+    const body = document.body;
+
+    if (!navbar) {
+        return;
+    }
+
+    const syncNavbarOffset = function () {
+        body.style.paddingTop = navbar.offsetHeight + 'px';
+    };
+
+    const syncNavbarScrollState = function () {
+        if (window.scrollY > 12) {
+            navbar.style.background = 'rgba(10, 18, 30, 0.55)';
+            navbar.style.borderBottom = '1px solid rgba(255, 255, 255, 0.12)';
+            navbar.style.backdropFilter = 'blur(8px)';
+            navbar.style.webkitBackdropFilter = 'blur(8px)';
+            navbar.style.boxShadow = '0 10px 30px rgba(0, 0, 0, 0.18)';
+        } else {
+            navbar.style.background = 'rgba(10, 18, 30, 0)';
+            navbar.style.borderBottom = '1px solid rgba(255, 255, 255, 0)';
+            navbar.style.backdropFilter = 'blur(0)';
+            navbar.style.webkitBackdropFilter = 'blur(0)';
+            navbar.style.boxShadow = '0 2px 4px rgba(0,0,0,0.1)';
+        }
+    };
+
+    syncNavbarOffset();
+    syncNavbarScrollState();
+
+    window.addEventListener('scroll', syncNavbarScrollState, { passive: true });
+    window.addEventListener('resize', syncNavbarOffset);
+
+    // Back-to-top control (sitewide)
+    if (!document.getElementById('backToTopBtn')) {
+        const backBtn = document.createElement('button');
+        backBtn.type = 'button';
+        backBtn.id = 'backToTopBtn';
+        backBtn.className = 'back-to-top';
+        backBtn.setAttribute('aria-label', 'Πίσω στην κορυφή');
+        backBtn.title = 'Πίσω στην κορυφή';
+        backBtn.innerHTML = '<i class="fas fa-chevron-up" aria-hidden="true"></i>';
+        document.body.appendChild(backBtn);
+
+        const syncBackToTop = function () {
+            if (window.scrollY > 320) {
+                backBtn.classList.add('is-visible');
+            } else {
+                backBtn.classList.remove('is-visible');
+            }
+        };
+
+        backBtn.addEventListener('click', function () {
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+        });
+
+        syncBackToTop();
+        window.addEventListener('scroll', syncBackToTop, { passive: true });
+    }
+});
+</script>
+
+
+
+
+
+
+    <div class="container">
+
+        
+            <div class="movie-details">
+                <div class="movie-header">
+
+                    <div class="movie-poster">
+
+                        <img src="https://image.tmdb.org/t/p/w400https://image.tmdb.org/t/p/w500/gEU2QniE6E77NI6lCU6MxlNBvIx.jpg" 
+
+                             alt="Interstellar"
+
+                             loading="lazy">
+
+                    </div>
+
+                    <div class="movie-info">
+
+                        
+                            <h1>Interstellar</h1>
+
+                            
+                        
+                        
+
+                        <div class="movie-meta">
+
+                            <span><i class="fas fa-star"></i> 8.5/10</span>
+
+                            <span><i class="far fa-clock"></i> 169 min</span>
+
+                            <span><i class="far fa-calendar-alt"></i> 2014</span>
+
+                            <span><i class="fas fa-film"></i> Περιπέτεια, Δράμα, Επ. Φαντασίας</span>
+
+                        </div>
+
+                                                <div class="cast-section cast-inline">
+                            <h3>Cast</h3>
+                            <div class="cast-list">
+                                                                    <div class="cast-member">
+                                                                                    <img src="https://image.tmdb.org/t/p/w45/lCySuYjhXix3FzQdS4oceDDrXKI.jpg"
+                                                 alt="Μάθιου ΜακΚόναχι">
+                                                                                <div class="cast-info">
+                                            <span class="actor-name">Μάθιου ΜακΚόναχι</span>
+                                            <span class="character-name">Cooper</span>
+                                        </div>
+                                    </div>
+                                                                    <div class="cast-member">
+                                                                                    <img src="https://image.tmdb.org/t/p/w45/s6tflSD20MGz04ZR2R1lZvhmC4Y.jpg"
+                                                 alt="Αν Χάθαγουεϊ">
+                                                                                <div class="cast-info">
+                                            <span class="actor-name">Αν Χάθαγουεϊ</span>
+                                            <span class="character-name">Brand</span>
+                                        </div>
+                                    </div>
+                                                                    <div class="cast-member">
+                                                                                    <img src="https://image.tmdb.org/t/p/w45/hFyjoAH6Lxcc0nZo3w1fZe1uf1X.jpg"
+                                                 alt="Μάικλ Κέιν">
+                                                                                <div class="cast-info">
+                                            <span class="actor-name">Μάικλ Κέιν</span>
+                                            <span class="character-name">Professor Brand</span>
+                                        </div>
+                                    </div>
+                                                                    <div class="cast-member">
+                                                                                    <img src="https://image.tmdb.org/t/p/w45/lodMzLKSdrPcBry6TdoDsMN3Vge.jpg"
+                                                 alt="Τζέσικα Τσάστεϊν">
+                                                                                <div class="cast-info">
+                                            <span class="actor-name">Τζέσικα Τσάστεϊν</span>
+                                            <span class="character-name">Murph</span>
+                                        </div>
+                                    </div>
+                                                                    <div class="cast-member">
+                                                                                    <img src="https://image.tmdb.org/t/p/w45/304ilSygaCRWykoBWAL67TOw8g9.jpg"
+                                                 alt="Κέισι Άφλεκ">
+                                                                                <div class="cast-info">
+                                            <span class="actor-name">Κέισι Άφλεκ</span>
+                                            <span class="character-name">Tom</span>
+                                        </div>
+                                    </div>
+                                                                    <div class="cast-member">
+                                                                                    <img src="https://image.tmdb.org/t/p/w45/voD93lzFZrr9xfAggwFcPRBi84i.jpg"
+                                                 alt="Γουές Μπέντλεϋ">
+                                                                                <div class="cast-info">
+                                            <span class="actor-name">Γουές Μπέντλεϋ</span>
+                                            <span class="character-name">Doyle</span>
+                                        </div>
+                                    </div>
+                                                                    <div class="cast-member">
+                                                                                    <img src="https://image.tmdb.org/t/p/w45/89sF57Br5lq8nrepS7HLzJ41QD1.jpg"
+                                                 alt="Τόφερ Γκρέις">
+                                                                                <div class="cast-info">
+                                            <span class="actor-name">Τόφερ Γκρέις</span>
+                                            <span class="character-name">Getty</span>
+                                        </div>
+                                    </div>
+                                                                    <div class="cast-member">
+                                                                                    <img src="https://image.tmdb.org/t/p/w45/gW9BdiA9eooBWa5bzHWkV7rbTa8.jpg"
+                                                 alt="Μακένζι Φόι">
+                                                                                <div class="cast-info">
+                                            <span class="actor-name">Μακένζι Φόι</span>
+                                            <span class="character-name">Murph (10 Yrs.)</span>
+                                        </div>
+                                    </div>
+                                                                    <div class="cast-member">
+                                                                                    <img src="https://image.tmdb.org/t/p/w45/zGihSIVRzwmCqilnA4PmNM4C2RT.jpg"
+                                                 alt="Ellen Burstyn">
+                                                                                <div class="cast-info">
+                                            <span class="actor-name">Ellen Burstyn</span>
+                                            <span class="character-name">Murph (older)</span>
+                                        </div>
+                                    </div>
+                                                                    <div class="cast-member">
+                                                                                    <img src="https://image.tmdb.org/t/p/w45/ajfuBSm1HuVqFJlbTmAlza62Xxr.jpg"
+                                                 alt="Τζον Λίθγκοου">
+                                                                                <div class="cast-info">
+                                            <span class="actor-name">Τζον Λίθγκοου</span>
+                                            <span class="character-name">Donald</span>
+                                        </div>
+                                    </div>
+                                                                    <div class="cast-member">
+                                                                                    <img src="https://image.tmdb.org/t/p/w45/bAV5qsljgiHQkn3QluB5clVYC13.jpg"
+                                                 alt="Bill Irwin">
+                                                                                <div class="cast-info">
+                                            <span class="actor-name">Bill Irwin</span>
+                                            <span class="character-name">TARS (voice)</span>
+                                        </div>
+                                    </div>
+                                                                    <div class="cast-member">
+                                                                                    <img src="https://image.tmdb.org/t/p/w45/1382u2e4jiGhuDKgeK9UZtXXqfh.jpg"
+                                                 alt="Ντέιβιντ Γκιάσι">
+                                                                                <div class="cast-info">
+                                            <span class="actor-name">Ντέιβιντ Γκιάσι</span>
+                                            <span class="character-name">Romilly</span>
+                                        </div>
+                                    </div>
+                                                            </div>
+                        </div>
+                        
+                    </div>
+
+                </div>
+
+                <div class="overview-section details-full">
+                                            <div class="overview greek">
+                            <h3><i class="fas fa-language"></i> Περιγραφή</h3>
+                            <p>Σε ένα μέλλον όπου το περιβάλλον έχει καταστραφεί, και η τροφή γίνεται όλο και πιο σπάνιο αγαθό, ένα ταξίδι πέρα από το γαλαξία είναι το μόνο που μπορεί να προσφέρει ελπίδα στην ανθρωπότητα. Μια ομάδας εξερευνητών αναλαμβάνει την πιο σημαντική και ηρωική αποστολή στην ανθρώπινη ιστορία: να ταξιδέψουν, μέσω μιας πύλης στο χρόνο, πέρα από τους φυσικούς περιορισμούς, για να ανακαλύψουν αν η ανθρωπότητα έχει μέλλον ανάμεσα στα αστέρια.</p>
+                        </div>
+                                                    <div class="overview english">
+                                <h3><i class="fas fa-globe"></i> Original Description</h3>
+                                <p>The adventures of a group of explorers who make use of a newly discovered wormhole to surpass the limitations on human space travel and conquer the vast distances involved in an interstellar voyage.</p>
+                            </div>
+                                                            </div>
+
+
+
+                
+
+
+                <div class="subtitles-section">
+
+                    <div class="section-header">
+
+                        <h2>Διαθέσιμοι υπότιτλοι</h2>
+
+                    </div>
+
+                    
+                        <p class="login-required-note">
+
+                            Για να κατεβάσεις υπότιτλους πρέπει να <a href="login.php?redirect=%2Fmovie_details.php%3Fid%3D157336">συνδεθείς</a> ή να κάνεις εγγραφή.
+
+                        </p>
+
+                    
+
+
+                    
+                        <div class="subtitles-list">
+
+                            
+                                <div class="subtitle-item" data-subtitle-id="13264">
+
+                                    <div class="subtitle-info">
+
+                                        <div class="subtitle-header">
+
+                                            <span class="lang-flag" title="Ελληνικά" data-lang="el">🇬🇷<span class="lang-flag-code">EL</span></span>                                            <span class="release-tag" title="Release">YTS</span>
+                                            
+                                                <span class="quality-tag" title="Quality">2160p-BluRay-x265</span>
+
+                                            
+                                        </div>
+
+                                        <p class="original-name">Interstellar.2014.2160p.4K.BluRay.x265.10bit.AAC5.1-YTS.vtt</p>
+
+                                        
+
+                                        
+                                        
+
+                                        
+                                        
+
+                                        <div class="subtitle-meta">
+
+                                            <span><i class="fas fa-user"></i> <a href="profile.php?id=4" class="user-profile-link">tsatilas</a></span>
+
+                                            <span class="lang-flag" title="Ελληνικά" data-lang="el">🇬🇷<span class="lang-flag-code">EL</span></span>                                            <span class="release-tag" title="Release">YTS</span>
+                                            <span><i class="fas fa-download"></i> 0</span>
+
+                                            <span class="upload-time">
+
+                                                <i class="far fa-clock"></i> 
+
+                                                08/11/2026 03:25
+                                            </span>
+
+                                        </div>
+
+                                    </div>
+
+                                    <div class="subtitle-actions">
+
+                                        
+                                            <a href="login.php?redirect=%2Fmovie_details.php%3Fid%3D157336" class="btn btn-login-required btn-small">
+
+                                                <i class="fas fa-lock"></i> Σύνδεση για download
+
+                                            </a>
+
+                                        
+                                        
+                                        
+                                    </div>
+
+                                </div>
+
+                            
+                                <div class="subtitle-item" data-subtitle-id="1705">
+
+                                    <div class="subtitle-info">
+
+                                        <div class="subtitle-header">
+
+                                            <span class="lang-flag" title="Ελληνικά" data-lang="el">🇬🇷<span class="lang-flag-code">EL</span></span>                                            
+                                            
+                                                <span class="quality-tag" title="Quality">1080p-BluRay</span>
+
+                                            
+                                        </div>
+
+                                        <p class="original-name">Interstellar.2014.1080p.BluRay.5.1.RARBG.vtt</p>
+
+                                        
+
+                                        
+                                        
+
+                                        
+                                        
+
+                                        <div class="subtitle-meta">
+
+                                            <span><i class="fas fa-user"></i> <a href="profile.php?id=4" class="user-profile-link">tsatilas</a></span>
+
+                                            <span class="lang-flag" title="Ελληνικά" data-lang="el">🇬🇷<span class="lang-flag-code">EL</span></span>                                            
+                                            <span><i class="fas fa-download"></i> 15</span>
+
+                                            <span class="upload-time">
+
+                                                <i class="far fa-clock"></i> 
+
+                                                14/03/2025 11:34
+                                            </span>
+
+                                        </div>
+
+                                    </div>
+
+                                    <div class="subtitle-actions">
+
+                                        
+                                            <a href="login.php?redirect=%2Fmovie_details.php%3Fid%3D157336" class="btn btn-login-required btn-small">
+
+                                                <i class="fas fa-lock"></i> Σύνδεση για download
+
+                                            </a>
+
+                                        
+                                        
+                                        
+                                    </div>
+
+                                </div>
+
+                            
+                        </div>
+
+                    
+                </div>
+
+            </div>
+
+        
+        
+<div class="comments-section">
+    <h3>Σχόλια</h3>
+    
+            <p>Please <a href="login.php">login</a> to post comments.</p>
+    
+    <div id="commentsList">
+            </div>
+</div>
+
+<style>
+.comments-section {
+    margin-top: 30px;
+    padding: 20px;
+    background: rgba(25, 27, 31, 0.94);
+    border-radius: 12px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.28);
+    color: #e6edf5;
+}
+
+.comments-section h3 {
+    color: #e6edf5;
+}
+
+.comments-section > p {
+    color: #aab6c2;
+}
+
+.comments-section > p a {
+    color: #40a5ff;
+}
+
+.comment-form textarea {
+    width: 100%;
+    min-height: 100px;
+    margin-bottom: 10px;
+    padding: 10px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 8px;
+    background: rgba(10, 12, 16, 0.92);
+    color: #e6edf5;
+}
+
+.comment-form textarea::placeholder {
+    color: #8ea0b2;
+}
+
+.comment {
+    margin: 15px 0;
+    padding: 15px;
+    background: rgba(20, 22, 26, 0.98);
+    border-radius: 8px;
+    box-shadow: 0 6px 14px rgba(0,0,0,0.2);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    scroll-margin-top: 90px;
+    transition: box-shadow 0.35s ease, border-color 0.35s ease, background 0.35s ease;
+}
+
+.comment.is-highlighted {
+    border-color: rgba(64, 165, 255, 0.7);
+    box-shadow: 0 0 0 2px rgba(64, 165, 255, 0.35), 0 6px 14px rgba(0,0,0,0.2);
+    background: rgba(28, 42, 58, 0.98);
+}
+
+.comment-header {
+    display: flex;
+    justify-content: space-between;
+    margin-bottom: 10px;
+    font-size: 0.9em;
+}
+
+.comment-content p {
+    color: #e6edf5;
+}
+
+.comment-actions {
+    margin-top: 10px;
+    display: flex;
+    gap: 10px;
+}
+
+.username {
+    font-weight: bold;
+    color: #40a5ff;
+}
+
+.date {
+    color: #aab6c2;
+}
+</style>
+
+<script>
+document.getElementById('commentForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.target;
+    const data = {
+        comment: form.comment.value,
+        content_type: form.content_type.value,
+        content_id: form.content_id.value
+    };
+
+    try {
+        const response = await fetch('ajax/add_comment.php', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(data)
+        });
+
+        const result = await response.json();
+        if (result.success) {
+            location.reload();
+        } else {
+            alert(result.error || 'Error posting comment');
+        }
+    } catch (error) {
+        console.error('Error:', error);
+        alert('Error posting comment');
+    }
+});
+
+async function editComment(commentId) {
+    const commentDiv = document.querySelector(`[data-comment-id="${commentId}"]`);
+    const content = commentDiv.querySelector('.comment-content p').textContent;
+    const newContent = prompt('Edit comment:', content);
+    
+    if (newContent !== null && newContent !== content) {
+        try {
+            const response = await fetch('ajax/edit_comment.php', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                    commentId,
+                    comment: newContent
+                })
+            });
+
+            const result = await response.json();
+            if (result.success) {
+                location.reload();
+            } else {
+                alert(result.error || 'Error updating comment');
+            }
+        } catch (error) {
+            console.error('Error:', error);
+            alert('Error updating comment');
+        }
+    }
+}
+
+async function deleteComment(commentId) {
+    if (!confirm('Are you sure you want to delete this comment?')) return;
+
+    try {
+        const response = await fetch('ajax/delete_comment.php', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ commentId })
+        });
+
+        const result = await response.json();
+        if (result.success) {
+            location.reload();
+        } else {
+            alert(result.error || 'Error deleting comment');
+        }
+    } catch (error) {
+        console.error('Error:', error);
+        alert('Error deleting comment');
+    }
+}
+
+(function highlightLinkedComment() {
+    const match = /^#comment-(\d+)$/.exec(window.location.hash || '');
+    if (!match) return;
+    const el = document.getElementById('comment-' + match[1]);
+    if (!el) return;
+    el.classList.add('is-highlighted');
+    requestAnimationFrame(() => {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+    window.setTimeout(() => el.classList.remove('is-highlighted'), 3500);
+})();
+</script>
+
+    </div> <!-- Close container div -->
+
+
+
+    <style>
+
+    .comments-section {
+
+        max-width: 800px;
+
+        margin: 20px auto;
+
+    }
+
+    
+
+    .comment-form textarea {
+
+        max-width: 100%;
+
+        height: 80px;
+
+    }
+
+    
+
+    .user-profile-link {
+
+        color: var(--ops-cyan);
+
+        text-decoration: none;
+
+    }
+
+    
+
+    .user-profile-link:hover {
+
+        text-decoration: underline;
+
+    }
+
+    
+
+    .uploader-notes {
+
+        background: rgba(9, 24, 38, 0.78);
+
+        border-left: 3px solid #2bb3d6;
+
+        padding: 8px 12px;
+
+        margin: 10px 0;
+
+        border-radius: 4px;
+
+        font-size: 0.9em;
+
+    color: #e9f4ff;
+
+    }
+
+    
+
+    .uploader-notes i {
+
+        color: #8ad9ff;
+
+        margin-right: 5px;
+
+    }
+
+    
+
+    .uploader-notes-edit {
+
+        margin: 10px 0;
+
+    }
+
+    
+
+    .notes-textarea {
+
+        width: 100%;
+
+        min-height: 60px;
+
+        padding: 8px;
+
+    border: 1px solid rgba(255, 255, 255, 0.22);
+
+        border-radius: 4px;
+
+        font-family: inherit;
+
+    font-size: 0.9em;
+
+    background: rgba(5, 15, 24, 0.78);
+
+    color: #e9f4ff;
+
+        resize: vertical;
+
+    }
+
+    
+
+    .notes-actions {
+
+        margin-top: 8px;
+
+        display: flex;
+
+        gap: 8px;
+
+    }
+
+    
+
+    .btn-secondary {
+        background: rgba(255, 255, 255, 0.08);
+        color: #e6edf5;
+        border: 1px solid rgba(255, 255, 255, 0.1);
+
+    }
+
+    
+
+    .btn-secondary:hover {
+        background: rgba(255, 255, 255, 0.12);
+
+    }
+
+    .movie-details .btn-login-required {
+        background: linear-gradient(135deg, rgba(220, 53, 69, 0.35), rgba(183, 28, 28, 0.35)) !important;
+        border: 1px solid rgba(255, 120, 120, 0.35) !important;
+        color: var(--ops-panel) !important;
+    }
+
+    .movie-details .btn-login-required i {
+        color: var(--ops-panel) !important;
+    }
+
+    .movie-details .btn-login-required:hover {
+        background: linear-gradient(135deg, rgba(220, 53, 69, 0.5), rgba(183, 28, 28, 0.5)) !important;
+        box-shadow: 0 4px 12px rgba(220, 53, 69, 0.22) !important;
+    }
+
+    </style>
+
+
+
+    <script src="js/config.js?v=20260726sec"></script>
+
+    <script src="js/main.js?v=20261004search"></script>
+
+    <script>
+
+    function editNotes(subtitleId) {
+
+        const editDiv = document.getElementById(`notes-edit-${subtitleId}`);
+
+        const displayDiv = document.getElementById(`notes-display-${subtitleId}`);
+
+        const editBtn = document.getElementById(`edit-notes-btn-${subtitleId}`);
+
+        
+
+        editDiv.style.display = 'block';
+
+        if (displayDiv) displayDiv.style.display = 'none';
+
+        editBtn.style.display = 'none';
+
+    }
+
+    
+
+    function cancelEditNotes(subtitleId) {
+
+        const editDiv = document.getElementById(`notes-edit-${subtitleId}`);
+
+        const displayDiv = document.getElementById(`notes-display-${subtitleId}`);
+
+        const editBtn = document.getElementById(`edit-notes-btn-${subtitleId}`);
+
+        
+
+        editDiv.style.display = 'none';
+
+        if (displayDiv) displayDiv.style.display = 'block';
+
+        editBtn.style.display = 'inline-block';
+
+    }
+
+    
+
+    async function saveNotes(subtitleId) {
+
+        const textarea = document.getElementById(`notes-textarea-${subtitleId}`);
+
+        const notes = textarea.value.trim();
+
+        
+
+        try {
+
+            const response = await fetch('ajax/update_uploader_notes.php', {
+
+                method: 'POST',
+
+                headers: {
+
+                    'Content-Type': 'application/x-www-form-urlencoded',
+
+                },
+
+                body: `subtitle_id=${subtitleId}&notes=${encodeURIComponent(notes)}`
+
+            });
+
+            
+
+            const data = await response.json();
+
+            
+
+            if (data.success) {
+
+                // Update or hide the display div
+
+                let displayDiv = document.getElementById(`notes-display-${subtitleId}`);
+
+                
+
+                if (data.notes) {
+
+                    // Helper function to escape HTML
+
+                    const escapeHtml = (text) => {
+
+                        const div = document.createElement('div');
+
+                        div.textContent = text;
+
+                        return div.innerHTML;
+
+                    };
+
+                    
+
+                    if (!displayDiv) {
+
+                        // Create the display div if it doesn't exist
+
+                        displayDiv = document.createElement('div');
+
+                        displayDiv.id = `notes-display-${subtitleId}`;
+
+                        displayDiv.className = 'uploader-notes';
+
+                        
+
+                        const editDiv = document.getElementById(`notes-edit-${subtitleId}`);
+
+                        editDiv.parentNode.insertBefore(displayDiv, editDiv);
+
+                    }
+
+                    
+
+                    // Properly escape HTML and convert newlines to <br>
+
+                    const escapedNotes = escapeHtml(data.notes).replace(/\n/g, '<br>');
+
+                    displayDiv.innerHTML = '<i class="fas fa-info-circle"></i> ' + escapedNotes;
+
+                    displayDiv.style.display = 'block';
+
+                    
+
+                    // Update button text to "Edit Notes"
+
+                    const editBtn = document.getElementById(`edit-notes-btn-${subtitleId}`);
+
+                    editBtn.innerHTML = '<i class="fas fa-edit"></i> Edit Notes';
+
+                } else {
+
+                    // Hide the display div if notes are empty
+
+                    if (displayDiv) {
+
+                        displayDiv.style.display = 'none';
+
+                    }
+
+                    
+
+                    // Update button text to "Add Notes"
+
+                    const editBtn = document.getElementById(`edit-notes-btn-${subtitleId}`);
+
+                    editBtn.innerHTML = '<i class="fas fa-edit"></i> Add Notes';
+
+                }
+
+                
+
+                cancelEditNotes(subtitleId);
+
+            } else {
+
+                alert('Error: ' + (data.error || 'Failed to save notes'));
+
+            }
+
+        } catch (error) {
+
+            console.error('Error:', error);
+
+            alert('Failed to save notes');
+
+        }
+
+    }
+
+    
+
+    function deleteContent(type, id) {
+
+        if (!confirm('Are you sure you want to delete this ' + type + '?\nThis will also delete all associated subtitles.')) {
+
+            return;
+
+        }
+
+
+
+        fetch('ajax/delete_content.php', {
+
+            method: 'POST',
+
+            headers: {
+
+                'Content-Type': 'application/x-www-form-urlencoded',
+
+            },
+
+            body: `type=${type}&id=${id}`
+
+        })
+
+        .then(response => response.json())
+
+        .then(data => {
+
+            if (data.success) {
+
+                alert('Content deleted successfully');
+
+                window.location.href = type === 'movie' ? 'movies.php' : 'tv_shows.php';
+
+            } else {
+
+                alert('Error: ' + (data.error || 'Failed to delete content'));
+
+            }
+
+        })
+
+        .catch(error => {
+
+            console.error('Error:', error);
+
+            alert('Failed to delete content');
+
+        });
+
+    }
+
+    </script>
+
+    <!-- CSRF Protection for AJAX requests -->
+    <script src="js/csrf-protection.js"></script>
+    <script src="js/download-feedback.js"></script>
+
+</body>
+
+</html>
+

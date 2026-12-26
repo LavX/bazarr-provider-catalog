@@ -1,0 +1,108 @@
+{
+  "api_version": "bazarr.provider-hub.v1",
+  "bundle_sha256": "7875ac190b16ed189f732eaefd240adc288294aaf8960bf2fe244095ebdd9b08",
+  "config_schema": {
+    "additionalProperties": false,
+    "properties": {
+      "password": {
+        "description": "GreekSubs.pro password.",
+        "title": "Password",
+        "type": "string"
+      },
+      "request_delay_ms": {
+        "default": 0,
+        "description": "Optional politeness delay between HTTP calls to greeksubs.pro.",
+        "maximum": 5000,
+        "minimum": 0,
+        "title": "Delay between requests (ms)",
+        "type": "integer"
+      },
+      "username": {
+        "description": "GreekSubs.pro username.",
+        "title": "Username",
+        "type": "string"
+      }
+    },
+    "required": [
+      "username",
+      "password"
+    ],
+    "type": "object"
+  },
+  "dependencies": {
+    "requirements": [
+      {
+        "hashes": [
+          "sha256:512f1501d4c8f7d38f0921f48660be7542de1a7b24abb6a6a65324a670150293"
+        ],
+        "name": "babelfish",
+        "version": "0.6.1"
+      },
+      {
+        "hashes": [
+          "sha256:1c80601032ff471bc1b57ae17a8a8de03e1deff5f7e7d8de41fc8f45a5e93cd3"
+        ],
+        "name": "guessit",
+        "version": "4.5.5"
+      },
+      {
+        "hashes": [
+          "sha256:a5e246f79eb80475e691bf93862cead98decd8a498cf53ba0516fcdc0f50dc1c"
+        ],
+        "name": "python-dateutil",
+        "version": "4.0.0"
+      },
+      {
+        "hashes": [
+          "sha256:a95b79e131169e6f08aea958bb7be5b8124d577d2a959f87ccd4bfe7ce49eeb8"
+        ],
+        "name": "rebulk",
+        "version": "6.0.4"
+      },
+      {
+        "hashes": [
+          "sha256:0a10eec6e13ef16b627fabed9a5f2ba61a62b1c67f327305f4e7e412a70b4aec"
+        ],
+        "name": "tzdata",
+        "version": "2026.6"
+      },
+      {
+        "hashes": [
+          "sha256:877285e6adab3d6b0f9b295d954d121fc21a0305be8526038218e8f08be76df6"
+        ],
+        "name": "ua-generator",
+        "version": "2.1.6"
+      }
+    ]
+  },
+  "description": "Scrapes greeksubs.pro for Greek movie and episode subtitles by TMDB id or title. Requires a GreekSubs.pro username and password for downloads.",
+  "entry_class": "GreekSubsProProvider",
+  "entry_module": "provider",
+  "files": {
+    "provider.py": "9df0acf472d44f37bfbb66972ad7ed6bf61d21041662857167b66ebd6a7a56e7"
+  },
+  "languages": [
+    "ell"
+  ],
+  "name": "GreekSubs.pro",
+  "provider_id": "greeksubspro",
+  "schema_version": 1,
+  "secret_fields": [
+    "username",
+    "password"
+  ],
+  "source": {
+    "catalog_url": "https://github.com/LavX/bazarr-provider-catalog/blob/main/catalog.json",
+    "commit": "0000000000000000000000000000000000000000",
+    "path": "providers/greeksubspro",
+    "ref": "main",
+    "repo": "LavX/bazarr-provider-catalog",
+    "trusted": true,
+    "type": "github"
+  },
+  "supported_media": [
+    "movie",
+    "episode"
+  ],
+  "version": "0.1.0"
+}

@@ -36,6 +36,7 @@ If you run **Bazarr+ alongside Sonarr / Radarr / Plex / Jellyfin / Emby**, insta
 | [`fansubs`](providers/fansubs/) | 0.1.9 | Scrapes [fansubs.ru](http://fansubs.ru) for Russian anime and Asian cinema subtitles. No login or API key. |
 | [`gestdown`](providers/gestdown/) | 0.2.1 | Uses the public [Subvault](https://subvault.tv) (formerly Gestdown) API for episode subtitles by TVDB show id, season, episode, and language. No login or API key. |
 | [`greeksubs`](providers/greeksubsnet/) | 0.3.0 | Scrapes [GreekSubs.net](https://greeksubs.net) for Greek movie and episode subtitles by IMDb id and by title. No login or API key. |
+| [`greeksubspro`](providers/greeksubspro/) | 0.1.0 | Scrapes [GreekSubs.pro](https://greeksubs.pro) for Greek movie and episode subtitles by TMDB id or title. Requires username and password for downloads ([notes](docs/provider-notes/greeksubspro.md)). |
 | [`greeksubtitles`](providers/greeksubtitles/) | 0.1.9 | Scrapes [GreekSubtitles](https://gr.greek-subtitles.com) for Greek and English movie and episode subtitles. ZIP and RAR downloads are supported. |
 | [`hdbits`](providers/hdbits/) | 0.1.8 | Uses authenticated [HDBits](https://hdbits.org) JSON APIs for movie and episode subtitles. Requires username and passkey. |
 | [`isubtitles`](providers/isubtitles/) | 0.1.7 | Scrapes [iSubtitles.org](https://isubtitles.org) for movie and episode subtitles in broad multilingual coverage. No login or API key. |
@@ -131,6 +132,7 @@ Browser-style providers generate a current desktop User-Agent once per provider 
 - `providers/fansubs/`: production community provider, scrapes fansubs.ru for Russian anime and Asian cinema subtitle releases.
 - `providers/gestdown/`: uses the public Subvault (formerly Gestdown) API at `api.subvault.tv` for episode subtitles by TVDB id, season, episode, and language.
 - `providers/greeksubsnet/`: scrapes GreekSubs.net movie and episode subtitle listings by IMDb id and by title.
+- `providers/greeksubspro/`: scrapes GreekSubs.pro movie and season pages by TMDB id or title, with logged-in downloads.
 - `providers/greeksubtitles/`: scrapes GreekSubtitles movie and episode search results.
 - `providers/isubtitles/`: scrapes iSubtitles movie and episode subtitle pages.
 - `providers/jimaku/`: uses the Jimaku API for Japanese movie and episode subtitles.

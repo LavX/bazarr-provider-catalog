@@ -28,7 +28,7 @@ jobs:
           python3 -B -m sdk build-catalog
           git diff --exit-code -- catalog.json providers
       - name: Install pinned provider test dependencies
-        # The ai-cloudscraper, smokehub and SubCentral tests import real modules.
+        # The ai-cloudscraper, smokehub, SubCentral and GreekSubs.pro (guessit) tests import real modules.
         # Pin to the versions and hashes locked in the manifests (derived here, single
         # source of truth) so CI matches what Bazarr workers install and enforces
         # --require-hashes across the full transitive closure.
@@ -38,7 +38,11 @@ jobs:
           python3 - "$req_file" <<'PY'
           import json, sys
           merged = {}
-          for path in ("providers/sub_scene/provider.json", "providers/smoke/provider.json"):
+          for path in (
+              "providers/sub_scene/provider.json",
+              "providers/smoke/provider.json",
+              "providers/greeksubspro/provider.json",
+          ):
               for req in json.load(open(path, encoding="utf-8")).get("dependencies", {}).get("requirements", []):
                   key = (req["name"], req["version"])
                   merged.setdefault(key, set()).update(req.get("hashes", []))

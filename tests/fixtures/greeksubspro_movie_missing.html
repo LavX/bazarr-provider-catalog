@@ -1,0 +1,290 @@
+
+<!DOCTYPE html>
+
+<html lang="en">
+
+<head>
+
+    <meta charset="UTF-8">
+
+    <title>Movie Details - Movie Subtitles</title>
+
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=Bebas+Neue&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/5.15.4/css/all.min.css">
+    <link rel="stylesheet" href="css/cinema-tokens.css?v=20261004pagesearch">
+    <link rel="stylesheet" href="css/style.css?v=20261004pagesearch">
+    <link rel="stylesheet" href="css/site-ops.css?v=20261004pagesearch">
+                    <style>
+        .subtitles-section .subtitle-item .original-name {
+            background: rgba(10, 12, 16, 0.92) !important;
+            border: 1px solid rgba(255, 255, 255, 0.12) !important;
+            border-left: 3px solid #40a5ff !important;
+            color: #e6edf5 !important;
+            padding: 8px 12px !important;
+            border-radius: 6px !important;
+            word-break: break-all;
+        }
+
+        .subtitles-section {
+            margin-top: 20px;
+        }
+
+        .subtitles-section .subtitle-item {
+            background: rgba(0, 0, 0, 0.30) !important;
+            border: 1px solid rgba(255, 255, 255, 0.10) !important;
+            border-radius: 12px !important;
+            padding: 16px !important;
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28) !important;
+        }
+
+        .subtitles-section .subtitle-header {
+            display: flex;
+            gap: 8px;
+            flex-wrap: wrap;
+            margin-bottom: 10px;
+        }
+
+        .subtitles-section .subtitle-meta {
+            color: #aab6c2 !important;
+        }
+
+        .subtitles-section .subtitle-meta a,
+        .subtitles-section .subtitle-meta i {
+            color: #40a5ff !important;
+        }
+
+        .subtitles-section .subtitle-actions {
+            display: flex;
+            gap: 8px;
+            flex-wrap: wrap;
+            align-items: center;
+        }
+
+        .uploader-notes {
+            background: rgba(20, 22, 26, 0.98);
+            border-left: 3px solid #40a5ff;
+            padding: 8px 12px;
+            margin: 10px 0;
+            border-radius: 4px;
+            font-size: 0.9em;
+            color: #e6edf5;
+        }
+
+        .uploader-notes i {
+            color: #40a5ff;
+            margin-right: 5px;
+        }
+
+        .uploader-notes-edit {
+            margin: 10px 0;
+        }
+
+        .notes-textarea {
+            width: 100%;
+            min-height: 60px;
+            padding: 8px;
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            border-radius: 4px;
+            font-family: inherit;
+            font-size: 0.9em;
+            background: rgba(10, 12, 16, 0.92);
+            color: #e6edf5;
+            resize: vertical;
+        }
+
+        .notes-actions {
+            margin-top: 8px;
+            display: flex;
+            gap: 8px;
+        }
+
+        .btn-secondary {
+            background: rgba(255, 255, 255, 0.08);
+            color: #e6edf5;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+        }
+
+        .btn-secondary:hover {
+            background: rgba(255, 255, 255, 0.12);
+        }
+    </style>
+    <meta name="csrf-token" content="0000000000000000000000000000000000000000000000000000000000000000">
+</head>
+<body>
+
+    
+
+
+<nav class="navbar" style="position: fixed; top: 0; left: 0; right: 0; width: 100%; z-index: 1000;">
+
+
+
+    <div class="nav-content">
+
+
+
+        <a href="/index.php" class="nav-logo">GreekSubs</a>
+
+        <div class="nav-links">
+
+
+
+            <a href="/movies.php">Ταινίες</a>
+
+
+
+            <a href="/tv_shows.php">Σειρές</a>
+
+
+
+            <a href="/subtitles.php">Υπότιτλοι</a>
+
+
+
+            <a href="/forum/index.php">Forum</a>
+
+
+
+            
+
+
+            
+
+
+                <a href="/login.php">Σύνδεση</a>
+
+
+
+                <a href="/register.php">Εγγραφή</a>
+
+
+
+            
+
+
+        </div>
+
+
+
+    </div>
+
+
+
+</nav>
+<section class="hero-section page-global-search">
+    <div class="search-box">
+        <input type="text"
+               id="globalSearch"
+               placeholder="Αναζήτηση ταινιών και στα ελληνικά..σειρών μόνο στα αγγλικά..."
+               value=""
+               autocomplete="off"
+               spellcheck="false">
+        <div id="searchResults" class="search-results"></div>
+    </div>
+</section>
+<script src="/js/global-search.js?v=20261004pagesearch"></script>
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+    const navbar = document.querySelector('.navbar');
+    const body = document.body;
+
+    if (!navbar) {
+        return;
+    }
+
+    const syncNavbarOffset = function () {
+        body.style.paddingTop = navbar.offsetHeight + 'px';
+    };
+
+    const syncNavbarScrollState = function () {
+        if (window.scrollY > 12) {
+            navbar.style.background = 'rgba(10, 18, 30, 0.55)';
+            navbar.style.borderBottom = '1px solid rgba(255, 255, 255, 0.12)';
+            navbar.style.backdropFilter = 'blur(8px)';
+            navbar.style.webkitBackdropFilter = 'blur(8px)';
+            navbar.style.boxShadow = '0 10px 30px rgba(0, 0, 0, 0.18)';
+        } else {
+            navbar.style.background = 'rgba(10, 18, 30, 0)';
+            navbar.style.borderBottom = '1px solid rgba(255, 255, 255, 0)';
+            navbar.style.backdropFilter = 'blur(0)';
+            navbar.style.webkitBackdropFilter = 'blur(0)';
+            navbar.style.boxShadow = '0 2px 4px rgba(0,0,0,0.1)';
+        }
+    };
+
+    syncNavbarOffset();
+    syncNavbarScrollState();
+
+    window.addEventListener('scroll', syncNavbarScrollState, { passive: true });
+    window.addEventListener('resize', syncNavbarOffset);
+
+    // Back-to-top control (sitewide)
+    if (!document.getElementById('backToTopBtn')) {
+        const backBtn = document.createElement('button');
+        backBtn.type = 'button';
+        backBtn.id = 'backToTopBtn';
+        backBtn.className = 'back-to-top';
+        backBtn.setAttribute('aria-label', 'Πίσω στην κορυφή');
+        backBtn.title = 'Πίσω στην κορυφή';
+        backBtn.innerHTML = '<i class="fas fa-chevron-up" aria-hidden="true"></i>';
+        document.body.appendChild(backBtn);
+
+        const syncBackToTop = function () {
+            if (window.scrollY > 320) {
+                backBtn.classList.add('is-visible');
+            } else {
+                backBtn.classList.remove('is-visible');
+            }
+        };
+
+        backBtn.addEventListener('click', function () {
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+        });
+
+        syncBackToTop();
+        window.addEventListener('scroll', syncBackToTop, { passive: true });
+    }
+});
+</script>
+
+
+
+
+
+
+    <div class="container">
+
+        
+            <div class="movie-details">
+                <div class="movie-header">
+
+                    <div class="movie-poster">
+
+                        <img src="https://image.tmdb.org/t/p/w400" 
+
+                             alt=""
+
+                             loading="lazy">
+
+                    </div>
+
+                    <div class="movie-info">
+
+                        
+                            <h1></h1>
+
+                        
+                        
+
+                        <div class="movie-meta">
+
+                            <span><i class="fas fa-star"></i> 0.0/10</span>
+
+                            <span><i class="far fa-clock"></i>  min</span>
+
+                            <span><i class="far fa-calendar-alt"></i> 1970</span>
+
+                            <span><i class="fas fa-film"></i> 
