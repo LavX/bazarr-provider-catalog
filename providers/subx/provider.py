@@ -293,6 +293,7 @@ class SubXProvider:
             download_url = f"{BASE_URL}/api/subtitles/{urllib.parse.quote(str(subtitle_id), safe='')}/download"
         if not download_url:
             raise ValueError("subx download requires download_url or subtitle_id")
+        download_url = _require_subx_url(_absolute_url(download_url))
         body = self._request_bytes(download_url, dict(config or {}))
         filename = payload.get("filename") or urllib.parse.urlparse(download_url).path.rsplit("/", 1)[-1]
         return build_download_payload(body, filename, payload)
@@ -349,9 +350,15 @@ class SubXProvider:
         return self._http_request(_absolute_url(path), api_key, timeout=timeout)
 
     def _http_request(self, url, api_key, timeout=HTTP_TIMEOUT_SECONDS):
-        request = urllib.request.Request(url, headers=auth_headers(api_key))
+        url = _require_subx_url(url)
+        headers = auth_headers(api_key) if _is_subx_auth_url(url) else {
+            "Accept": "application/json",
+            "User-Agent": USER_AGENT,
+        }
+        request = urllib.request.Request(url, headers=headers)
+        opener = urllib.request.build_opener(_SubXRedirectHandler())
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            with opener.open(request, timeout=timeout) as response:
                 return response.read()
         except urllib.error.HTTPError as exc:
             body = exc.read()
@@ -367,6 +374,51 @@ class SubXProvider:
             raise RuntimeError(f"SubX request failed with status {exc.code}") from exc
         except urllib.error.URLError as exc:
             raise RuntimeError(f"SubX request failed: {exc.reason}") from exc
+
+
+def _subx_url_parts(url):
+    try:
+        parts = urllib.parse.urlsplit(str(url or ""))
+        port = parts.port
+    except ValueError:
+        return None
+    host = (parts.hostname or "").lower()
+    if (
+        parts.scheme.lower() != "https"
+        or port not in (None, 443)
+        or parts.username is not None
+        or parts.password is not None
+        or host != "subx-api.duckdns.org"
+    ):
+        return None
+    return parts
+
+
+def _require_subx_url(url):
+    if _subx_url_parts(url) is None:
+        raise ValueError("SubX URL must use https://subx-api.duckdns.org")
+    return str(url)
+
+
+def _is_subx_auth_url(url):
+    return _subx_url_parts(url) is not None
+
+
+class _SubXRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follow HTTPS redirects only on subx-api.duckdns.org and strip auth across hosts."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        _require_subx_url(resolved)
+        redirected = super().redirect_request(req, fp, code, msg, headers, resolved)
+        if redirected is not None:
+            orig_host = (urllib.parse.urlsplit(req.full_url).hostname or "").lower()
+            dest_host = (urllib.parse.urlsplit(resolved).hostname or "").lower()
+            if orig_host != dest_host or not _is_subx_auth_url(resolved):
+                for header_name in list(redirected.headers):
+                    if header_name.lower() == "authorization":
+                        redirected.remove_header(header_name)
+        return redirected
 
 
 def derive_matches(video, item, season_pack=False):
@@ -422,9 +474,11 @@ def _release_info(item):
 
 
 def _absolute_url(path):
-    if str(path).startswith(("http://", "https://")):
-        return str(path)
-    return urllib.parse.urljoin(BASE_URL, str(path))
+    raw = str(path or "").strip()
+    parsed = urllib.parse.urlsplit(raw)
+    if parsed.scheme:
+        return _require_subx_url(raw)
+    return _require_subx_url(urllib.parse.urljoin(BASE_URL, raw))
 
 
 def _url_with_params(url, params):

@@ -1323,5 +1323,221 @@ class ZimukuAntiCaptchaCooldownTests(unittest.TestCase):
         self.assertTrue(verified[0].endswith(self.mod.string_to_hex("42168")))
 
 
+class ZimukuCrossTitleMergeTests(unittest.TestCase):
+    def setUp(self):
+        self.mod = _load_provider_module()
+
+    @staticmethod
+    def _inline_item(entry_title, rows):
+        tr_html = "".join(
+            f'<tr><td><a href="{href}" title="{name}">{name}</a></td>'
+            f'<td class="tac lang"><img src="/china.png" alt="简体中文字幕"></td></tr>'
+            for href, name in rows
+        )
+        return (
+            f'<div class="item"><p class="tt clearfix"><a href="/subs/1"><b>{entry_title}</b></a></p>'
+            f"<table><tbody>{tr_html}</tbody></table></div>"
+        ).encode("utf-8")
+
+    def test_merges_primary_and_complementary_latin_alternative_with_dedup_and_match_credit(self):
+        provider = self.mod.ZimukuProvider()
+        base = "https://zimuku.org"
+        cn_url = f"{base}/search?q=%E6%97%A0%E9%97%B4%E9%81%93+2002"
+        en_url = f"{base}/search?q=Infernal+Affairs+2002"
+        pages = {
+            cn_url: self._inline_item(
+                "无间道 (2002)",
+                [
+                    ("/detail/101.html", "无间道.2002.1080p.chs.srt"),
+                    ("/detail/102.html", "无间道.2002.中文字幕.srt"),
+                ],
+            ),
+            en_url: self._inline_item(
+                "Infernal Affairs (2002)",
+                [
+                    ("/detail/101.html", "Infernal.Affairs.2002.1080p.BluRay.chs.srt"),
+                    ("/detail/103.html", "Infernal.Affairs.2002.1080p.BluRay.x264.chs.srt"),
+                ],
+            ),
+        }
+        searched = []
+
+        def stub(url, timeout=30, referer=None, allow_redirects=True):
+            del timeout, referer, allow_redirects
+            searched.append(url)
+            if url not in pages:
+                raise AssertionError(f"unexpected search URL: {url}")
+            return self.mod.HttpResponse(200, pages[url], {}, url)
+
+        provider._http_get_response = stub
+        results = provider.search(
+            {
+                "kind": "movie",
+                "title": "无间道",
+                "year": 2002,
+                "source": "Blu-ray",
+                "alternative_titles": ["無間道", "Infernal Affairs", "Mou gaan dou"],
+            },
+            [{"alpha3": "zho"}],
+            {"request_delay_ms": 0},
+        )
+
+        # Prioritizes Latin alternative over Traditional Chinese and strictly caps at 2 title searches.
+        self.assertEqual(searched, [cn_url, en_url])
+        by_url = {item["provider_payload"]["detail_url"]: item for item in results}
+        self.assertEqual(
+            set(by_url),
+            {f"{base}/detail/101.html", f"{base}/detail/102.html", f"{base}/detail/103.html"},
+        )
+        # Overlap keeps the richer metadata including source match.
+        self.assertIn("source", by_url[f"{base}/detail/101.html"]["matches"])
+        for item in by_url.values():
+            self.assertIn("title", item["matches"])
+            self.assertIn("year", item["matches"])
+            self.assertEqual(item["score"], 90)
+
+    def test_ascii_primary_prioritizes_non_ascii_alternative(self):
+        provider = self.mod.ZimukuProvider()
+        base = "https://zimuku.org"
+        en_url = f"{base}/search?q=Infernal+Affairs+2002"
+        cn_url = f"{base}/search?q=%E6%97%A0%E9%97%B4%E9%81%93+2002"
+        pages = {
+            en_url: self._inline_item("Infernal Affairs (2002)", [("/detail/111.html", "Infernal.Affairs.2002.chs.srt")]),
+            cn_url: self._inline_item("无间道 (2002)", [("/detail/112.html", "无间道.2002.chs.srt")]),
+        }
+        searched = []
+
+        def stub(url, timeout=30, referer=None, allow_redirects=True):
+            del timeout, referer, allow_redirects
+            searched.append(url)
+            return self.mod.HttpResponse(200, pages[url], {}, url)
+
+        provider._http_get_response = stub
+        results = provider.search(
+            {
+                "kind": "movie",
+                "title": "Infernal Affairs",
+                "year": 2002,
+                "alternative_titles": ["Infernal Affairs I", "无间道"],
+            },
+            [{"alpha3": "zho"}],
+            {"request_delay_ms": 0},
+        )
+
+        self.assertEqual(searched, [en_url, cn_url])
+        self.assertEqual(len(results), 2)
+
+    def test_preserves_primary_results_when_complementary_search_rate_limits(self):
+        provider = self.mod.ZimukuProvider()
+        base = "https://zimuku.org"
+        cn_url = f"{base}/search?q=%E6%97%A0%E9%97%B4%E9%81%93+2002"
+        en_url = f"{base}/search?q=Infernal+Affairs+2002"
+        cn_html = self._inline_item("无间道 (2002)", [("/detail/201.html", "无间道.2002.chs.srt")])
+
+        def stub(url, timeout=30, referer=None, allow_redirects=True):
+            del timeout, referer, allow_redirects
+            if url == cn_url:
+                return self.mod.HttpResponse(200, cn_html, {}, url)
+            if url == en_url:
+                return self.mod.HttpResponse(429, b"rate limited", {}, url)
+            raise AssertionError(f"unexpected URL: {url}")
+
+        provider._http_get_response = stub
+        results = provider.search(
+            {
+                "kind": "movie",
+                "title": "无间道",
+                "year": 2002,
+                "alternative_titles": ["Infernal Affairs"],
+            },
+            [{"alpha3": "zho"}],
+            {"request_delay_ms": 0},
+        )
+
+        self.assertEqual([item["provider_payload"]["detail_url"] for item in results], [f"{base}/detail/201.html"])
+
+    def test_no_extra_request_when_no_distinct_alternative_title_exists(self):
+        provider = self.mod.ZimukuProvider()
+        base = "https://zimuku.org"
+        en_url = f"{base}/search?q=Infernal+Affairs+2002"
+        html_body = self._inline_item("Infernal Affairs (2002)", [("/detail/301.html", "Infernal.Affairs.2002.chs.srt")])
+        searched = []
+
+        def stub(url, timeout=30, referer=None, allow_redirects=True):
+            del timeout, referer, allow_redirects
+            searched.append(url)
+            return self.mod.HttpResponse(200, html_body, {}, url)
+
+        provider._http_get_response = stub
+        results = provider.search(
+            {
+                "kind": "movie",
+                "title": "Infernal Affairs",
+                "year": 2002,
+                "alternative_titles": ["infernal affairs", "Infernal Affairs!"],
+            },
+            [{"alpha3": "zho"}],
+            {"request_delay_ms": 0},
+        )
+
+        self.assertEqual(searched, [en_url])
+        self.assertEqual(len(results), 1)
+
+    def test_episode_complementary_search_awards_series_match_credit(self):
+        provider = self.mod.ZimukuProvider()
+        base = "https://zimuku.org"
+        cn_url = f"{base}/search?q=%E9%BB%91%E9%95%9C.S01"
+        en_url = f"{base}/search?q=Black+Mirror.S01"
+        pages = {
+            cn_url: self._inline_item("黑镜 第一季 (2011)", [("/detail/401.html", "黑镜.S01E01.1080p.chs.srt")]),
+            en_url: self._inline_item("Black Mirror (2011)", [("/detail/402.html", "Black.Mirror.S01E01.1080p.chs.srt")]),
+        }
+
+        def stub(url, timeout=30, referer=None, allow_redirects=True):
+            del timeout, referer, allow_redirects
+            return self.mod.HttpResponse(200, pages[url], {}, url)
+
+        provider._http_get_response = stub
+        results = provider.search(
+            {
+                "kind": "episode",
+                "series": "黑镜",
+                "season": 1,
+                "episode": 1,
+                "alternative_series": ["Black Mirror"],
+            },
+            [{"alpha3": "zho"}],
+            {"request_delay_ms": 0},
+        )
+
+        self.assertEqual(len(results), 2)
+        for item in results:
+            self.assertTrue({"series", "season", "episode"}.issubset(item["matches"]))
+            self.assertEqual(item["score"], 100)
+
+    def test_zero_result_fallback_is_bounded_for_many_alternatives(self):
+        provider = self.mod.ZimukuProvider()
+        searched = []
+
+        def stub(url, timeout=30, referer=None, allow_redirects=True):
+            del timeout, referer, allow_redirects
+            searched.append(url)
+            return self.mod.HttpResponse(200, b"<html></html>", {}, url)
+
+        provider._http_get_response = stub
+        results = provider.search(
+            {
+                "kind": "movie",
+                "title": "无间道",
+                "alternative_titles": [f"Alias {i}" for i in range(1, 9)],
+            },
+            [{"alpha3": "zho"}],
+            {"request_delay_ms": 0},
+        )
+
+        self.assertEqual(results, [])
+        self.assertEqual(len(searched), self.mod.MAX_FALLBACK_TITLE_SEARCHES)
+
+
 if __name__ == "__main__":
     unittest.main()

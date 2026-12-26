@@ -223,13 +223,13 @@ class BSPlayerTransportRetryTests(unittest.TestCase):
         self._http_errors = []
         # urllib and time are shared module singletons, so save and restore the
         # originals to avoid leaking the monkeypatch into other test cases.
-        self._orig_urlopen = self.mod.urllib.request.urlopen
+        self._orig_build_opener = self.mod.urllib.request.build_opener
         self._orig_sleep = self.mod.time.sleep
         # Make the backoff sleep a mockable no-op via the module-level time.sleep.
         self.mod.time.sleep = lambda seconds: self.sleeps.append(seconds)
 
     def tearDown(self):
-        self.mod.urllib.request.urlopen = self._orig_urlopen
+        self.mod.urllib.request.build_opener = self._orig_build_opener
         self.mod.time.sleep = self._orig_sleep
         # HTTPError keeps an internal tempfile open; close it to avoid noisy
         # ResourceWarning during garbage collection.
@@ -250,15 +250,16 @@ class BSPlayerTransportRetryTests(unittest.TestCase):
     def _patch_urlopen(self, side_effects):
         calls = {"count": 0}
 
-        def fake_urlopen(request, timeout=None):
-            index = calls["count"]
-            calls["count"] += 1
-            effect = side_effects[index]
-            if isinstance(effect, Exception):
-                raise effect
-            return _FakeResponse(effect)
+        class _Opener:
+            def open(self, request, timeout=None):
+                index = calls["count"]
+                calls["count"] += 1
+                effect = side_effects[index]
+                if isinstance(effect, Exception):
+                    raise effect
+                return _FakeResponse(effect)
 
-        self.mod.urllib.request.urlopen = fake_urlopen
+        self.mod.urllib.request.build_opener = lambda *_handlers: _Opener()
         return calls
 
     def test_retries_url_error_then_succeeds(self):
@@ -328,7 +329,7 @@ class BSPlayerTransportRetryTests(unittest.TestCase):
         client = self.mod.BSPlayerApiClient(api_url="http://s1.api.bsplayer-subtitles.com/v1.php")
         self._patch_urlopen([self._http_error(503), b"payload"])
 
-        self.assertEqual(client.get_bytes("http://download.test/file"), b"payload")
+        self.assertEqual(client.get_bytes("http://download.bsplayer-subtitles.com/file"), b"payload")
         self.assertEqual(len(self.sleeps), 1)
 
 

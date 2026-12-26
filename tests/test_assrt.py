@@ -2628,6 +2628,135 @@ class AssrtProviderTests(unittest.TestCase):
             ["BazarrProviderHub/1.0", "BazarrProviderHub/1.0", "Bazarr+/2.8.2"],
         )
 
+    def test_quota_safe_does_not_double_requests_when_primary_hits(self):
+        provider = self.mod.AssrtProvider()
+        queries = []
+
+        def stub(url, timeout=15, config=None):
+            del timeout, config
+            if "/user/quota" in url:
+                return QUOTA
+            queries.append(_query(url)["q"])
+            return {
+                "status": 0,
+                "sub": {
+                    "subs": [
+                        {
+                            "fileid": 91001,
+                            "sub_name": "无间道2002蓝光中字",
+                            "m_langn": ["langchs"],
+                        }
+                    ]
+                },
+            }
+
+        provider._http_get_json = stub
+        provider._sleep = lambda seconds: None
+        results = provider.search(
+            {
+                "kind": "movie",
+                "title": "无间道",
+                "year": 2002,
+                "alternative_titles": ["Infernal Affairs"],
+            },
+            [{"alpha3": "zho", "country_alpha2": "CN"}],
+            {"token": "secret-token"},
+        )
+
+        self.assertEqual(queries, ["无间道 2002"])
+        self.assertEqual(len(results), 1)
+        self.assertIn("title", results[0]["matches"])
+        self.assertEqual(results[0]["score"], 95)
+
+    def test_zero_result_fallback_prioritizes_latin_alternative_and_awards_match_credit(self):
+        provider = self.mod.AssrtProvider()
+        queries = []
+        responses = iter([
+            {"status": 0, "sub": {"subs": {}}},
+            {
+                "status": 0,
+                "sub": {
+                    "subs": [
+                        {
+                            "fileid": 91002,
+                            "sub_name": "Infernal.Affairs.2002.1080p.BluRay",
+                            "m_langn": ["langchs"],
+                        }
+                    ]
+                },
+            },
+        ])
+
+        def stub(url, timeout=15, config=None):
+            del timeout, config
+            if "/user/quota" in url:
+                return QUOTA
+            queries.append(_query(url)["q"])
+            return next(responses)
+
+        provider._http_get_json = stub
+        provider._sleep = lambda seconds: None
+        results = provider.search(
+            {
+                "kind": "movie",
+                "title": "无间道",
+                "year": 2002,
+                "alternative_titles": ["無間道", "Infernal Affairs", "Mou gaan dou"],
+            },
+            [{"alpha3": "zho", "country_alpha2": "CN"}],
+            {"token": "secret-token"},
+        )
+
+        self.assertEqual(queries, ["无间道 2002", "Infernal Affairs 2002"])
+        self.assertEqual([item["provider_payload"]["subtitle_id"] for item in results], ["91002"])
+        self.assertIn("title", results[0]["matches"])
+        self.assertIn("year", results[0]["matches"])
+        self.assertEqual(results[0]["score"], 95)
+
+    def test_episode_zero_result_fallback_prioritizes_latin_alternative_series(self):
+        provider = self.mod.AssrtProvider()
+        queries = []
+        responses = iter([
+            {"status": 0, "sub": {"subs": {}}},
+            {
+                "status": 0,
+                "sub": {
+                    "subs": [
+                        {
+                            "fileid": 91003,
+                            "sub_name": "Black.Mirror.S01E01.1080p.WEB-DL",
+                            "m_langn": ["langchs"],
+                        }
+                    ]
+                },
+            },
+        ])
+
+        def stub(url, timeout=15, config=None):
+            del timeout, config
+            if "/user/quota" in url:
+                return QUOTA
+            queries.append(_query(url)["q"])
+            return next(responses)
+
+        provider._http_get_json = stub
+        provider._sleep = lambda seconds: None
+        results = provider.search(
+            {
+                "kind": "episode",
+                "series": "黑镜",
+                "season": 1,
+                "episode": 1,
+                "alternative_series": ["黑鏡", "Black Mirror"],
+            },
+            [{"alpha3": "zho", "country_alpha2": "CN"}],
+            {"token": "secret-token"},
+        )
+
+        self.assertEqual(queries, ["黑镜 S01E01", "Black Mirror S01E01"])
+        self.assertTrue({"series", "season", "episode"}.issubset(results[0]["matches"]))
+        self.assertEqual(results[0]["score"], 95)
+
 
 if __name__ == "__main__":
     unittest.main()

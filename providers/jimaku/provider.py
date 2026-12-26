@@ -366,6 +366,7 @@ class JimakuProvider:
         url = payload.get("url")
         if not url:
             raise ValueError("jimaku download requires url")
+        url = _require_jimaku_url(url)
         body = self._http_get(url, config=config)
         return _download_payload(body, payload)
 
@@ -456,14 +457,17 @@ class JimakuProvider:
     def _http_get(self, url, config=None, api=False):
         api_key = _require_config(config)
         full_url = urllib.parse.urljoin(f"{BASE_URL}/", url) if api else url
+        full_url = _require_jimaku_url(full_url)
         headers = {
-            "Authorization": api_key,
             "User-Agent": USER_AGENT,
         }
+        if api or _is_jimaku_api_url(full_url):
+            headers["Authorization"] = api_key
         request = urllib.request.Request(full_url, headers=headers)
+        opener = urllib.request.build_opener(_JimakuRedirectHandler())
         for attempt in range(RATE_LIMIT_RETRIES):
             try:
-                with urllib.request.urlopen(request, timeout=HTTP_TIMEOUT_SECONDS) as response:
+                with opener.open(request, timeout=HTTP_TIMEOUT_SECONDS) as response:
                     return response.read()
             except urllib.error.HTTPError as error:
                 if error.code == 429 and attempt < RATE_LIMIT_RETRIES - 1:
@@ -474,6 +478,57 @@ class JimakuProvider:
                     raise PermissionError("jimaku API key is unauthorized") from error
                 raise
         raise RuntimeError("jimaku rate limit retry loop exited unexpectedly")
+
+
+def _jimaku_url_parts(url):
+    try:
+        parts = urllib.parse.urlsplit(str(url or ""))
+        port = parts.port
+    except ValueError:
+        return None
+    host = (parts.hostname or "").lower()
+    if (
+        parts.scheme.lower() != "https"
+        or port not in (None, 443)
+        or parts.username is not None
+        or parts.password is not None
+        or not (host == "jimaku.cc" or host.endswith(".jimaku.cc"))
+    ):
+        return None
+    return parts
+
+
+def _require_jimaku_url(url):
+    if _jimaku_url_parts(url) is None:
+        raise ValueError("jimaku URL must use https://jimaku.cc")
+    return str(url)
+
+
+def _is_jimaku_api_url(url):
+    parts = _jimaku_url_parts(url)
+    return bool(
+        parts is not None
+        and (parts.hostname or "").lower() == "jimaku.cc"
+        and (parts.path == "/api" or parts.path.startswith("/api/"))
+    )
+
+
+class _JimakuRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follow HTTPS redirects only within jimaku.cc and strip auth off the API host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        _require_jimaku_url(resolved)
+        redirected = super().redirect_request(req, fp, code, msg, headers, resolved)
+        if redirected is not None and (
+            not _is_jimaku_api_url(resolved)
+            or (urllib.parse.urlsplit(req.full_url).hostname or "").lower()
+            != (urllib.parse.urlsplit(resolved).hostname or "").lower()
+        ):
+            for header_name in list(redirected.headers):
+                if header_name.lower() == "authorization":
+                    redirected.remove_header(header_name)
+        return redirected
 
 
 def _rate_limit_delay(error):

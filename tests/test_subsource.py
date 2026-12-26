@@ -1555,5 +1555,230 @@ class SubSourceTransportRetryTests(unittest.TestCase):
         ctx.exception.__cause__.close()
 
 
+class SubSourceAlternativeTitleAndImdbTests(unittest.TestCase):
+    def setUp(self):
+        self.mod = _load_provider_module()
+
+    @staticmethod
+    def _subtitle(sub_id=8801, release="Infernal.Affairs.2002.1080p.BluRay.x264", lang="English"):
+        return {
+            "subtitleId": sub_id,
+            "language": lang,
+            "link": f"/subtitles/infernal-affairs/{lang.lower()}/{sub_id}",
+            "releaseInfo": [release],
+            "commentary": "",
+            "hearingImpaired": False,
+            "foreignParts": False,
+            "contributors": _contributors(),
+            "uploaderId": 20,
+        }
+
+    def test_imdb_lookup_accepts_localized_title_with_matching_imdb_id(self):
+        provider = self.mod.SubSourceProvider()
+        calls = []
+
+        def stub(path, params, config):
+            del config
+            calls.append((path, dict(params)))
+            if path == "movies/search" and params["searchType"] == "imdb":
+                return {
+                    "data": [
+                        {
+                            "movieId": 338564,
+                            "title": "Infernal Affairs",
+                            "releaseYear": 2002,
+                            "imdbId": "tt0338564",
+                        }
+                    ]
+                }
+            if path == "subtitles":
+                self.assertEqual(params["movieId"], 338564)
+                return {"success": True, "data": [self._subtitle()]}
+            raise AssertionError(f"unexpected call: {path} {params}")
+
+        provider._http_get_json = stub
+        results = provider.search(
+            {
+                "kind": "movie",
+                "title": "无间道",
+                "year": 2002,
+                "imdb_id": "tt0338564",
+                "tmdb_id": "10775",
+            },
+            [{"alpha3": "eng"}],
+            {"api_key": "test-key"},
+        )
+
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0], ("movies/search", {"searchType": "imdb", "imdb": "tt0338564"}))
+        self.assertEqual(len(results), 1)
+        self.assertIn("title", results[0]["matches"])
+        self.assertIn("imdb_id", results[0]["matches"])
+
+    def test_imdb_lookup_accepts_single_result_without_echoed_imdb_for_localized_title(self):
+        provider = self.mod.SubSourceProvider()
+        calls = []
+
+        def stub(path, params, config):
+            del config
+            calls.append((path, dict(params)))
+            if path == "movies/search" and params["searchType"] == "imdb":
+                return {
+                    "data": [
+                        {"movieId": 338564, "title": "Infernal Affairs", "releaseYear": 2002}
+                    ]
+                }
+            if path == "subtitles":
+                return {"success": True, "data": [self._subtitle()]}
+            raise AssertionError(f"unexpected call: {path} {params}")
+
+        provider._http_get_json = stub
+        results = provider.search(
+            {"kind": "movie", "title": "无间道", "year": 2002, "imdb_id": "tt0338564"},
+            [{"alpha3": "eng"}],
+            {"api_key": "test-key"},
+        )
+
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(results), 1)
+        self.assertIn("imdb_id", results[0]["matches"])
+        self.assertIn("title", results[0]["matches"])
+
+    def test_imdb_lookup_rejects_mismatched_returned_imdb_id_and_falls_back_to_alt_title(self):
+        provider = self.mod.SubSourceProvider()
+        calls = []
+
+        def stub(path, params, config):
+            del config
+            calls.append((path, dict(params)))
+            if path == "movies/search" and params["searchType"] == "imdb":
+                return {
+                    "data": [
+                        {
+                            "movieId": 999999,
+                            "title": "Infernal Affairs",
+                            "releaseYear": 2002,
+                            "imdbId": "tt9999999",
+                        }
+                    ]
+                }
+            if path == "movies/search" and params.get("q") == "无间道":
+                return {"data": []}
+            if path == "movies/search" and params.get("q") == "infernal affairs":
+                return {
+                    "data": [
+                        {
+                            "movieId": 338564,
+                            "title": "Infernal Affairs",
+                            "releaseYear": 2002,
+                            "imdbId": "tt0338564",
+                        }
+                    ]
+                }
+            if path == "subtitles":
+                self.assertEqual(params["movieId"], 338564)
+                return {"success": True, "data": [self._subtitle()]}
+            raise AssertionError(f"unexpected call: {path} {params}")
+
+        provider._http_get_json = stub
+        results = provider.search(
+            {
+                "kind": "movie",
+                "title": "无间道",
+                "alternative_titles": ["Infernal Affairs"],
+                "year": 2002,
+                "imdb_id": "tt0338564",
+                "tmdb_id": "10775",
+            },
+            [{"alpha3": "eng"}],
+            {"api_key": "test-key"},
+        )
+
+        self.assertEqual(
+            [params for path, params in calls if path == "movies/search"],
+            [
+                {"searchType": "imdb", "imdb": "tt0338564"},
+                {"searchType": "text", "q": "无间道"},
+                {"searchType": "text", "q": "infernal affairs"},
+            ],
+        )
+        self.assertEqual(len(results), 1)
+        self.assertIn("title", results[0]["matches"])
+        self.assertNotIn("imdb_id", results[0]["matches"])
+
+    def test_episode_alternative_series_fallback_is_bounded_and_stops_on_hit(self):
+        provider = self.mod.SubSourceProvider()
+        calls = []
+
+        def stub(path, params, config):
+            del config
+            calls.append((path, dict(params)))
+            if path == "movies/search":
+                if params.get("q") == "infernal affairs":
+                    return {
+                        "data": [
+                            {"movieId": 4401, "title": "Infernal Affairs", "releaseYear": 2016}
+                        ]
+                    }
+                return {"data": []}
+            if path == "subtitles":
+                return {
+                    "success": True,
+                    "data": [self._subtitle(sub_id=8802, release="Infernal.Affairs.S01E02.1080p")],
+                }
+            raise AssertionError(f"unexpected call: {path} {params}")
+
+        provider._http_get_json = stub
+        results = provider.search(
+            {
+                "kind": "episode",
+                "series": "无间道",
+                "alternative_series": ["無間道", "Infernal Affairs", "Unused Alias", "Extra 4", "Extra 5"],
+                "year": 2016,
+                "season": 1,
+                "episode": 2,
+            },
+            [{"alpha3": "eng"}],
+            {"api_key": "test-key"},
+        )
+
+        search_queries = [params["q"] for path, params in calls if path == "movies/search"]
+        self.assertEqual(search_queries, ["无间道", "infernal affairs"])
+        self.assertEqual(len(results), 1)
+        self.assertIn("series", results[0]["matches"])
+        self.assertIn("season", results[0]["matches"])
+        self.assertIn("episode", results[0]["matches"])
+
+    def test_text_fallback_rejects_wrong_year_and_bounds_queries(self):
+        provider = self.mod.SubSourceProvider()
+        calls = []
+
+        def stub(path, params, config):
+            del config
+            calls.append((path, dict(params)))
+            if path == "movies/search":
+                return {
+                    "data": [
+                        {"movieId": 555, "title": "Infernal Affairs", "releaseYear": 2020}
+                    ]
+                }
+            raise AssertionError(f"unexpected call: {path} {params}")
+
+        provider._http_get_json = stub
+        results = provider.search(
+            {
+                "kind": "movie",
+                "title": "无间道",
+                "alternative_titles": ["Infernal Affairs", "Alias 2", "Alias 3", "Alias 4", "Alias 5"],
+                "year": 2002,
+            },
+            [{"alpha3": "eng"}],
+            {"api_key": "test-key"},
+        )
+
+        self.assertEqual(results, [])
+        self.assertEqual(len(calls), self.mod.MAX_TITLE_SEARCH_QUERIES)
+
+
 if __name__ == "__main__":
     unittest.main()

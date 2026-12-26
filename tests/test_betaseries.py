@@ -575,12 +575,13 @@ class BetaSeriesProviderTests(unittest.TestCase):
             def read(self):
                 return b"{}"
 
-        def fake_urlopen(request, timeout=None):
-            del timeout
-            seen.append(request.get_header("User-agent"))
-            return _FakeResp()
+        class _FakeOpener:
+            def open(self, request, timeout=None):
+                del timeout
+                seen.append(request.get_header("User-agent"))
+                return _FakeResp()
 
-        with mock.patch.object(self.mod.urllib.request, "urlopen", side_effect=fake_urlopen):
+        with mock.patch.object(self.mod.urllib.request, "build_opener", return_value=_FakeOpener()):
             with mock.patch.dict(os.environ, {}, clear=False):
                 os.environ.pop("SZ_USER_AGENT", None)
                 provider._http_get_bytes("https://api.betaseries.com/episodes/display")

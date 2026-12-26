@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "02c88c614f846e603d5f8640b6ef9bc9ed919dd768508fcb841494007a828aab",
+  "bundle_sha256": "59605e1f578b0600dc1b4d379045a9623f6affb6ee1118cb294fc8f0d772ed7d",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -20,7 +20,7 @@
       },
       "verify_ssl": {
         "default": true,
-        "description": "Verify TLS certificates when connecting to subf2m.co and download hosts.",
+        "description": "Deprecated compatibility setting. TLS certificate verification is always enforced.",
         "title": "Verify SSL",
         "type": "boolean"
       }
@@ -42,7 +42,7 @@
   "entry_class": "SubF2MProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "43779133cc8b15d0d7f3c962202c2f244a471e8edb8b6ac08ac59a50db5ed949"
+    "provider.py": "7f74c98a03221c295abf021c0ec308bf668fdf29bfc665dce788b02e3d2f1ecd"
   },
   "languages": [
     "ara",
@@ -95,5 +95,5 @@
     "movie",
     "episode"
   ],
-  "version": "0.1.8"
+  "version": "0.1.10"
 }

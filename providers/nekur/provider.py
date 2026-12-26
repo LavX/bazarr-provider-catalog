@@ -112,6 +112,33 @@ def derive_matches(video, item, searched_title=None):
     return matches
 
 
+def _require_nekur_url(url):
+    try:
+        parts = urllib.parse.urlsplit(str(url or ""))
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError("nekur URL must use https://subtitri.nekur.net") from exc
+    host = (parts.hostname or "").lower()
+    if (
+        parts.scheme.lower() != "https"
+        or port not in (None, 443)
+        or parts.username is not None
+        or parts.password is not None
+        or not (host == "nekur.net" or host.endswith(".nekur.net"))
+    ):
+        raise ValueError("nekur URL must use https://subtitri.nekur.net")
+    return str(url)
+
+
+class _NekurRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follow HTTPS redirects only within nekur.net."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        _require_nekur_url(resolved)
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
 class NekurProvider:
     def __init__(self):
         self._user_agent = ua_generator.generate(
@@ -120,11 +147,12 @@ class NekurProvider:
             browser=("firefox", "chrome"),
             options=Options(latest_versions=True),
         ).text
+        self._opener = urllib.request.build_opener(_NekurRedirectHandler())
 
     def _http_post_search(self, title, timeout=HTTP_TIMEOUT_SECONDS):
         data = urllib.parse.urlencode({"ajax": "1", "sSearch": title}).encode("utf-8")
         request = urllib.request.Request(
-            SEARCH_URL,
+            _require_nekur_url(SEARCH_URL),
             data=data,
             headers={
                 "User-Agent": self._user_agent,
@@ -136,7 +164,7 @@ class NekurProvider:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            with self._opener.open(request, timeout=timeout) as response:
                 return response.read()
         except urllib.error.HTTPError as error:
             body = error.read()
@@ -145,6 +173,7 @@ class NekurProvider:
             raise
 
     def _http_get(self, url, timeout=HTTP_TIMEOUT_SECONDS):
+        url = _require_nekur_url(url)
         request = urllib.request.Request(
             url,
             headers={
@@ -153,7 +182,7 @@ class NekurProvider:
                 "Accept": "*/*",
             },
         )
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with self._opener.open(request, timeout=timeout) as response:
             return response.read(), _headers_to_dict(response.headers)
 
     def search(self, video, languages, config):

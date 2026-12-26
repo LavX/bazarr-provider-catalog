@@ -1,6 +1,6 @@
 # GreekSubs.pro Provider Notes
 
-GreekSubs.pro is a Greek-only movie and episode subtitle site. It is not the same site as GreekSubs.net, which the [`greeksubs`](greeksubs.md) provider covers.
+GreekSubs.pro is a Greek-only movie and episode subtitle site. It is not the same site as GreekSubs.net, which the [`greeksubs`](greeksubsnet.md) provider covers.
 
 ## Access
 

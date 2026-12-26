@@ -54,6 +54,7 @@ RETRY_BACKOFF_MAX_SECONDS = 8.0
 MAX_INLINE_RATE_LIMIT_WAIT_SECONDS = 60
 RETRY_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 MAX_SUBTITLE_PAGES = 50
+MAX_TITLE_SEARCH_QUERIES = 4
 
 TITLE_CACHE_TTL_SECONDS = 12 * 3600
 QUERY_CACHE_TTL_SECONDS = 10 * 60
@@ -508,26 +509,70 @@ def _require_api_key(config):
     return api_key
 
 
-def _candidate_titles(video):
+def _normalize_imdb_id(value):
+    text = _clean_text(value).lower()
+    if text.startswith("tt"):
+        text = text[2:]
+    text = text.lstrip("0")
+    return text if text.isdigit() else None
+
+
+def _result_imdb_id(result):
+    if not isinstance(result, dict):
+        return None
+    for key in ("imdb_id", "imdbId", "imdb"):
+        normalized = _normalize_imdb_id(result.get(key))
+        if normalized:
+            return normalized
+    return None
+
+
+def _ordered_candidate_titles(video, limit=None):
     video = video or {}
-    titles = set()
     if video.get("kind") == "episode":
-        if video.get("series"):
-            titles.add(_clean_text(video.get("series")).lower())
-        for key in ("alternative_series", "alternative_titles"):
-            for title in video.get(key) or []:
-                if title:
-                    titles.add(_clean_text(title).lower())
+        primary = _clean_text(video.get("series"))
+        alt_series = video.get("alternative_series")
+        alt_titles = video.get("alternative_titles")
+        raw_alts = (
+            (list(alt_series) if isinstance(alt_series, (list, tuple, set)) else [])
+            + (list(alt_titles) if isinstance(alt_titles, (list, tuple, set)) else [])
+        )
     else:
-        if video.get("title"):
-            titles.add(_clean_text(video.get("title")).lower())
-        for title in video.get("alternative_titles") or []:
-            if title:
-                titles.add(_clean_text(title).lower())
-    return titles
+        primary = _clean_text(video.get("title"))
+        alt_titles = video.get("alternative_titles")
+        raw_alts = list(alt_titles) if isinstance(alt_titles, (list, tuple, set)) else []
+
+    ordered = []
+    seen = set()
+    if primary:
+        ordered.append(primary)
+        seen.add(primary.casefold())
+
+    alts = []
+    for raw in raw_alts:
+        cleaned = _clean_text(raw)
+        key = cleaned.casefold()
+        if cleaned and key not in seen:
+            seen.add(key)
+            alts.append(cleaned)
+    alts.sort(key=lambda item: not any("a" <= ch.lower() <= "z" for ch in item))
+    ordered.extend(alts)
+    return ordered[:limit] if limit is not None else ordered
+
+
+def _candidate_titles(video):
+    return {title.lower() for title in _ordered_candidate_titles(video)}
 
 
 def _result_matches_video_title(result, video):
+    video = video or {}
+    expected_imdb = _normalize_imdb_id(
+        video.get("series_imdb_id") if video.get("kind") == "episode" else video.get("imdb_id")
+    )
+    returned_imdb = _result_imdb_id(result)
+    if expected_imdb and returned_imdb and returned_imdb != expected_imdb:
+        return False
+
     titles = _candidate_titles(video)
     if not titles:
         return False
@@ -537,33 +582,57 @@ def _result_matches_video_title(result, video):
         result_titles.add(alternate)
     if not any(title and (title in item or item in title) for title in titles for item in result_titles if item):
         return False
-    video_year = _coerce_int((video or {}).get("year"))
+    video_year = _coerce_int(video.get("year"))
     result_year = _coerce_int(result.get("releaseYear"))
     return video_year is None or result_year is None or video_year == result_year
+
+
+def _select_imdb_title_result(results, requested_imdb, video):
+    raw_items = [item for item in (results or []) if isinstance(item, dict)]
+    if not raw_items:
+        return None
+    wanted = _normalize_imdb_id(requested_imdb)
+    compatible = []
+    for item in raw_items:
+        returned = _result_imdb_id(item)
+        if wanted and returned and returned != wanted:
+            continue
+        if item.get("movieId") is None:
+            continue
+        if wanted and returned == wanted:
+            return item
+        compatible.append(item)
+    for item in compatible:
+        if _result_matches_video_title(item, video):
+            return item
+    # Single exact IMDb lookup hit with no conflicting IMDb ID: accept even when
+    # video.title is localized and differs from SubSource's English catalog title.
+    if len(raw_items) == 1 and len(compatible) == 1:
+        return compatible[0]
+    return None
 
 
 def _title_search_params(video):
     video = video or {}
     kind = video.get("kind")
     if kind == "episode":
-        title = _clean_text(video.get("series"))
         imdb_id = _clean_text(video.get("series_imdb_id"))
     elif kind == "movie":
-        title = _clean_text(video.get("title"))
         imdb_id = _clean_text(video.get("imdb_id"))
     else:
         return []
 
     params = []
+    season = video.get("season") if kind == "episode" else None
     if imdb_id:
         imdb = {"searchType": "imdb", "imdb": imdb_id}
-        if kind == "episode" and video.get("season") is not None:
-            imdb["season"] = video.get("season")
+        if season is not None:
+            imdb["season"] = season
         params.append(imdb)
-    if title:
+    for title in _ordered_candidate_titles(video, limit=MAX_TITLE_SEARCH_QUERIES):
         text = {"searchType": "text", "q": title.lower()}
-        if kind == "episode" and video.get("season") is not None:
-            text["season"] = video.get("season")
+        if season is not None:
+            text["season"] = season
         params.append(text)
     return params
 
@@ -1126,12 +1195,19 @@ class SubSourceProvider:
                 self._http_get_json("movies/search", params, config),
                 f"a title search for {title_label or 'unknown title'}",
             )
-            for result in data.get("data") or []:
+            items = data.get("data") or []
+            if params.get("searchType") == "imdb":
+                selected = _select_imdb_title_result(items, params.get("imdb"), video)
+                if selected is not None:
+                    found = (selected.get("movieId"), True)
+                    self._title_cache.set(cache_key, found, TITLE_CACHE_TTL_SECONDS)
+                    return found
+                continue
+            for result in items:
                 if _result_matches_video_title(result, video):
                     movie_id = result.get("movieId")
                     if movie_id is not None:
-                        matched_imdb = params.get("searchType") == "imdb"
-                        found = (movie_id, matched_imdb)
+                        found = (movie_id, False)
                         self._title_cache.set(cache_key, found, TITLE_CACHE_TTL_SECONDS)
                         return found
         # A title that was not found is never cached so later additions are discovered.

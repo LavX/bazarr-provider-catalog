@@ -217,7 +217,7 @@ class FansubsProviderSearchTests(unittest.TestCase):
 
         self.assertEqual(len(results), 1)
         self.assertEqual(calls, ["Devil May Cry", "Devil May Cry"])
-        sleep.assert_called_once_with(5)
+        sleep.assert_called_once_with(2.0)
 
 
 class FansubsProviderDownloadTests(unittest.TestCase):
