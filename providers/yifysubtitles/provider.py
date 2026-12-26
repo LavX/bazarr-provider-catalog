@@ -20,53 +20,103 @@ PROVIDER_ID = "yifysubtitles"
 BASE_URL = "https://yifysubtitles.ch"
 HOME_URL = f"{BASE_URL}/"
 HTTP_TIMEOUT_SECONDS = 15
+# The site intermittently answers a page that exists with a 5xx and serves it
+# normally a moment later. One retry keeps that from failing the whole search.
+TRANSIENT_HTTP_STATUSES = frozenset({500, 502, 503, 504})
+RETRY_DELAY_SECONDS = 1
 SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".sub", ".vtt")
+ARCHIVE_SIGNATURES = (b"PK\x03\x04", b"Rar!\x1a\x07", b"7z\xbc\xaf\x27\x1c")
 
 logger = logging.getLogger(__name__)
 
 # Maps the YIFY language label to (alpha3, alpha2, country_alpha2). The country
-# marker keeps Brazilian Portuguese ("por" + "BR") distinct from plain
-# Portuguese, mirroring the upstream yifysubtitles language table.
+# marker keeps the variants Bazarr requests separately distinct from the plain
+# language: Brazilian Portuguese (BR), Latin American Spanish (MX) and
+# Traditional Chinese (TW). Labels are compared without case or punctuation, so
+# "Spanish (Spain)" also covers "spanish_spain". Labels naming two languages
+# ("English/ German", "Chinese Bilingual"), and those with no unambiguous Bazarr
+# language ("gaelician", "Manipuri", "Chinese (Cantonese)"), are left out.
 LANGUAGE_NAMES = {
+    "Abkhazian": ("abk", "ab", None),
     "Albanian": ("sqi", "sq", None),
     "Arabic": ("ara", "ar", None),
+    "Armenian": ("hye", "hy", None),
+    "Azerbaijani": ("aze", "az", None),
+    "Basque": ("eus", "eu", None),
+    "Belarusian": ("bel", "be", None),
     "Bengali": ("ben", "bn", None),
+    "Big 5 code": ("zho", "zh", "TW"),
+    "Bosnian": ("bos", "bs", None),
     "Brazilian Portuguese": ("por", "pt", "BR"),
     "Brazillian Portuguese": ("por", "pt", "BR"),
     "Bulgarian": ("bul", "bg", None),
+    "Burmese": ("mya", "my", None),
+    "Cambodian/Khmer": ("khm", "km", None),
+    "Catalan": ("cat", "ca", None),
     "Chinese": ("zho", "zh", None),
+    "Chinese (Simplified)": ("zho", "zh", None),
+    "Chinese (Traditional)": ("zho", "zh", "TW"),
     "Chinese BG code": ("zho", "zh", None),
-    "Big 5 code": ("zho", "zh", None),
     "Croatian": ("hrv", "hr", None),
     "Czech": ("ces", "cs", None),
     "Danish": ("dan", "da", None),
     "Dutch": ("nld", "nl", None),
     "English": ("eng", "en", None),
+    "Esperanto": ("epo", "eo", None),
+    "Estonian": ("est", "et", None),
     "Farsi/Persian": ("fas", "fa", None),
+    "Filipino": ("tgl", "tl", None),
     "Finnish": ("fin", "fi", None),
     "French": ("fra", "fr", None),
+    "French (Canada)": ("fra", "fr", None),
+    "French (France)": ("fra", "fr", None),
+    "Georgian": ("kat", "ka", None),
     "German": ("deu", "de", None),
     "Greek": ("ell", "el", None),
+    "Greenlandic": ("kal", "kl", None),
     "Hebrew": ("heb", "he", None),
+    "Hindi": ("hin", "hi", None),
     "Hungarian": ("hun", "hu", None),
+    "Icelandic": ("isl", "is", None),
     "Indonesian": ("ind", "id", None),
     "Italian": ("ita", "it", None),
     "Japanese": ("jpn", "ja", None),
+    "Kannada": ("kan", "kn", None),
+    "Kazakh": ("kaz", "kk", None),
+    "Khmer": ("khm", "km", None),
     "Korean": ("kor", "ko", None),
+    "Kurdish": ("kur", "ku", None),
+    "Latvian": ("lav", "lv", None),
     "Lithuanian": ("lit", "lt", None),
     "Macedonian": ("mkd", "mk", None),
     "Malay": ("msa", "ms", None),
+    "Malayalam": ("mal", "ml", None),
+    "Mongolian": ("mon", "mn", None),
+    "Nepali": ("nep", "ne", None),
     "Norwegian": ("nor", "no", None),
+    "Pashto": ("pus", "ps", None),
     "Polish": ("pol", "pl", None),
     "Portuguese": ("por", "pt", None),
+    "Punjabi": ("pan", "pa", None),
     "Romanian": ("ron", "ro", None),
     "Russian": ("rus", "ru", None),
     "Serbian": ("srp", "sr", None),
+    "Sinhala": ("sin", "si", None),
+    "Slovak": ("slk", "sk", None),
     "Slovenian": ("slv", "sl", None),
+    "Somali": ("som", "so", None),
     "Spanish": ("spa", "es", None),
+    "Spanish (Latin America)": ("spa", "es", "MX"),
+    "Spanish (Spain)": ("spa", "es", None),
+    "Sundanese": ("sun", "su", None),
+    "Swahili": ("swa", "sw", None),
     "Swedish": ("swe", "sv", None),
+    "Tagalog": ("tgl", "tl", None),
+    "Tamil": ("tam", "ta", None),
+    "Telugu": ("tel", "te", None),
     "Thai": ("tha", "th", None),
     "Turkish": ("tur", "tr", None),
+    "Ukrainian": ("ukr", "uk", None),
     "Urdu": ("urd", "ur", None),
     "Vietnamese": ("vie", "vi", None),
 }
@@ -139,7 +189,9 @@ def _parse_movie_row(match):
         logger.debug("Skipping YIFY subtitle with unsupported language %r", language_name)
         return None
     link_attrs, link_body = link_entry
-    page_url = _absolute_url(link_attrs.get("href"))
+    # The site links rows labelled "farsi_persian" or "brazilian_portuguese" with
+    # that underscore in the URL, which answers 404. The page is at the hyphen form.
+    page_url = _absolute_url(link_attrs.get("href")).replace("_", "-")
     if not subtitle_id:
         id_match = re.search(r"-(\d+)$", page_url)
         subtitle_id = id_match.group(1) if id_match else hashlib.sha1(page_url.encode("utf-8")).hexdigest()[:12]
@@ -224,6 +276,8 @@ def extract_download(body, payload=None):
         }
     if _looks_like_html(body):
         raise ValueError("yifysubtitles download returned HTML instead of a ZIP archive")
+    if body.startswith(ARCHIVE_SIGNATURES):
+        raise ValueError("yifysubtitles download returned a damaged or unsupported archive")
     return _content_payload(body, _format_from_filename(filename))
 
 
@@ -297,6 +351,17 @@ class YifySubtitlesProvider:
         if referer:
             headers["Referer"] = referer
         request = urllib.request.Request(url, headers=headers)
+        try:
+            return self._read(request, timeout)
+        except urllib.error.HTTPError as error:
+            if error.code not in TRANSIENT_HTTP_STATUSES:
+                raise
+            error.close()
+            logger.debug("YIFY answered HTTP %s for %s, retrying once", error.code, url)
+        time.sleep(RETRY_DELAY_SECONDS)
+        return self._read(request, timeout)
+
+    def _read(self, request, timeout):
         with self._opener.open(request, timeout=timeout) as response:
             return response.read()
 
@@ -306,10 +371,11 @@ class YifySubtitlesProvider:
         if video.get("kind") != "movie" or not video.get("imdb_id"):
             return []
         requested = _requested_languages(languages)
-        if not requested:
+        imdb_id = _imdb_id(video.get("imdb_id"))
+        if not requested or not imdb_id:
             return []
         _sleep(config)
-        movie_url = f"{BASE_URL}/movie-imdb/{_imdb_id(video.get('imdb_id'))}"
+        movie_url = f"{BASE_URL}/movie-imdb/{imdb_id}"
         try:
             rows = parse_movie_page(self._http_get(movie_url, referer=HOME_URL))
         except urllib.error.HTTPError as error:
@@ -410,7 +476,7 @@ def _score(matches, row):
         "resolution": 10,
         "source": 10,
     }
-    return min(100, score + sum(weights[name] for name in matches if name in weights))
+    return max(0, min(100, score + sum(weights[name] for name in matches if name in weights)))
 
 
 def _requested_languages(languages):
@@ -452,13 +518,20 @@ def _alpha3_for_language(language):
 
 
 def _release_text(fragment):
-    text = _strip_tags(fragment)
-    return re.sub(r"^subtitle\s+", "", text, flags=re.I).strip()
+    """Return the row's release names, one per line.
+
+    A row lists every release it fits, separated by <br>. The host matches each
+    line of release_info on its own, so joining them into one line would lose
+    some of those matches.
+    """
+    lines = [_strip_tags(part) for part in _BR_RE.split(fragment or "")]
+    lines[0] = re.sub(r"^subtitle(?:\s+|$)", "", lines[0], flags=re.I)
+    return "\n".join(dict.fromkeys(line for line in lines if line))
 
 
 def _rating(row_html):
     text = _strip_tags(row_html)
-    match = re.search(r"(?<!\d)(\d{1,3})(?!\d)", text)
+    match = re.search(r"(?<![\d-])(-?\d{1,3})(?!\d)", text)
     return int(match.group(1)) if match else 0
 
 
@@ -506,7 +579,8 @@ def _source_matches(source, text):
     if not source:
         return False
     if source in ("web", "webdl", "web dl", "web-dl"):
-        return any(token in normalized for token in ("web dl", "web-dl", "webrip", "web rip", "web"))
+        # At the start of a word only: "Cobweb" is a title, not a source.
+        return re.search(r"\bweb", normalized) is not None
     if source in ("bluray", "blu ray", "bdrip", "brrip"):
         return any(token in normalized for token in ("bluray", "blu ray", "bdrip", "brrip", "bd rip"))
     return source in normalized
@@ -561,7 +635,7 @@ def _is_supported_subtitle_name(name):
 
 def _looks_like_html(body):
     sample = (body or b"").lstrip()[:1024].lower()
-    return sample.startswith(b"<!doctype html") or sample.startswith(b"<html") or b"<body" in sample
+    return sample.startswith(b"<!doctype html") or b"<html" in sample or b"<body" in sample
 
 
 def _attrs(fragment):
