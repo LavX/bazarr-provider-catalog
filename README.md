@@ -23,7 +23,7 @@ If you run **Bazarr+ alongside Sonarr / Radarr / Plex / Jellyfin / Emby**, insta
 | [`animesubinfo`](providers/animesubinfo/) | 0.1.5 | Scrapes [AnimeSub.info](http://animesub.info) for Polish anime movie and episode subtitles. Direct subtitle files and ZIP packages are supported. |
 | [`animetosho`](providers/animetosho/) | 0.1.8 | Archive-only provider using [AnimeTosho](https://animetosho.org) JSON feeds to find embedded subtitle attachments for older anime episodes by AniDB episode id. New torrent ingestion stopped on May 9, 2026. No login or API key. |
 | [`animetosho_xyz`](providers/animetosho_xyz/) | 0.1.4 | Searches the separate AnimeTosho JSON feeds for embedded anime episode subtitles. No login or API key. |
-| [`assrt`](providers/assrt/) | 0.1.10 | Searches the [Assrt](https://assrt.net) API for Chinese and English movie and episode subtitles. Requires an API token. |
+| [`assrt`](providers/assrt/) | 0.1.11 | Searches the [Assrt](https://assrt.net) API for Chinese and English movie and episode subtitles. Requires an API token. |
 | [`autotranslate`](providers/autotranslate/) | 0.1.0 | Translates an available local subtitle file or embedded subtitle track using Bazarr+'s active Translation engine over the host translation bridge. |
 | [`avistaz`](providers/avistaz/) | 0.1.7 | Uses [AvistaZ](https://avistaz.to) release pages from Sonarr or Radarr history to download attached subtitles. Requires session cookies. |
 | [`bayflix`](providers/bayflix/) | 0.1.0 | Searches the [Bayflix](https://bayflix.sb) Bulgarian subtitle JSON API for movie and episode subtitles and hands ZIP, RAR, and 7z downloads to Bazarr for extraction. No login or API key. |
@@ -63,7 +63,7 @@ If you run **Bazarr+ alongside Sonarr / Radarr / Plex / Jellyfin / Emby**, insta
 | [`subf2m`](providers/subf2m/) | 0.1.10 | Scrapes [SubF2M](https://subf2m.co) for movie and episode subtitle ZIP files in 30+ languages. Configurable User-Agent and SSL verification. Resolves titles through their slug when the site's search endpoint is unavailable, and answers empty for titles the site carries without subtitles in the wanted languages. |
 | [`subs4free`](providers/subs4free/) | 0.2.1 | Scrapes [Subs4Free](https://www.subs4free.info) for Greek and English movie subtitles. No login or API key. |
 | [`subs4series`](providers/subs4series/) | 0.3.3 | Scrapes [Subs4Series](https://www.subs4series.com) for Greek and English episode subtitles, season packs included. Uses ai-cloudscraper with inline Anubis solving, optional FlareSolverr fallback, and download gates solved through the Bazarr+ captcha service or optional captcha helper settings. |
-| [`subhd`](providers/subhd/) | 0.1.9 | Scrapes [SubHD.tv](https://subhd.tv) for Chinese-first movie and episode subtitles with multilingual releases. No login or API key. |
+| [`subhd`](providers/subhd/) | 0.1.10 | Scrapes [SubHD.tv](https://subhd.tv) for Chinese-first movie and episode subtitles with multilingual releases. No login or API key. |
 | [`subsarr`](providers/subsarr/) | 0.1.4 | Connects to a self-hosted [Subsarr](https://github.com/slimcdk/subsarr) API for Subscene-style movie and episode subtitles. Requires a Base URL. |
 | [`subsdump`](providers/subsdump/) | 0.1.1 | Uses a self-hosted [SubsDump](https://github.com/D3lphi3r/SubsDump) JSON API for movie and episode subtitles in 70+ languages, including Brazilian Portuguese. Requires a base URL; an optional API key is sent when the instance uses one. |
 | [`subsource`](providers/subsource/) | 0.1.8 | Uses the official [SubSource](https://subsource.net) API for movie and episode subtitles, with bounded retries for short rate-limit resets. API key required. |
@@ -92,7 +92,7 @@ If you run **Bazarr+ alongside Sonarr / Radarr / Plex / Jellyfin / Emby**, insta
 | [`whisperai`](providers/whisperai/) | 0.1.3 | Generates subtitles through a user-supplied Whisper web service by extracting local audio with ffmpeg. Requires endpoint configuration. |
 | [`workflow_provider`](providers/workflow_provider/) | 0.1.0 | Fallback subtitle provider that matches and runs workflows from installed workflow plugins over the host plugin broker. |
 | [`yifysubtitles`](providers/yifysubtitles/) | 0.1.7 | Scrapes [YIFYSubtitles](https://yifysubtitles.ch) for movie subtitles in broad multilingual coverage. No login or API key. |
-| [`zimuku`](providers/zimuku/) | 0.1.14 | Scrapes [Zimuku](https://zimuku.org) for Chinese and English movie and episode subtitles. Includes native Yunsuo image verification with optional helper fallback. |
+| [`zimuku`](providers/zimuku/) | 0.1.15 | Scrapes [Zimuku](https://zimuku.org) for Chinese and English movie and episode subtitles. Includes native Yunsuo image verification with optional helper fallback. |
 | [`smoke`](providers/smoke/) | 0.2.0 | Deterministic no-network fixture for install / worker sanity checks. Not a real subtitle source. |
 | [`titulky`](providers/titulky/) | 0.1.8 | Scrapes [Titulky.com](https://premium.titulky.com) for Czech and Slovak movie and episode subtitles. VIP login required. |
 
