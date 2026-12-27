@@ -788,7 +788,11 @@ class Subs4FreeAnubisTests(unittest.TestCase):
 
         provider._fetch = fetch
         with self.assertRaises(self.mod.ServiceUnavailable):
-            provider._http_get("https://www.subs4series.com/includes/anti-block.php")
+            provider._open_with_anubis(
+                lambda: self.mod.urllib.request.Request("https://www.subs4series.com/includes/anti-block.php"),
+                "https://www.subs4series.com/includes/anti-block.php",
+                15,
+            )
         self.assertIs(provider._cookie_jar, jar)
 
     def test_failed_gate_on_another_subs4free_host_keeps_the_site_identity(self):
@@ -1147,6 +1151,9 @@ class Subs4FreeDeadlineTransportTests(unittest.TestCase):
         self.thread.start()
         self.addCleanup(self._close_server)
         self.base = f"http://127.0.0.1:{server.server_port}"
+        patcher = mock.patch.object(self.mod, "_check_subs4free_url", side_effect=lambda url: url)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def _close_server(self):
         self.server.stop_trickle.set()
@@ -1182,6 +1189,45 @@ class Subs4FreeDeadlineTransportTests(unittest.TestCase):
                 provider._http_get(self.base + "/body")
         self.assertEqual(
             [thread for thread in threading.enumerate() if thread.name == "subs4free-deadline"], []
+        )
+
+    def test_hardening_anubis_url_redirect_7z_and_forced_hidden_filtering(self):
+        mod = _load_provider_module()
+        provider = mod.Subs4FreeProvider()
+        for bad in ("file:///etc/passwd", "http://www.subs4free.info/x", "https://evil.example/x"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    provider.download({"detail_url": bad}, {"alpha3": "ell"}, {})
+        guard = mod._Subs4FreeRedirectGuard()
+        req = mod.urllib.request.Request("https://www.subs4free.info/getSub.php")
+        with self.assertRaises(ValueError):
+            guard.redirect_request(req, None, 302, "Found", {}, "https://evil.example/steal")
+
+        # Anubis PoW difficulty cap and metarefresh same-origin check
+        with self.assertRaises(mod.ServiceUnavailable):
+            mod._solve_pow("seed", 9)
+        meta_html = b'<meta http-equiv="refresh" content="0; url=https://evil.example/.within.website/pass">'
+        with self.assertRaises(ValueError):
+            provider._solve_anubis(
+                "https://www.subs4free.info/.within.website/",
+                "https://www.subs4free.info/",
+                meta_html,
+                5,
+                time.monotonic() + 5,
+            )
+
+        # 7z magic returned as archive_b64
+        seven_z = b"7z\xbc\xaf\x27\x1c" + b"\x00" * 16
+        res = mod.extract_download(seven_z, {"episode": None})
+        self.assertEqual(base64.b64decode(res["archive_b64"]), seven_z)
+
+        # Forced, __MACOSX, backslash-hidden excluded; forced-only rejected
+        forced_only = _zip_body_members(["__MACOSX/Movie.srt", "sub\\.hidden.srt", "Movie.forced.srt"])
+        with self.assertRaises(ValueError):
+            mod.extract_download(forced_only, {"release_info": "Movie"})
+        self.assertEqual(
+            provider.search({"kind": "movie", "title": "Inception"}, [{"alpha3": "ell", "forced": True}, {"alpha3": "eng", "hi": True}], {}),
+            [],
         )
 
 

@@ -6,12 +6,14 @@ import html
 import io
 import os
 import re
+import stat
 import time
 import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+import zlib
 
 import ua_generator
 from ua_generator.options import Options
@@ -20,6 +22,11 @@ PROVIDER_ID = "nekur"
 BASE_URL = "https://subtitri.nekur.net"
 SEARCH_URL = f"{BASE_URL}/modules/Subtitles.php"
 HTTP_TIMEOUT_SECONDS = 10
+MAX_SEARCH_BYTES = 8 * 1024 * 1024
+MAX_DOWNLOAD_BYTES = 32 * 1024 * 1024
+MAX_ARCHIVE_MEMBERS = 5000
+MAX_MEMBER_BYTES = 16 * 1024 * 1024
+MAX_ARCHIVE_TOTAL_BYTES = 64 * 1024 * 1024
 SUPPORTED_LANGUAGES = {"lav": "lv"}
 LANGUAGE_ALIASES = {"lv": "lav", "lva": "lav", "lva-lv": "lav"}
 SUBTITLE_EXTENSIONS = (".srt", ".sub", ".ssa", ".ass", ".vtt")
@@ -100,7 +107,8 @@ def derive_matches(video, item, searched_title=None):
             matches.append("year")
     except (TypeError, ValueError):
         pass
-    if _normalize_imdb((video or {}).get("imdb_id")) == _normalize_imdb(item.get("imdb_id")):
+    video_imdb = _normalize_imdb((video or {}).get("imdb_id"))
+    if video_imdb and video_imdb == _normalize_imdb(item.get("imdb_id")):
         matches.append("imdb_id")
     source = _normalize_release((video or {}).get("source"))
     notes = _normalize_release(item.get("notes"))
@@ -135,7 +143,12 @@ class _NekurRedirectHandler(urllib.request.HTTPRedirectHandler):
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
-        _require_nekur_url(resolved)
+        try:
+            _require_nekur_url(resolved)
+        except ValueError:
+            if fp is not None:
+                fp.close()
+            raise
         return super().redirect_request(req, fp, code, msg, headers, resolved)
 
 
@@ -165,11 +178,17 @@ class NekurProvider:
         )
         try:
             with self._opener.open(request, timeout=timeout) as response:
-                return response.read()
-        except urllib.error.HTTPError as error:
-            body = error.read()
-            if error.code >= 500 and body:
+                body = response.read(MAX_SEARCH_BYTES + 1)
+                if len(body) > MAX_SEARCH_BYTES:
+                    raise ValueError("nekur search response exceeded size limit")
                 return body
+        except urllib.error.HTTPError as error:
+            try:
+                body = error.read(MAX_SEARCH_BYTES + 1)[:MAX_SEARCH_BYTES]
+                if error.code >= 500 and body:
+                    return body
+            finally:
+                error.close()
             raise
 
     def _http_get(self, url, timeout=HTTP_TIMEOUT_SECONDS):
@@ -182,8 +201,15 @@ class NekurProvider:
                 "Accept": "*/*",
             },
         )
-        with self._opener.open(request, timeout=timeout) as response:
-            return response.read(), _headers_to_dict(response.headers)
+        try:
+            with self._opener.open(request, timeout=timeout) as response:
+                body = response.read(MAX_DOWNLOAD_BYTES + 1)
+                if len(body) > MAX_DOWNLOAD_BYTES:
+                    raise ValueError("nekur download exceeded size limit")
+                return body, _headers_to_dict(response.headers)
+        except urllib.error.HTTPError as error:
+            error.close()
+            raise
 
     def search(self, video, languages, config):
         if (video or {}).get("kind") != "movie":
@@ -293,11 +319,12 @@ def extract_download(body, filename="", payload=None):
         # back to the host, which lists it, picks the member by episode, and detects
         # encoding via Subtitle.normalize(). RAR is not stdlib-listable (and bundling
         # rarfile/py7zz is banned), so a multipart rar also falls back to the host here.
-        return {
+        result = {
             "archive_b64": base64.b64encode(body).decode("ascii"),
             "archive_sha256": hashlib.sha256(body).hexdigest(),
             "episode": payload.get("episode"),
         }
+        return result
     # Direct (non-archive) subtitle: trust the real filename extension, then fall
     # back to sniffing the body so a valid .srt/.sub is not rejected just because
     # the synthetic ".zip" filename carried no usable extension.
@@ -308,7 +335,11 @@ def extract_download(body, filename="", payload=None):
 
 
 def _is_archive_body(body):
-    return _is_rar_archive(body) or zipfile.is_zipfile(io.BytesIO(body or b""))
+    return (
+        _is_rar_archive(body)
+        or (bool(body) and body.startswith(b"7z\xbc\xaf\x27\x1c"))
+        or zipfile.is_zipfile(io.BytesIO(body or b""))
+    )
 
 
 def _multipart_content(body, payload):
@@ -316,16 +347,40 @@ def _multipart_content(body, payload):
     # Listing only (no host-banned rar/7z libs). Returns None when the archive is not a
     # listable zip, holds no multipart set, or a single file scores better than the
     # multipart group, so the caller falls back to the host archive path.
-    if _is_rar_archive(body) or not zipfile.is_zipfile(io.BytesIO(body)):
+    if _is_rar_archive(body) or (bool(body) and body.startswith(b"7z\xbc\xaf\x27\x1c")) or not zipfile.is_zipfile(io.BytesIO(body)):
         return None
+    wants_forced = bool((payload or {}).get("forced"))
     with zipfile.ZipFile(io.BytesIO(body)) as archive:
-        names = [
+        infos = archive.infolist()
+        if len(infos) > MAX_ARCHIVE_MEMBERS:
+            raise ValueError("nekur archive contains too many members")
+        declared_total = 0
+        for info in infos:
+            if stat.S_ISLNK(info.external_attr >> 16):
+                raise ValueError("nekur archive contains a symbolic link")
+            if info.file_size > MAX_MEMBER_BYTES:
+                raise ValueError("nekur archive member exceeds size limit")
+            declared_total += info.file_size
+            if declared_total > MAX_ARCHIVE_TOTAL_BYTES:
+                raise ValueError("nekur archive exceeds uncompressed size limit")
+        visible = [
             name
             for name in archive.namelist()
             if _subtitle_extension(name) and not _is_sidecar(name)
         ]
+        names = visible if wants_forced else [name for name in visible if not _is_forced_member(name)]
+        skipped_forced = len(names) < len(visible)
+        if skipped_forced and not names:
+            raise ValueError("nekur archive contains only forced subtitles")
         multipart = _multipart_subset(names, payload)
         if not multipart:
+            if skipped_forced:
+                chosen = max(names, key=lambda item: _subtitle_file_score(item, payload))
+                return {
+                    "archive_b64": base64.b64encode(body).decode("ascii"),
+                    "archive_sha256": hashlib.sha256(body).hexdigest(),
+                    "member": chosen,
+                }
             return None
         # Only prefer the multipart set when it scores at least as well as the best single
         # file; otherwise a stray CD1/CD2 pair would shadow a better-matching single sub,
@@ -335,15 +390,34 @@ def _multipart_content(body, payload):
         )
         if _group_score(multipart, payload) < best_single_score:
             return None
-        content = b"\n\n".join(archive.read(name) for name in multipart)
+        chunks = []
+        total_read = 0
+        for name in multipart:
+            limit = min(MAX_MEMBER_BYTES, MAX_DOWNLOAD_BYTES - total_read)
+            try:
+                with archive.open(name, "r") as handle:
+                    part = handle.read(limit + 1)
+            except (zipfile.BadZipFile, zlib.error, RuntimeError, OSError) as exc:
+                raise ValueError("nekur archive member could not be extracted") from exc
+            if len(part) > limit:
+                raise ValueError("nekur multipart subtitle exceeds size limit")
+            total_read += len(part)
+            chunks.append(part)
+        content = b"\n\n".join(chunks)
     return _content_payload(content, _subtitle_extension(multipart[0]) or "srt")
 
 
 def _is_sidecar(name):
-    parts = name.replace("\\", "/").split("/")
-    if any(part == "__MACOSX" for part in parts):
+    norm = str(name or "").replace("\\", "/")
+    if not norm or norm.endswith("/"):
         return True
-    return os.path.basename(name).startswith("._")
+    parts = [part for part in norm.split("/") if part]
+    return any(part == "__MACOSX" or part.startswith(".") for part in parts)
+
+
+def _is_forced_member(name):
+    clean = str(name or "").replace("\\", "/")
+    return bool(re.search(r"(?:^|/)forced(?:subs?)?(?=/|$)|[._\-\s\[(]forced(?:subs?)?(?:$|[._\-\s\])])", clean.rsplit(".", 1)[0], re.I))
 
 
 def _group_score(names, payload):
@@ -408,6 +482,8 @@ def _multipart_key(name):
 
 def _requests_latvian(languages):
     for language in languages or []:
+        if isinstance(language, dict) and (language.get("forced") or language.get("hi")):
+            continue
         if _alpha3_for_language(language) == "lav":
             return True
     return False
@@ -547,9 +623,12 @@ def _alpha3_for_language(language):
 
 
 def _sleep(config):
-    delay_ms = (config or {}).get("request_delay_ms", 0) or 0
+    try:
+        delay_ms = int((config or {}).get("request_delay_ms") or 0)
+    except (TypeError, ValueError):
+        delay_ms = 0
     if delay_ms > 0:
-        time.sleep(min(int(delay_ms), 5000) / 1000.0)
+        time.sleep(min(delay_ms, 5000) / 1000.0)
 
 
 def _strip_tags(value):

@@ -48,6 +48,11 @@ USER_AGENT = (
     "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 BazarrProviderHub"
 )
 HTTP_TIMEOUT_SECONDS = 15
+MAX_DOWNLOAD_BYTES = 32 * 1024 * 1024
+MAX_ERROR_BYTES = 2 * 1024 * 1024
+MAX_POW_DIFFICULTY = 8
+MAX_POW_ITERATIONS = 2_000_000
+MAX_ANUBIS_DELAY_SECONDS = 30
 # One site call, an Anubis solve included, stays well inside the host's 120 s worker timeout,
 # as in subs4free. Running out aborts the call with ServiceUnavailable; it is never retried.
 SITE_CALL_BUDGET_SECONDS = 60
@@ -92,6 +97,7 @@ _ANCHOR_RE = re.compile(r"<a\b[^>]*>", re.I | re.S)
 _FORM_RE = re.compile(r"<form\b[^>]*>", re.I | re.S)
 _WS_RE = re.compile(r"\s+")
 _NON_ALNUM_RE = re.compile(r"[\W_]+", re.UNICODE)
+_FORCED_SUB_RE = re.compile(r"(?:^|/)forced(?:subs?)?(?=/|$)|[._\-\s\[(]forced(?:subs?)?(?:$|[._\-\s\])])", re.I)
 # These run on _normalize()d text, where punctuation is a space: "S02-Ep01" reads "s02 ep01".
 # An episode number may run into a word, "S01E01The One" or "S01E0Preview", but not into a
 # resolution: "S02E720p" gives no episode.
@@ -503,7 +509,11 @@ def pick_pack_member(members, payload):
     several seasons, where an episode number alone could take another season's subtitle.
     """
     payload = payload or {}
-    candidates = [name for name in members or () if _is_subtitle_member(name)]
+    wants_forced = bool(payload.get("forced"))
+    candidates = [
+        name for name in members or ()
+        if _is_subtitle_member(name, allow_forced=wants_forced)
+    ]
     if not candidates:
         return None, "reject"
     season, episode = _safe_int(payload.get("season")), _safe_int(payload.get("episode"))
@@ -523,35 +533,49 @@ def pick_pack_member(members, payload):
     return None, "defer"
 
 
-def _is_subtitle_member(name):
-    return not name.endswith("/") and bool(_subtitle_extension(name)) and not name.rsplit("/", 1)[-1].startswith(".")
+def _is_subtitle_member(name, allow_forced=False):
+    clean = str(name or "").replace("\\", "/")
+    if not clean or clean.endswith("/") or not _subtitle_extension(clean):
+        return False
+    if any(seg == "__MACOSX" or seg.startswith(".") for seg in clean.split("/") if seg):
+        return False
+    return allow_forced or not _FORCED_SUB_RE.search(clean.rsplit(".", 1)[0])
 
 
-def _zip_subtitle_members(body):
+def _zip_subtitle_members(body, allow_forced=False):
     with zipfile.ZipFile(io.BytesIO(body)) as archive:
         return [
             name
             for name in archive.namelist()
-            if _is_subtitle_member(name)
+            if _is_subtitle_member(name, allow_forced=allow_forced)
         ]
 
 
+def _is_7z_archive(body):
+    return bool(body) and body.startswith(b"7z\xbc\xaf\x27\x1c")
+
+
 def _is_archive_body(body):
-    return _is_rar_archive(body) or zipfile.is_zipfile(io.BytesIO(body or b""))
+    return _is_rar_archive(body) or _is_7z_archive(body) or zipfile.is_zipfile(io.BytesIO(body or b""))
 
 
 def _select_release_member(body, payload):
     # Pin the zip member matching the scored release_info, reproducing the old
     # select_subtitle_file() intent: choose the filename whose tokens overlap the
     # provider's release_info. Listing only, no extraction or decoding: the host reads the
-    # named member and runs chardet. Returns None for rar (not stdlib-listable), a single
+    # named member and runs chardet. Returns None for rar/7z (not stdlib-listable), a single
     # member (nothing to disambiguate), the requested episode being absent, or no unique
     # overlap winner, so the caller falls back to host-side episode selection.
     payload = payload or {}
-    if _is_rar_archive(body) or not zipfile.is_zipfile(io.BytesIO(body)):
+    if _is_rar_archive(body) or _is_7z_archive(body) or not zipfile.is_zipfile(io.BytesIO(body)):
         return None
-    members = _zip_subtitle_members(body)
-    if len(members) < 2:
+    wants_forced = bool(payload.get("forced"))
+    all_subs = _zip_subtitle_members(body, allow_forced=True)
+    members = [name for name in all_subs if _is_subtitle_member(name, allow_forced=wants_forced)]
+    skipped_forced = len(members) < len(all_subs)
+    if skipped_forced and not members:
+        raise ValueError("subs4series archive contains only forced subtitles")
+    if len(members) < 2 and not skipped_forced:
         return None  # a lone member: the host's episode pick already lands here
     # Narrow to the requested episode first. The host can do this too, but a season pack or
     # a multi-release zip leaves it guessing among several matches.
@@ -568,9 +592,13 @@ def _select_release_member(body, payload):
                 return episode_pool[0]
             pool = episode_pool
         elif any(_member_has_episode_marker(name) for name in members):
-            # Episode markers present but none matches the requested one: pinning a member
-            # from another episode would hard-fail the host download, so defer.
+            # Episode markers present but none matches the requested one: when forced
+            # members were removed, deferring would expose the forced subtitle to the host.
+            if skipped_forced:
+                raise ValueError("subs4series archive has no non-forced subtitle for requested episode")
             return None
+    if len(pool) == 1 and skipped_forced:
+        return pool[0]
     if len(pool) < 2:
         return None  # a single candidate: host episode selection already lands here
     # Score by release_info token overlap, then pin only a unique winner with a positive
@@ -781,12 +809,95 @@ def compute_score(video, item, show_matched=False, season_pack=False):
     return 40
 
 
+def _check_subs4series_url(url):
+    u = urllib.parse.urlparse(str(url or ""))
+    if u.scheme.lower() != "https" or u.netloc.lower() not in (
+        "subs4series.com", "www.subs4series.com", "subs4series.com:443", "www.subs4series.com:443"
+    ):
+        raise ValueError("subs4series URL must target https://www.subs4series.com")
+    return str(url)
+
+
+def _check_service_endpoint(url, label):
+    u = urllib.parse.urlparse(str(url or ""))
+    sch = u.scheme.lower()
+    if sch not in {"http", "https"} or not u.hostname:
+        raise ValueError(f"{label} must use http or https")
+    return (sch, u.hostname.lower(), u.port or (443 if sch == "https" else 80))
+
+
+class _Subs4SeriesRedirectGuard(urllib.request.HTTPRedirectHandler):
+    def __init__(self, expected_origin=None):
+        self._origin = expected_origin
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        try:
+            if self._origin is not None:
+                if _check_service_endpoint(target, "subs4series redirect") != self._origin:
+                    raise ValueError("subs4series service redirect left origin")
+            else:
+                req_origin = _check_service_endpoint(req.full_url, "subs4series request")
+                if req_origin[1] in {"subs4series.com", "www.subs4series.com"}:
+                    _check_subs4series_url(target)
+                elif _check_service_endpoint(target, "subs4series redirect") != req_origin:
+                    raise ValueError("subs4series redirect left origin")
+        except ValueError:
+            if fp is not None:
+                fp.close()
+            raise
+        return super().redirect_request(req, fp, code, msg, headers, target)
+
+
+def _session_request(session, method, url, validator, headers=None, data=None, timeout=HTTP_TIMEOUT_SECONDS, max_hops=5):
+    current = validator(url)
+    verb = method.upper()
+    body_data = data
+    req_headers = dict(headers) if headers is not None else None
+    for _ in range(max_hops + 1):
+        kwargs = {"timeout": timeout, "allow_redirects": False}
+        if req_headers is not None:
+            kwargs["headers"] = req_headers
+        if verb == "POST":
+            kwargs["data"] = body_data
+        fn = getattr(session, verb.lower())
+        try:
+            resp = fn(current, **kwargs)
+        except TypeError as exc:
+            if "allow_redirects" not in str(exc):
+                raise
+            kwargs.pop("allow_redirects", None)
+            resp = fn(current, **kwargs)
+        if getattr(resp, "cookies", None) and hasattr(session, "cookies"):
+            session.cookies.update(resp.cookies)
+        status = getattr(resp, "status_code", 0)
+        location = _normalize_headers(getattr(resp, "headers", None)).get("location")
+        if status in (301, 302, 303, 307, 308) and location:
+            close_fn = getattr(resp, "close", None)
+            if callable(close_fn):
+                close_fn()
+            current = validator(urllib.parse.urljoin(current, location))
+            if verb == "POST" and status in (301, 302, 303):
+                verb = "GET"
+                body_data = None
+                if req_headers is not None:
+                    req_headers = {k: v for k, v in req_headers.items() if k.lower() != "content-type"}
+            continue
+        landed = str(getattr(resp, "url", current) or current)
+        validator(landed)
+        return resp
+    raise ValueError("subs4series exceeded maximum redirects")
+
+
 class Subs4SeriesProvider:
     def __init__(self):
         self._user_agent = _new_user_agent()
         self._cookie_jar = CookieJar()
         self._opener = urllib.request.build_opener(
-            urllib.request.HTTPCookieProcessor(self._cookie_jar), _WatchedHTTPHandler, _WatchedHTTPSHandler
+            urllib.request.HTTPCookieProcessor(self._cookie_jar),
+            _Subs4SeriesRedirectGuard(),
+            _WatchedHTTPHandler,
+            _WatchedHTTPSHandler,
         )
         self._scraper = None
         self._scraper_initialized = False
@@ -797,7 +908,11 @@ class Subs4SeriesProvider:
         video = video or {}
         if video.get("kind") != "episode":
             return []
-        requested = {_alpha3_for_language(language) for language in languages or []}
+        requested = {
+            _alpha3_for_language(language)
+            for language in languages or []
+            if not (isinstance(language, dict) and (language.get("forced") or language.get("hi")))
+        }
         requested = {language for language in requested if language in SUPPORTED_LANGUAGES}
         if not requested:
             return []
@@ -950,6 +1065,7 @@ class Subs4SeriesProvider:
         detail_url = provider_payload.get("detail_url")
         if not detail_url:
             raise ValueError("subs4series detail_url missing from provider payload")
+        detail_url = _check_subs4series_url(detail_url)
         page_link = provider_payload.get("page_link")
         getsub_url, gate_body = self._open_getsub(detail_url, page_link, config)
         # The getSub page normally answers with the archive itself.
@@ -995,7 +1111,9 @@ class Subs4SeriesProvider:
         try:
             download_body = self._http_post(post_url, data, referer=getsub_url)
         except urllib.error.HTTPError as error:
-            if error.code == 403:
+            status = error.code
+            error.close()
+            if status == 403:
                 raise RuntimeError("subs4series captcha expired waiting to be solved") from error
             raise
         return extract_download(download_body, provider_payload)
@@ -1101,6 +1219,7 @@ class Subs4SeriesProvider:
         solver_url = _coerce_text(config.get("captcha_solver_url"))
         if not solver_url:
             return None
+        _check_service_endpoint(solver_url, "subs4series captcha_solver_url")
         payload = {
             "provider": PROVIDER_ID,
             "site_key": site_key,
@@ -1113,17 +1232,24 @@ class Subs4SeriesProvider:
         token = _coerce_text(config.get("captcha_solver_token"))
         if token:
             headers["Authorization"] = f"Bearer {token}"
-        body = self._raw_request(solver_url, method="POST", data=json.dumps(payload).encode("utf-8"), headers=headers, timeout=timeout)
+        try:
+            body = self._raw_request(solver_url, method="POST", data=json.dumps(payload).encode("utf-8"), headers=headers, timeout=timeout)
+        except urllib.error.HTTPError as error:
+            error.close()
+            raise
         try:
             response = json.loads(body.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as error:
             raise ValueError("subs4series captcha solver returned invalid JSON") from error
+        if not isinstance(response, dict):
+            raise ValueError("subs4series captcha solver returned invalid JSON")
         for key in ("response", "token", "captcha_response", "gRecaptchaResponse", "g-recaptcha-response"):
             if response.get(key):
                 return str(response[key])
         return None
 
     def _http_get(self, url, timeout=HTTP_TIMEOUT_SECONDS, referer=None, config=None):
+        url = _check_subs4series_url(url)
         deadline = time.monotonic() + SITE_CALL_BUDGET_SECONDS
         with _site_call(deadline):
             return self._get_with_budget(url, timeout, referer, config, deadline)
@@ -1133,22 +1259,34 @@ class Subs4SeriesProvider:
         scraper = _watch_scraper(self._get_scraper())
         if scraper is not None:
             try:
-                response = scraper.get(url, headers=headers, timeout=timeout)
+                response = _session_request(scraper, "GET", url, _check_subs4series_url, headers=headers, timeout=timeout)
             except Exception as error:
                 if _flaresolverr_url(config) and _is_cloudflare_exception(error):
                     return self._flaresolverr_get(url, timeout, config)
                 raise
+            landed_url = str(getattr(response, "url", url) or url)
             body = getattr(response, "content", None)
             if body is None:
                 body = str(getattr(response, "text", "")).encode("utf-8")
-            if is_anubis_challenge(getattr(response, "url", ""), getattr(response, "status_code", 0)) or _has_anubis_challenge_body(body):
-                solved = solve_anubis_challenge(scraper, response.url, timeout=timeout, deadline=deadline)
+            if len(body) > MAX_DOWNLOAD_BYTES:
+                raise ValueError("subs4series response exceeded size limit")
+            if is_anubis_challenge(landed_url, getattr(response, "status_code", 0)) or _has_anubis_challenge_body(body):
+                solved = solve_anubis_challenge(scraper, landed_url, timeout=timeout, deadline=deadline)
                 if not solved:
                     raise CloudflareBlockedError("subs4series Anubis challenge could not be solved")
-                response = scraper.get(url, headers=headers, timeout=_request_timeout(timeout, deadline, "resource_refetch"))
+                response = _session_request(
+                    scraper,
+                    "GET",
+                    url,
+                    _check_subs4series_url,
+                    headers=headers,
+                    timeout=_request_timeout(timeout, deadline, "resource_refetch"),
+                )
                 body = getattr(response, "content", None)
                 if body is None:
                     body = str(getattr(response, "text", "")).encode("utf-8")
+                if len(body) > MAX_DOWNLOAD_BYTES:
+                    raise ValueError("subs4series response exceeded size limit")
             if _is_cloudflare_challenge(getattr(response, "status_code", 0), getattr(response, "headers", {}) or {}, body):
                 if _flaresolverr_url(config):
                     return self._flaresolverr_get(url, timeout, config)
@@ -1161,7 +1299,7 @@ class Subs4SeriesProvider:
             return self._raw_request(url, method="GET", headers=headers, timeout=timeout)
         except urllib.error.HTTPError as error:
             try:
-                body = error.read()
+                body = error.read(MAX_ERROR_BYTES + 1)[:MAX_ERROR_BYTES]
                 if _is_cloudflare_challenge(error.code, error.headers, body) and _flaresolverr_url(config):
                     return self._flaresolverr_get(url, timeout, config)
                 raise
@@ -1169,20 +1307,34 @@ class Subs4SeriesProvider:
                 error.close()
 
     def _http_post(self, url, data, timeout=HTTP_TIMEOUT_SECONDS, referer=None):
+        url = _check_subs4series_url(url)
         headers = _browser_headers(referer, self._flaresolverr_user_agent or self._user_agent, self._flaresolverr_cookies)
         headers["Content-Type"] = "application/x-www-form-urlencoded"
         encoded = urllib.parse.urlencode(data or {}).encode("utf-8")
         scraper = self._get_scraper()
         if scraper is not None:
-            response = scraper.post(url, data=data, headers=headers, timeout=timeout, allow_redirects=True)
+            response = _session_request(scraper, "POST", url, _check_subs4series_url, headers=headers, data=data, timeout=timeout)
             response.raise_for_status()
-            return response.content
+            body = response.content
+            if len(body) > MAX_DOWNLOAD_BYTES:
+                raise ValueError("subs4series download exceeded size limit")
+            return body
         return self._raw_request(url, method="POST", data=encoded, headers=headers, timeout=timeout)
 
     def _raw_request(self, url, method="GET", data=None, headers=None, timeout=HTTP_TIMEOUT_SECONDS):
-        request = urllib.request.Request(url, data=data, headers=headers or {}, method=method)
-        with self._opener.open(request, timeout=timeout) as response:
-            return response.read()
+        origin = _check_service_endpoint(url, "subs4series URL")
+        request_headers = headers or {}
+        opener = (
+            urllib.request.build_opener(_Subs4SeriesRedirectGuard(expected_origin=origin))
+            if any(k.lower() == "authorization" for k in request_headers)
+            else self._opener
+        )
+        request = urllib.request.Request(url, data=data, headers=request_headers, method=method)
+        with opener.open(request, timeout=timeout) as response:
+            body = response.read(MAX_DOWNLOAD_BYTES + 1)
+            if len(body) > MAX_DOWNLOAD_BYTES:
+                raise ValueError("subs4series response exceeded size limit")
+            return body
 
     def _flaresolverr_get(self, url, timeout, config):
         endpoint = _flaresolverr_url(config)
@@ -1190,6 +1342,8 @@ class Subs4SeriesProvider:
             raise CloudflareBlockedError(
                 "subs4series hit a Cloudflare block and no FlareSolverr URL is configured"
             )
+        _check_service_endpoint(endpoint, "subs4series flaresolverr_url")
+        url = _check_subs4series_url(url)
         timeout_ms = _flaresolverr_timeout_ms(config)
         payload = {
             "cmd": "request.get",
@@ -1209,7 +1363,12 @@ class Subs4SeriesProvider:
         )
         try:
             with self._opener.open(request, timeout=timeout_ms / 1000 + 2) as response:
-                response_body = response.read()
+                response_body = response.read(MAX_DOWNLOAD_BYTES + 1)
+                if len(response_body) > MAX_DOWNLOAD_BYTES:
+                    raise ValueError("subs4series FlareSolverr response exceeded size limit")
+        except urllib.error.HTTPError as error:
+            error.close()
+            raise CloudflareBlockedError(f"subs4series FlareSolverr request failed: {error}") from error
         except Exception as error:
             raise CloudflareBlockedError(f"subs4series FlareSolverr request failed: {error}") from error
 
@@ -1217,11 +1376,15 @@ class Subs4SeriesProvider:
             payload = json.loads(response_body.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as error:
             raise CloudflareBlockedError("subs4series FlareSolverr returned invalid JSON") from error
+        if not isinstance(payload, dict):
+            raise CloudflareBlockedError("subs4series FlareSolverr returned invalid JSON")
         if payload.get("status") not in (None, "ok"):
             message = payload.get("message") or "FlareSolverr did not solve the challenge"
             raise CloudflareBlockedError(f"subs4series {message}")
 
-        solution = payload.get("solution") or {}
+        solution = payload.get("solution")
+        if not isinstance(solution, dict):
+            solution = {}
         response_text = solution.get("response")
         if response_text is None:
             raise CloudflareBlockedError("subs4series FlareSolverr response had no page body")
@@ -1345,7 +1508,9 @@ def _extract_anubis_challenge(html_text):
         data = json.loads(text[match.end():close_match.start()].strip())
     except json.JSONDecodeError:
         return None
-    rules = data.get("rules") or {}
+    rules = data.get("rules") if isinstance(data, dict) else None
+    if not isinstance(data, dict):
+        return None
     if not isinstance(rules, dict):
         rules = {}
     challenge = data.get("challenge") or {}
@@ -1358,10 +1523,21 @@ def _extract_anubis_challenge(html_text):
         return None
     if "randomData" not in challenge or "id" not in challenge:
         return None
+    if not isinstance(challenge["id"], str) or not isinstance(challenge["randomData"], str):
+        return None
+    try:
+        raw_difficulty = challenge.get("difficulty", rules.get("difficulty", 4))
+        if isinstance(raw_difficulty, bool):
+            return None
+        difficulty = int(raw_difficulty)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if difficulty < 0:
+        return None
     return {
         "id": challenge["id"],
         "randomData": challenge["randomData"],
-        "difficulty": int(challenge.get("difficulty", rules.get("difficulty", 4))),
+        "difficulty": difficulty,
         "method": challenge.get(
             "method",
             challenge.get("algorithm", rules.get("method", rules.get("algorithm", "fast"))),
@@ -1370,19 +1546,21 @@ def _extract_anubis_challenge(html_text):
 
 
 def _solve_pow(random_data, difficulty, deadline=None):
+    if difficulty < 0 or difficulty > MAX_POW_DIFFICULTY:
+        raise ServiceUnavailable("subs4series Anubis stage=proof_of_work budget_exhausted")
     prefix = "0" * difficulty
-    nonce = 0
-    while True:
+    for nonce in range(MAX_POW_ITERATIONS):
         if deadline is not None and time.monotonic() >= deadline:
             raise ServiceUnavailable("subs4series Anubis stage=proof_of_work budget_exhausted")
         digest = hashlib.sha256(f"{random_data}{nonce}".encode("utf-8")).hexdigest()
         if digest.startswith(prefix):
             return nonce, digest
-        nonce += 1
+    raise ServiceUnavailable("subs4series Anubis stage=proof_of_work budget_exhausted")
 
 
 def _solve_preact(random_data, difficulty):
-    return hashlib.sha256(random_data.encode("utf-8")).hexdigest(), difficulty * 0.125
+    delay = min(max(0, difficulty) * 0.125, MAX_ANUBIS_DELAY_SECONDS)
+    return hashlib.sha256(random_data.encode("utf-8")).hexdigest(), delay
 
 
 def _remaining(deadline, stage):
@@ -1412,14 +1590,25 @@ def solve_anubis_challenge(session, challenge_url, timeout=HTTP_TIMEOUT_SECONDS,
     if deadline is None:
         deadline = time.monotonic() + SITE_CALL_BUDGET_SECONDS
     parsed = urllib.parse.urlparse(challenge_url)
+    expected_origin = _check_service_endpoint(challenge_url, "subs4series Anubis challenge")
+
+    def _same_anubis_origin(candidate):
+        if _check_service_endpoint(candidate, "subs4series Anubis redirect") != expected_origin:
+            raise ValueError("subs4series Anubis redirect left challenge origin")
+        return str(candidate)
+
     query = urllib.parse.parse_qs(parsed.query)
     redir = query.get("redir", [parsed.path])[0]
     base = f"{parsed.scheme}://{parsed.netloc}"
     challenge_page_url = challenge_url if challenge_url.startswith("http") else base + challenge_url
     started = time.monotonic()
 
-    response = session.get(
-        challenge_page_url, timeout=_connect_read_timeout(timeout, deadline, "challenge_fetch"), allow_redirects=True
+    response = _session_request(
+        session,
+        "GET",
+        challenge_page_url,
+        _same_anubis_origin,
+        timeout=_connect_read_timeout(timeout, deadline, "challenge_fetch"),
     )
     challenge = _extract_anubis_challenge(getattr(response, "text", ""))
     if not challenge:
@@ -1427,12 +1616,17 @@ def solve_anubis_challenge(session, challenge_url, timeout=HTTP_TIMEOUT_SECONDS,
 
     method = challenge["method"]
     if method == "metarefresh":
-        redirect_url = challenge["redirect_url"]
-        if not redirect_url.startswith("http"):
-            redirect_url = base + redirect_url
-        _budget_sleep(challenge.get("delay", 1), deadline, "pass_submit")
-        solved = session.get(
-            redirect_url, timeout=_connect_read_timeout(timeout, deadline, "pass_submit"), allow_redirects=True
+        redirect_url = _same_anubis_origin(urllib.parse.urljoin(base + "/", html.unescape(challenge["redirect_url"])))
+        delay = challenge.get("delay", 1)
+        if delay < 0 or delay > MAX_ANUBIS_DELAY_SECONDS:
+            raise ServiceUnavailable("subs4series Anubis stage=pass_submit budget_exhausted")
+        _budget_sleep(delay, deadline, "pass_submit")
+        solved = _session_request(
+            session,
+            "GET",
+            redirect_url,
+            _same_anubis_origin,
+            timeout=_connect_read_timeout(timeout, deadline, "pass_submit"),
         )
         if getattr(solved, "cookies", None):
             session.cookies.update(solved.cookies)

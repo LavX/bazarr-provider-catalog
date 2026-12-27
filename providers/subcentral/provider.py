@@ -7,6 +7,7 @@ import io
 import re
 import time
 import unicodedata
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -19,6 +20,7 @@ PROVIDER_ID = "subcentral"
 BASE_URL = "https://www.subcentral.de"
 HOME_URL = f"{BASE_URL}/"
 HTTP_TIMEOUT_SECONDS = 15
+MAX_DOWNLOAD_BYTES = 32 * 1024 * 1024
 MAX_BOARDS_PER_SEARCH = 3
 MAX_THREADS_PER_BOARD = 4
 SUPPORTED_LANGUAGES = {"deu": "de", "eng": "en"}
@@ -185,20 +187,41 @@ def derive_matches(video, candidate_title):
     series_tokens = _tokens(video.get("series"))
     if series_tokens and all(token in candidate_tokens for token in series_tokens):
         matches.append("series")
-    try:
-        season = int(video.get("season"))
-        episode = int(video.get("episode"))
-    except (TypeError, ValueError):
-        season = episode = None
+    season = _first_int(video.get("season"))
+    episodes = _int_values(video.get("episode"))
     if season is not None and (f"s{season:02d}" in _normalize(candidate_title) or f"staffel {season}" in _normalize(candidate_title)):
         matches.append("season")
     normalized_title = _normalize(candidate_title)
-    if episode is not None and (
-        re.search(rf"\bs\d+e0*{episode}\b", normalized_title)
-        or re.search(rf"\be0*{episode}\b", normalized_title)
+    if any(
+        re.search(rf"\bs\d+e0*{ep}\b", normalized_title)
+        or re.search(rf"\be0*{ep}\b", normalized_title)
+        for ep in episodes
     ):
         matches.append("episode")
     return matches
+
+
+def _is_subcentral_url(url):
+    p = urllib.parse.urlparse(str(url or ""))
+    return p.scheme.lower() == "https" and p.netloc.lower() in (
+        "subcentral.de", "www.subcentral.de", "subcentral.de:443", "www.subcentral.de:443"
+    )
+
+
+def _check_subcentral_url(url):
+    if not _is_subcentral_url(url):
+        raise ValueError("subcentral URL must target https://www.subcentral.de")
+    return str(url)
+
+
+class _SubCentralRedirectGuard(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        next_url = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        if not _is_subcentral_url(next_url):
+            if fp is not None:
+                fp.close()
+            raise ValueError("subcentral redirect left https://www.subcentral.de")
+        return super().redirect_request(req, fp, code, msg, headers, next_url)
 
 
 class SubCentralProvider:
@@ -210,9 +233,13 @@ class SubCentralProvider:
             browser="firefox",
             options=Options(latest_versions=True),
         ).text
-        self._opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self._cookie_jar))
+        self._opener = urllib.request.build_opener(
+            urllib.request.HTTPCookieProcessor(self._cookie_jar),
+            _SubCentralRedirectGuard(),
+        )
 
     def _http_get(self, url, timeout=HTTP_TIMEOUT_SECONDS, referer=None):
+        safe_url = _check_subcentral_url(url)
         headers = {
             "User-Agent": self._user_agent,
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -220,21 +247,31 @@ class SubCentralProvider:
         }
         if referer:
             headers["Referer"] = referer
-        request = urllib.request.Request(url, headers=headers)
-        with self._opener.open(request, timeout=timeout) as response:
-            return response.read()
+        request = urllib.request.Request(safe_url, headers=headers)
+        try:
+            with self._opener.open(request, timeout=timeout) as response:
+                data = response.read(MAX_DOWNLOAD_BYTES + 1)
+                if len(data) > MAX_DOWNLOAD_BYTES:
+                    raise ValueError("subcentral response exceeded size limit")
+                return data
+        except urllib.error.HTTPError as error:
+            error.close()
+            raise
 
     def search(self, video, languages, config):
         if (video or {}).get("kind") != "episode":
             return []
         config = dict(config or {})
-        requested = {_alpha3_for_language(lang) for lang in languages or []}
+        requested = {
+            _alpha3_for_language(lang)
+            for lang in languages or []
+            if not (isinstance(lang, dict) and (lang.get("forced") or lang.get("hi")))
+        }
         requested = {lang for lang in requested if lang in SUPPORTED_LANGUAGES}
         if not requested:
             return []
-        try:
-            target_episode = int(video.get("episode"))
-        except (TypeError, ValueError):
+        target_episodes = _int_values(video.get("episode"))
+        if not target_episodes:
             return []
         _sleep(config)
         boards = _rank_boards(video, parse_series_options(self._http_get(HOME_URL)))
@@ -266,7 +303,7 @@ class SubCentralProvider:
                         attachment_episode = int(attachment["episode"])
                     except (TypeError, ValueError):
                         continue
-                    if attachment_episode != target_episode:
+                    if attachment_episode not in target_episodes:
                         continue
                     merged = dict(attachment)
                     merged.update(
@@ -342,6 +379,7 @@ class SubCentralProvider:
         url = payload.get("url")
         if not url:
             raise ValueError("subcentral download requires url")
+        url = _check_subcentral_url(url)
         body = self._http_get(url, referer=payload.get("thread_url"))
         return extract_download(body, payload.get("filename", ""), payload)
 
@@ -350,16 +388,20 @@ def extract_download(body, filename="", payload=None):
     payload = payload or {}
     if not body or _is_html_body(body):
         return _content_payload(b"", _format_from_filename(filename), empty=True)
-    if _is_rar_archive(body) or zipfile.is_zipfile(io.BytesIO(body)):
+    if _is_rar_archive(body) or body.startswith(b"7z\xbc\xaf\x27\x1c") or zipfile.is_zipfile(io.BytesIO(body)):
         return _archive_payload(body, payload)
     return _content_payload(body, _format_from_filename(filename))
 
 
 def _archive_payload(body, payload):
+    payload = payload or {}
+    season = _first_int(payload.get("season"))
+    episode = _first_int(payload.get("episode"))
     return {
         "archive_b64": _base64.b64encode(body).decode("ascii"),
         "archive_sha256": _hashlib.sha256(body).hexdigest(),
-        "episode": (payload or {}).get("episode"),
+        "season": season if season is not None and season >= 0 else None,
+        "episode": episode if episode is not None and episode >= 0 else None,
     }
 
 
@@ -507,8 +549,26 @@ def _alpha3_for_language(language):
     return ALPHA2_TO_ALPHA3.get((language.get("alpha2") or "").lower())
 
 
+def _int_values(value):
+    raw_items = value if isinstance(value, (list, tuple)) else [value]
+    result = []
+    for item in raw_items:
+        if isinstance(item, bool) or item is None:
+            continue
+        try:
+            result.append(int(item))
+        except (TypeError, ValueError):
+            continue
+    return result
+
+
+def _first_int(value):
+    values = _int_values(value)
+    return values[0] if values else None
+
+
 def _sleep(config):
-    delay_ms = (config or {}).get("request_delay_ms", 0) or 0
+    delay_ms = _first_int((config or {}).get("request_delay_ms")) or 0
     if delay_ms > 0:
         time.sleep(min(delay_ms, 5000) / 1000.0)
 

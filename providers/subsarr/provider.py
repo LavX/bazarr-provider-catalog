@@ -3,7 +3,6 @@
 import base64
 import hashlib
 import json
-import os
 import re
 import time
 import unicodedata
@@ -13,6 +12,7 @@ import urllib.request
 
 PROVIDER_ID = "subsarr"
 HTTP_TIMEOUT_SECONDS = 30
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 MAX_RESULTS = 100
 PER_PAGE = 100
 MAX_SEARCH_PAGES = 5
@@ -172,7 +172,8 @@ class SubsarrProvider:
         url = payload.get("download_url")
         if not url:
             raise ValueError("subsarr download requires download_url")
-        _base_url(config)
+        base_url = _base_url(config)
+        _require_same_origin(url, _url_origin(base_url))
         body = self._http_get_bytes(url, config=config)
         body = _normalize_line_endings(body)
         return _content_payload(body, _subtitle_extension(payload.get("filename")) or "srt")
@@ -189,6 +190,13 @@ class SubsarrProvider:
             _sleep(config)
             items = self._search(base_url, page_params, config)
             for item in items:
+                if not isinstance(item, dict):
+                    continue
+                item_id = item.get("id")
+                if item_id is None or isinstance(item_id, bool) or not str(item_id).strip():
+                    continue
+                if not str(item.get("download_url") or "").strip():
+                    continue
                 row_language = _language_from_slug(item.get("language"))
                 if row_language is None:
                     continue
@@ -210,20 +218,26 @@ class SubsarrProvider:
         return json.loads(body.decode("utf-8"))
 
     def _http_get_bytes(self, url, timeout=HTTP_TIMEOUT_SECONDS, config=None):
-        del config
-        url = _require_http_url(url)
+        expected_origin = _url_origin(_base_url(config)) if (config or {}).get("base_url") else _url_origin(url)
+        url = _require_same_origin(url, expected_origin)
         request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json,*/*"})
-        opener = urllib.request.build_opener(_SubsarrRedirectHandler())
+        opener = urllib.request.build_opener(_SubsarrRedirectHandler(expected_origin))
         last_error = None
         for attempt in range(3):
             try:
                 with opener.open(request, timeout=timeout) as response:
-                    return response.read()
+                    data = response.read(MAX_RESPONSE_BYTES + 1)
+                    if len(data) > MAX_RESPONSE_BYTES:
+                        raise ValueError("subsarr response exceeded size limit")
+                    return data
             except urllib.error.HTTPError as error:
                 last_error = error
-                if error.code < 500 or attempt == 2:
+                delay = _retry_delay_seconds(attempt, error)
+                code = error.code
+                error.close()
+                if code < 500 or attempt == 2:
                     raise
-                time.sleep(_retry_delay_seconds(attempt, error))
+                time.sleep(delay)
             except urllib.error.URLError as error:
                 last_error = error
                 if attempt == 2:
@@ -323,8 +337,7 @@ def _base_url(config):
     base_url = str((config or {}).get("base_url") or "").strip().rstrip("/")
     if not base_url:
         raise ValueError("subsarr base_url must be specified")
-    if not base_url.startswith(("http://", "https://")):
-        raise ValueError("subsarr base_url must include http:// or https://")
+    _url_origin(base_url)
     return base_url
 
 
@@ -383,10 +396,12 @@ def _base_search_params(video, requested_language):
         "per_page": 100,
     }
     if video.get("kind") == "episode":
-        if video.get("season") is not None:
-            params["season"] = video["season"]
-        if video.get("episode") is not None:
-            params["episode"] = video["episode"]
+        season = _safe_int(video.get("season"))
+        episode = _safe_int(video.get("episode"))
+        if season is not None:
+            params["season"] = season
+        if episode is not None:
+            params["episode"] = episode
     return params
 
 
@@ -508,23 +523,41 @@ def _retry_delay_seconds(attempt, error=None):
     return min(RETRY_BACKOFF_SECONDS * (2 ** max(attempt, 0)), RETRY_BACKOFF_CAP_SECONDS)
 
 
-def _require_http_url(url):
+def _url_origin(url):
     try:
         parts = urllib.parse.urlsplit(str(url or ""))
-        _ = parts.port
+        port = parts.port
     except ValueError as exc:
         raise ValueError("subsarr URL must use http:// or https://") from exc
-    if parts.scheme.lower() not in {"http", "https"} or not parts.hostname:
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").lower()
+    if scheme not in {"http", "https"} or not host:
         raise ValueError("subsarr URL must use http:// or https://")
+    default_port = 443 if scheme == "https" else 80
+    return (scheme, host, port or default_port)
+
+
+def _require_same_origin(url, expected_origin):
+    if _url_origin(url) != expected_origin:
+        raise ValueError("subsarr URL must match configured base_url origin")
     return str(url)
 
 
 class _SubsarrRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Follow http/https redirects only."""
+    """Follow http/https redirects only within the configured Subsarr origin."""
+
+    def __init__(self, expected_origin=None):
+        self._expected_origin = expected_origin
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
-        _require_http_url(resolved)
+        try:
+            origin = self._expected_origin or _url_origin(req.full_url)
+            _require_same_origin(resolved, origin)
+        except ValueError:
+            if fp is not None:
+                fp.close()
+            raise
         return super().redirect_request(req, fp, code, msg, headers, resolved)
 
 
@@ -549,6 +582,10 @@ def _normalize(value):
 
 
 def _safe_int(value):
+    if isinstance(value, (list, tuple)):
+        return next((v for item in value if (v := _safe_int(item)) is not None), None)
+    if isinstance(value, bool):
+        return None
     try:
         return int(value)
     except (TypeError, ValueError):

@@ -23,6 +23,7 @@ LOGIN_URL = f"{BASE_URL}/login"
 SEARCH_URL = f"{BASE_URL}/legendas"
 DOWNLOAD_URL = f"{BASE_URL}/legendas/download/{{id}}"
 HTTP_TIMEOUT_SECONDS = 15
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".sub", ".vtt")
 
 LANGUAGES = {
@@ -266,6 +267,15 @@ class PipocasProvider:
         self._ensure_authenticated(config)
         return self._http_get(url, params=params)
 
+    def _open_response(self, request, timeout):
+        with self._opener.open(request, timeout=timeout) as response:
+            body = response.read(MAX_RESPONSE_BYTES + 1)
+            if len(body) > MAX_RESPONSE_BYTES:
+                raise ValueError("Pipocas response exceeded size limit")
+            result = HttpResponse(response.getcode(), body, response.headers)
+            self._store_cookies(result.headers)
+            return result
+
     def _http_get(self, url, headers=None, timeout=HTTP_TIMEOUT_SECONDS, params=None):
         _require_pipocas_url(url)
         if params:
@@ -273,11 +283,7 @@ class PipocasProvider:
             separator = "&" if urllib.parse.urlparse(url).query else "?"
             url = f"{url}{separator}{query}"
         request = urllib.request.Request(url, headers=self._headers(headers, url))
-        with self._opener.open(request, timeout=timeout) as response:
-            body = response.read()
-            result = HttpResponse(response.getcode(), body, response.headers)
-            self._store_cookies(result.headers)
-            return result
+        return self._open_response(request, timeout)
 
     def _http_post(self, url, data, headers=None, timeout=HTTP_TIMEOUT_SECONDS):
         _require_pipocas_url(url)
@@ -285,11 +291,7 @@ class PipocasProvider:
         merged_headers = {"Content-Type": "application/x-www-form-urlencoded"}
         merged_headers.update(headers or {})
         request = urllib.request.Request(url, data=encoded, headers=self._headers(merged_headers, url))
-        with self._opener.open(request, timeout=timeout) as response:
-            body = response.read()
-            result = HttpResponse(response.getcode(), body, response.headers)
-            self._store_cookies(result.headers)
-            return result
+        return self._open_response(request, timeout)
 
     def _headers(self, extra=None, url=None):
         headers = {
@@ -419,7 +421,7 @@ def derive_matches(video, release):
 
 def extract_download(body, payload=None, response_filename=None, response_content_type=None):
     payload = payload or {}
-    if _is_rar_archive(body) or zipfile.is_zipfile(io.BytesIO(body)):
+    if _is_rar_archive(body) or (bool(body) and body.startswith(b"7z\xbc\xaf\x27\x1c")) or zipfile.is_zipfile(io.BytesIO(body)):
         return {
             "archive_b64": base64.b64encode(body).decode("ascii"),
             "archive_sha256": hashlib.sha256(body).hexdigest(),
@@ -566,7 +568,7 @@ def _header_values(headers, name):
 
 def _raise_for_status(response, url):
     if response.status_code >= 400:
-        raise urllib.error.HTTPError(url, response.status_code, f"HTTP {response.status_code}", response.headers, None)
+        raise urllib.error.HTTPError(url, response.status_code, f"HTTP {response.status_code}", response.headers, io.BytesIO(b""))
 
 
 def _requires_account(body):
@@ -587,7 +589,7 @@ def _sort_results(results):
 
 
 def _sleep(config):
-    delay_ms = (config or {}).get("request_delay_ms", 0) or 0
+    delay_ms = _safe_int((config or {}).get("request_delay_ms")) or 0
     if delay_ms > 0:
         time.sleep(min(delay_ms, 5000) / 1000.0)
 

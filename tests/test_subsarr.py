@@ -401,8 +401,8 @@ class SubsarrProviderTests(unittest.TestCase):
             def __exit__(self, *args):
                 return False
 
-            def read(self):
-                return b"{}"
+            def read(self, size=-1):
+                return b"{}" if size is None or size < 0 else b"{}"[:size]
 
         class _FakeOpener:
             def open(self, request, timeout=None):
@@ -414,6 +414,79 @@ class SubsarrProviderTests(unittest.TestCase):
             provider._http_get_bytes("https://subsarr.test/api/v1/subtitles/search")
 
         self.assertEqual(seen, ["BazarrProviderHub/1.0"])
+
+    def test_hardening_origin_pin_http_error_close_malformed_items_and_multi_episode(self):
+        provider = self.mod.SubsarrProvider()
+        # Cross-origin download URL rejected
+        with self.assertRaisesRegex(ValueError, "origin"):
+            provider.download(
+                {"download_url": "https://evil.example/sub.srt", "filename": "a.srt"},
+                {"alpha3": "eng"},
+                {"base_url": "https://subsarr.test"},
+            )
+        # Redirect leaving configured origin rejected
+        guard = self.mod._SubsarrRedirectHandler(self.mod._url_origin("https://subsarr.test"))
+        req = self.mod.urllib.request.Request("https://subsarr.test/download/1")
+        with self.assertRaisesRegex(ValueError, "origin"):
+            guard.redirect_request(req, None, 302, "Found", {}, "https://evil.example/steal")
+
+        # Retried HTTPError is closed cleanly
+        closed = []
+
+        class _TrackedError(self.mod.urllib.error.HTTPError):
+            def close(self):
+                closed.append(True)
+                super().close()
+
+        class _FakeResp:
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def read(self, size=-1):
+                return b"ok"
+
+        attempts = [0]
+
+        class _RetryOpener:
+            def open(self, request, timeout=None):
+                del request, timeout
+                attempts[0] += 1
+                if attempts[0] == 1:
+                    raise _TrackedError("https://subsarr.test/x", 503, "Down", {}, self.buf)
+                return _FakeResp()
+
+        import io
+        _RetryOpener.buf = io.BytesIO(b"down")
+        with mock.patch.object(self.mod.urllib.request, "build_opener", return_value=_RetryOpener()), mock.patch.object(
+            self.mod.time, "sleep"
+        ):
+            self.assertEqual(provider._http_get_bytes("https://subsarr.test/x", config={"base_url": "https://subsarr.test"}), b"ok")
+        self.assertTrue(closed)
+
+        # Malformed items, missing id / download_url skipped cleanly
+        provider._http_get_json = lambda url, timeout=30, config=None: {
+            "items": [
+                "not-a-dict",
+                {"language": "english", "hi": False, "download_url": "/dl/1"},
+                {"id": None, "language": "english", "hi": False, "download_url": "/dl/2"},
+                {"id": "ok-1", "language": "english", "hi": False, "download_url": ""},
+                {"id": "ok-2", "language": "english", "hi": False, "download_url": "/dl/ok", "title": "Dune", "filename": "dune.srt"},
+            ]
+        }
+        results = provider.search(
+            {"kind": "movie", "title": "Dune", "year": 2021, "imdb_id": "tt1160419"},
+            [{"alpha3": "eng", "hi": False}],
+            {"base_url": "https://subsarr.test", "request_delay_ms": 0},
+        )
+        self.assertEqual([r["provider_payload"]["record_id"] for r in results], ["ok-2"])
+
+        # Multi-episode list [1, 2] coerced cleanly to scalar int
+        params = self.mod._base_search_params(
+            {"kind": "episode", "series": "Show", "season": 1, "episode": [1, 2]},
+            {"slug": "english", "hi": False},
+        )
+        self.assertEqual(params["episode"], 1)
 
 
 if __name__ == "__main__":

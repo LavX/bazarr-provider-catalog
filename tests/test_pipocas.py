@@ -468,8 +468,9 @@ class PipocasProviderTests(unittest.TestCase):
         provider._authenticated = True
         provider._http_get = mock.Mock(return_value=self.mod.HttpResponse(429, b"<html><body>Cria uma conta</body></html>"))
         provider._http_post = mock.Mock()
-        with self.assertRaisesRegex(urllib.error.HTTPError, "429"):
+        with self.assertRaisesRegex(urllib.error.HTTPError, "429") as ctx:
             provider.search({"kind": "movie", "title": "Dune"}, [{"alpha3": "por"}], {"username": "user", "password": "pass"})
+        ctx.exception.close()
         self.assertEqual(provider._http_get.call_count, 1)
         provider._http_post.assert_not_called()
 
@@ -565,6 +566,37 @@ class PipocasProviderTests(unittest.TestCase):
 
         # The only detail page is S01E01, so an S01E02 search has nothing to offer.
         self.assertEqual(results, [])
+
+    def test_7z_archive_size_cap_and_string_delay(self):
+        seven_z = b"7z\xbc\xaf\x27\x1c" + b"\x00" * 16
+        res = self.mod.extract_download(seven_z, {"season": 1, "episode": 2})
+        self.assertEqual(base64.b64decode(res["archive_b64"]), seven_z)
+        self.assertEqual(res["season"], 1)
+        self.assertEqual(res["episode"], 2)
+
+        provider = self.mod.PipocasProvider()
+
+        class _OversizedResponse:
+            headers = {}
+            def getcode(self):
+                return 200
+            def read(self, size=-1):
+                return b"x" * (self.limit + 1)
+            def __enter__(self):
+                return self
+            def __exit__(self, *exc):
+                return False
+
+        _OversizedResponse.limit = self.mod.MAX_RESPONSE_BYTES
+        provider._opener = mock.Mock()
+        provider._opener.open.return_value = _OversizedResponse()
+        with self.assertRaisesRegex(ValueError, "size limit"):
+            provider._http_get("https://pipocas.tv/legendas")
+        with self.assertRaisesRegex(ValueError, "size limit"):
+            provider._http_post("https://pipocas.tv/login", {"a": "1"})
+
+        self.mod._sleep({"request_delay_ms": "0"})
+        self.mod._sleep({"request_delay_ms": "invalid"})
 
 
 class _FakeHeaders:

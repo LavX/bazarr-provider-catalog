@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "fdab6d9e0e4c01d868ea6e139dee90d50128df25d82047d731c4fc99000e2cdb",
+  "bundle_sha256": "5d8e8248f4f18c9a4970c0664fb4e32996de61349f34211f7e225d72d44b81a8",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -30,7 +30,7 @@
   "entry_class": "NekurProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "2e2d3a1c1def85bc2f89f3d1a0449cc34090053609dd287ab6dcb91192bf17ec"
+    "provider.py": "a8e77e9b7e94a1ce56f4a7e3df067429e2d13b588fe49a854b910c97d52538cc"
   },
   "languages": [
     "lav"
@@ -51,5 +51,5 @@
   "supported_media": [
     "movie"
   ],
-  "version": "0.1.7"
+  "version": "0.1.8"
 }

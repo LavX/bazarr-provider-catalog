@@ -27,6 +27,8 @@ USER_AGENT = os.environ.get("SZ_USER_AGENT", "Sub-Zero/2")
 # ignoring any leftover api_key value a user may have pasted before).
 DEFAULT_API_KEY = "s38zmzVlW7IlYruWi7mHwDYl2SfMQoC1"
 HTTP_TIMEOUT_SECONDS = 30
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024
+MAX_ERROR_BYTES = 1 * 1024 * 1024
 # Transport-level retry for transient network failures (connection reset, DNS,
 # timeouts, 5xx, 429). Non-transient failures (4xx other than 429, auth, parse)
 # propagate on the first occurrence. Upstream subliminal uses a similar 3-try
@@ -38,6 +40,11 @@ TOKEN_TTL_SECONDS = 12 * 60 * 60
 SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".vtt", ".sub")
 # Format we always ask the OpenSubtitles.com download endpoint to convert to.
 DOWNLOAD_SUB_FORMAT = "srt"
+_EP_PATTERN = re.compile(
+    r"(?:^|[^a-z0-9])(?:s0*(\d{1,2})[._\-\s]*e0*(\d{1,3})|(\d{1,2})x0*(\d{1,3})|ep?0*(\d{1,3}))(?!\d)",
+    re.I,
+)
+_FORCED_MEMBER_RE = re.compile(r"(?:^|/)forced(?:subs?)?(?=/|$)|[._\-\s\[(]forced(?:subs?)?(?:$|[._\-\s\])])", re.I)
 
 ALPHA3_TO_API = {
     "abk": "ab",
@@ -546,8 +553,10 @@ class OpenSubtitlesComProvider:
                 ),
                 config,
             )
-            for item in data.get("data") or []:
-                attrs = item.get("attributes") or {}
+            for item in (data.get("data") if isinstance(data, dict) and isinstance(data.get("data"), list) else []):
+                if not isinstance(item, dict):
+                    continue
+                attrs = item.get("attributes") if isinstance(item.get("attributes"), dict) else {}
                 feature_type = _feature_type(attrs)
                 if feature_type and feature_type not in wanted_types:
                     continue
@@ -564,10 +573,14 @@ class OpenSubtitlesComProvider:
                 }
                 item_year = _int_or_none(attrs.get("year"))
                 if (item_titles & all_titles) and (wanted_year is None or item_year == wanted_year):
-                    return sanitize_external_id(item.get("id") or attrs.get("feature_id"))
+                    feature_id = _imdb_id(item.get("id") or attrs.get("feature_id"))
+                    if feature_id is not None:
+                        return feature_id
         return None
 
     def _results_from_response(self, video, languages, result, config):
+        if not isinstance(result, dict):
+            return []
         include_ai = _bool_config(config, "include_ai_translated", False)
         include_machine = _bool_config(config, "include_machine_translated", False)
         requested_codes = {code.lower() for code in _requested_language_codes(languages)}
@@ -575,14 +588,20 @@ class OpenSubtitlesComProvider:
         wanted_feature_types = _wanted_feature_types(video.get("kind"))
         results = []
         seen = set()
-        for item in result.get("data") or []:
-            attrs = item.get("attributes") or {}
+        raw_items = result.get("data")
+        for item in raw_items if isinstance(raw_items, list) else []:
+            if not isinstance(item, dict):
+                continue
+            attrs = item.get("attributes")
+            if not isinstance(attrs, dict):
+                continue
             forced = is_real_forced(attrs)
             if attrs.get("ai_translated") and not include_ai:
                 continue
             if attrs.get("machine_translated") and not include_machine:
                 continue
-            feature_type = _feature_type(attrs.get("feature_details") or {})
+            feature_details = attrs.get("feature_details") if isinstance(attrs.get("feature_details"), dict) else {}
+            feature_type = _feature_type(feature_details)
             if wanted_feature_types and feature_type and feature_type not in wanted_feature_types:
                 continue
             language_code = str(attrs.get("language") or "").lower()
@@ -590,10 +609,22 @@ class OpenSubtitlesComProvider:
                 continue
             if (bool(attrs.get("hearing_impaired")), forced) not in requested_variants.get(language_code, set()):
                 continue
-            files = attrs.get("files") or []
-            if not files:
+            files = attrs.get("files")
+            if not isinstance(files, list):
                 continue
-            result_item = self._result(video, item, attrs, files[0], forced, languages)
+            file_info = next(
+                (
+                    entry
+                    for entry in files
+                    if isinstance(entry, dict)
+                    and entry.get("file_id") not in (None, "")
+                    and not isinstance(entry.get("file_id"), bool)
+                ),
+                None,
+            )
+            if file_info is None:
+                continue
+            result_item = self._result(video, item, attrs, file_info, forced, languages)
             if result_item["id"] in seen:
                 continue
             seen.add(result_item["id"])
@@ -601,7 +632,8 @@ class OpenSubtitlesComProvider:
         return sorted(results, key=lambda item: item["score"], reverse=True)
 
     def _result(self, video, item, attrs, file_info, forced, languages=None):
-        feature = attrs.get("feature_details") or {}
+        feature = attrs.get("feature_details") if isinstance(attrs.get("feature_details"), dict) else {}
+        uploader = attrs.get("uploader") if isinstance(attrs.get("uploader"), dict) else {}
         language = language_payload_from_api_code(
             attrs.get("language"),
             hearing_impaired=attrs.get("hearing_impaired"),
@@ -635,7 +667,7 @@ class OpenSubtitlesComProvider:
                 "source": "opensubtitles.com",
                 "title": feature.get("movie_name"),
                 "release": release,
-                "uploader": (attrs.get("uploader") or {}).get("name"),
+                "uploader": uploader.get("name"),
                 "downloads": attrs.get("download_count", 0),
                 "ratings": attrs.get("ratings", 0),
                 "trusted": bool(attrs.get("from_trusted")),
@@ -660,22 +692,23 @@ class OpenSubtitlesComProvider:
         config = dict(config or {})
         self._require_config(config)
         payload = provider_payload or {}
-        file_id = payload.get("file_id")
-        if not file_id:
+        file_id = _int_or_none(payload.get("file_id"))
+        if file_id is None:
             raise ValueError("opensubtitlescom download requires file_id")
         self._ensure_login(config)
         download_data = self._with_auth_retry(
             lambda: self._http_post_json(
                 self._api_url("download"),
-                {"file_id": int(file_id), "sub_format": DOWNLOAD_SUB_FORMAT},
+                {"file_id": file_id, "sub_format": DOWNLOAD_SUB_FORMAT},
                 self._auth_headers(config, include_token=True),
                 timeout=HTTP_TIMEOUT_SECONDS,
             ),
             config,
         )
-        link = download_data.get("link")
+        link = download_data.get("link") if isinstance(download_data, dict) else None
         if not link:
             raise RuntimeError("OpenSubtitles.com download response did not include link")
+        link = _validate_download_link(link)
         body = self._http_get_bytes(link, {"User-Agent": USER_AGENT}, timeout=HTTP_TIMEOUT_SECONDS)
         return _download_payload(body, payload, link)
 
@@ -745,19 +778,31 @@ class OpenSubtitlesComProvider:
         return self._http_request("GET", path, headers, timeout=timeout)
 
     def _http_request(self, method, url, headers, data=None, timeout=HTTP_TIMEOUT_SECONDS):
+        _validate_download_link(url)
+        opener = getattr(self, "_opener", None)
+        if opener is None:
+            opener = urllib.request.build_opener(_OpenSubtitlesRedirectGuard())
+            self._opener = opener
         request = urllib.request.Request(url, data=data, headers=headers, method=method)
         # Bounded retry only for transient transport failures. Everything else
         # (4xx other than 429, auth, parse) is mapped and raised on first sight.
         for attempt in range(1, HTTP_MAX_ATTEMPTS + 1):
             last_attempt = attempt >= HTTP_MAX_ATTEMPTS
             try:
-                with urllib.request.urlopen(request, timeout=timeout) as response:
-                    return response.read()
+                with opener.open(request, timeout=timeout) as response:
+                    body = response.read(MAX_RESPONSE_BYTES + 1)
+                    if len(body) > MAX_RESPONSE_BYTES:
+                        raise ValueError("OpenSubtitles.com response exceeded size limit")
+                    return body
             except urllib.error.HTTPError as exc:
-                body = exc.read()
+                try:
+                    body = exc.read(MAX_ERROR_BYTES + 1)[:MAX_ERROR_BYTES]
+                    retry_after = _retry_after_seconds(exc) if exc.code == 429 else None
+                finally:
+                    exc.close()
                 # 429 and 5xx are transient: back off and retry while attempts remain.
                 if exc.code == 429 and not last_attempt:
-                    _sleep_for_retry(attempt, _retry_after_seconds(exc))
+                    _sleep_for_retry(attempt, retry_after)
                     continue
                 if exc.code >= 500 and not last_attempt:
                     _sleep_for_retry(attempt, None)
@@ -895,6 +940,44 @@ def compute_score(matches):
     return min(100, sum(weights.get(match, 0) for match in matches))
 
 
+def _is_opensubtitles_host(host):
+    lowered = (host or "").lower()
+    return lowered == "opensubtitles.com" or lowered.endswith(".opensubtitles.com")
+
+
+def _validate_download_link(url):
+    parsed = urllib.parse.urlsplit(str(url or ""))
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+        raise ValueError("OpenSubtitles.com URL must use http or https")
+    return str(url)
+
+
+class _OpenSubtitlesRedirectGuard(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        try:
+            target = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+            parsed = urllib.parse.urlsplit(target)
+            host = (parsed.hostname or "").lower()
+            port = parsed.port
+            has_creds = any(req.has_header(k) for k in ("Api-key", "Authorization"))
+            if has_creds:
+                if (
+                    parsed.scheme.lower() != "https"
+                    or port not in (None, 443)
+                    or parsed.username is not None
+                    or parsed.password is not None
+                    or not _is_opensubtitles_host(host)
+                ):
+                    raise ValueError("OpenSubtitles.com authenticated redirect left opensubtitles.com")
+            elif parsed.scheme.lower() not in {"http", "https"} or not host:
+                raise ValueError("OpenSubtitles.com download redirect must use http or https")
+        except ValueError:
+            if fp is not None:
+                fp.close()
+            raise
+        return super().redirect_request(req, fp, code, msg, headers, target)
+
+
 def _base_api_url(host, path):
     host = _host_from_base_url(host)
     return f"https://{host}/api/v1/{str(path).lstrip('/')}"
@@ -902,10 +985,20 @@ def _base_api_url(host, path):
 
 def _host_from_base_url(value):
     text = str(value or DEFAULT_HOST).strip()
-    if text.startswith(("http://", "https://")):
-        parsed = urllib.parse.urlparse(text)
-        return parsed.netloc or DEFAULT_HOST
-    return text.strip("/") or DEFAULT_HOST
+    if "://" in text:
+        parsed = urllib.parse.urlsplit(text)
+        if parsed.scheme.lower() != "https" or parsed.port not in (None, 443) or parsed.username is not None or parsed.password is not None:
+            raise ValueError("OpenSubtitles.com base_url must use https on opensubtitles.com")
+        host = (parsed.hostname or "").lower()
+    else:
+        candidate = text.strip("/").split("/", 1)[0]
+        parsed = urllib.parse.urlsplit(f"https://{candidate}")
+        if parsed.port not in (None, 443) or parsed.username is not None or parsed.password is not None:
+            raise ValueError("OpenSubtitles.com base_url must use https on opensubtitles.com")
+        host = (parsed.hostname or "").lower()
+    if not _is_opensubtitles_host(host):
+        raise ValueError("OpenSubtitles.com base_url must stay on opensubtitles.com")
+    return host
 
 
 def _url_with_params(url, params):
@@ -917,9 +1010,12 @@ def _url_with_params(url, params):
 
 def _decode_json(body):
     try:
-        return json.loads((body or b"").decode("utf-8"))
-    except json.JSONDecodeError as exc:
+        parsed = json.loads((body or b"").decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ValueError("OpenSubtitles.com returned invalid JSON") from exc
+    if not isinstance(parsed, dict):
+        raise ValueError("OpenSubtitles.com returned non-object JSON")
+    return parsed
 
 
 def _error_message(body):
@@ -1027,7 +1123,7 @@ def _download_payload(body, payload, link):
         # Host-side extraction (Provider Hub v1.1+): we list the zip cheaply with stdlib
         # to pick the member, then hand the raw archive bytes back. The host extracts the
         # member and detects the encoding via Subtitle.normalize().
-        member = _select_zip_member(body)
+        member = _select_zip_member(body, payload)
         return {
             "archive_b64": base64.b64encode(body).decode("ascii"),
             "archive_sha256": hashlib.sha256(body).hexdigest(),
@@ -1035,21 +1131,55 @@ def _download_payload(body, payload, link):
         }
     if _is_rar_archive(body) or _is_7z_archive(body):
         # rar/7z cannot be listed cheaply with stdlib, so let the host pick by episode.
+        season = _int_or_none(payload.get("season"))
+        episode = _int_or_none(payload.get("episode"))
         return {
             "archive_b64": base64.b64encode(body).decode("ascii"),
             "archive_sha256": hashlib.sha256(body).hexdigest(),
-            "episode": _int_or_none(payload.get("episode")),
+            "season": season if season is not None and season >= 0 else None,
+            "episode": episode if episode is not None and episode >= 0 else None,
         }
     # Direct, non-archive subtitle body. The API converts plain downloads to the
     # requested format, so report that instead of any stale extension from the link.
     return _content_payload(_normalize_line_endings(body), DOWNLOAD_SUB_FORMAT or _format_from_filename(link))
 
 
-def _select_zip_member(body):
+def _select_zip_member(body, payload=None):
+    payload = payload or {}
+    lang_info = payload.get("language")
+    wants_forced = bool(lang_info.get("forced")) if isinstance(lang_info, dict) else bool(payload.get("forced"))
+    wanted_s, wanted_e = _int_or_none(payload.get("season")), _int_or_none(payload.get("episode"))
     with zipfile.ZipFile(io.BytesIO(body)) as archive:
-        names = [name for name in archive.namelist() if _subtitle_extension(name)]
+        entries = archive.namelist()
+    names = []
+    for entry in entries:
+        clean = str(entry or "").replace("\\", "/")
+        if not clean or clean.endswith("/") or not _subtitle_extension(clean):
+            continue
+        if any(s == "__MACOSX" or s.startswith(".") for s in clean.split("/") if s):
+            continue
+        if not wants_forced and _FORCED_MEMBER_RE.search(clean.rsplit(".", 1)[0]):
+            continue
+        names.append(entry)
     if not names:
         raise ValueError("opensubtitlescom archive contains no supported subtitle files")
+    if wanted_e is not None:
+        tagged = [
+            (e, m)
+            for e in names
+            if (p := e.replace("\\", "/"))
+            and (m := _EP_PATTERN.search(p.rsplit("/", 1)[-1]) or _EP_PATTERN.search(p))
+        ]
+        matched = [
+            e
+            for e, m in tagged
+            if int(m.group(2) or m.group(4) or m.group(5)) == wanted_e
+            and (not (m.group(1) or m.group(3)) or wanted_s is None or int(m.group(1) or m.group(3)) == wanted_s)
+        ]
+        if matched:
+            names = matched
+        elif tagged:
+            raise ValueError("opensubtitlescom archive does not match requested episode")
     names.sort(key=lambda name: (not name.lower().endswith(".srt"), len(name), name.lower()))
     return names[0]
 

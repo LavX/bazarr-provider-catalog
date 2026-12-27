@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "d4cbab73d3d8ef7d5b30c835bd922a44eb9918595b0dc95c912cbe8ab14be5f0",
+  "bundle_sha256": "58071618c948761cdd558f6f2cb49b15f5b4eaf362f28f8c35b9d687e505e167",
   "config_schema": {
     "additionalProperties": false,
     "properties": {},
@@ -13,7 +13,7 @@
   "entry_class": "ShooterProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "0e96f301d7d592f4c5d4a9f3e97ae692f02f31ae5c9aaf29b4d746f429b23810"
+    "provider.py": "f3997a5d505d155ed1a364237859736dc9366893a9e36f3eb29ca50835e797f2"
   },
   "languages": [
     "eng",
@@ -36,5 +36,5 @@
     "movie",
     "episode"
   ],
-  "version": "0.1.3"
+  "version": "0.1.4"
 }
