@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "393014a587658c62692cbae7e507efd9ff3a646b89f588c30383466d48c94468",
+  "bundle_sha256": "a1f93785a3a06db2bea522926eb4a9efc081a5408ce75f3a3615ec79b420defa",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -71,7 +71,7 @@
   "entry_class": "SubDLProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "993a1874aedbbdfc126f06b0af7cb4ace848ebde3ffc69d014be04bb85a8374d"
+    "provider.py": "df9ed446a04978227e6b6f9d67f5d19c8eef58679708c6886be9ef463f8d4684"
   },
   "languages": [
     "ara",

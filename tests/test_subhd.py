@@ -1026,6 +1026,24 @@ class SubHDCrossTitleMergeTests(unittest.TestCase):
                 {},
             )
 
+    def test_archive_member_excludes_paired_vobsub_sub_idx_but_keeps_text_sub(self):
+        mixed = io.BytesIO()
+        with zipfile.ZipFile(mixed, "w") as archive:
+            archive.writestr("Movie.eng.sub", b"\x00\x00\x01\xbabinary-vobsub")
+            archive.writestr("Movie.eng.idx", b"# VobSub index file")
+            archive.writestr("Movie.English.ass", b"[Script Info]\n")
+        self.assertEqual(
+            self.mod._select_archive_member(mixed.getvalue(), language={"alpha3": "eng"}),
+            "Movie.English.ass",
+        )
+
+        vobsub_only = io.BytesIO()
+        with zipfile.ZipFile(vobsub_only, "w") as archive:
+            archive.writestr("sub\\Movie.eng.sub", b"\x00\x00\x01\xba")
+            archive.writestr("sub\\Movie.eng.IDX", b"# VobSub index file")
+        with self.assertRaisesRegex(ValueError, "no subtitle files"):
+            self.mod._select_archive_member(vobsub_only.getvalue(), language={"alpha3": "eng"})
+
 
 if __name__ == "__main__":
     unittest.main()

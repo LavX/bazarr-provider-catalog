@@ -2680,6 +2680,28 @@ class TicketAndHardeningTests(ProviderTestCase):
         )
         self.assertEqual(clean["member"], "Show.S01E01.srt")
 
+        ep_with_forced = self.mod._download_payload(
+            _zip_body(
+                {
+                    "Show.S01E01.Forced.srt": "forced",
+                    "Show.S01E01.srt": "real",
+                }
+            ),
+            {"kind": "series", "season": 1, "episode": 1},
+        )
+        self.assertEqual(ep_with_forced["member"], "Show.S01E01.srt")
+
+        with self.assertRaisesRegex(ValueError, "only forced"):
+            self.mod._download_payload(
+                _zip_body(
+                    {
+                        "Show.S01E01.srt": "wrong episode",
+                        "Show.S01E02.Forced.srt": "forced requested episode",
+                    }
+                ),
+                {"kind": "series", "season": 1, "episode": 2},
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

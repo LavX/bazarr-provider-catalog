@@ -4753,11 +4753,32 @@ class SubDLHardeningTests(unittest.TestCase):
         self.assertTrue(
             self.mod._language_matches([{"alpha3": "por", "country_alpha2": "BR"}], "por", country_alpha2="BR")
         )
+        self.assertTrue(
+            self.mod._language_matches([{"alpha3": "por", "country_alpha2": "PT"}], "por")
+        )
+        self.assertFalse(
+            self.mod._language_matches([{"alpha3": "por", "country_alpha2": "PT"}], "por", country_alpha2="BR")
+        )
         self.assertFalse(
             self.mod._language_matches([{"alpha3": "zho"}], "zho", country_alpha2="TW")
         )
         self.assertTrue(
+            self.mod._language_matches([{"alpha3": "zho", "country_alpha2": "CN"}], "zho")
+        )
+        self.assertFalse(
+            self.mod._language_matches([{"alpha3": "zho", "country_alpha2": "CN"}], "zho", country_alpha2="TW")
+        )
+        self.assertTrue(
+            self.mod._language_matches([{"alpha3": "zho", "script": "Hans"}], "zho")
+        )
+        self.assertTrue(
             self.mod._language_matches([{"alpha3": "zho", "script": "Hant"}], "zho", country_alpha2="TW")
+        )
+        self.assertFalse(
+            self.mod._language_matches([{"alpha3": "zho", "script": "Hant"}], "zho")
+        )
+        self.assertTrue(
+            self.mod._language_matches([{"alpha3": "eng", "country_alpha2": "US"}], "eng")
         )
 
     def test_api_redirect_handler_blocks_off_host_redirects(self):

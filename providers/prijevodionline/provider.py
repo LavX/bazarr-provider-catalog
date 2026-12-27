@@ -2905,9 +2905,9 @@ def _is_7z_archive(body):
     return bool(body) and body.startswith(b"7z\xbc\xaf\x27\x1c")
 
 
-def _subtitle_members(body):
+def _inspect_subtitle_members(body):
     if _is_rar_archive(body) or _is_7z_archive(body) or not zipfile.is_zipfile(io.BytesIO(body)):
-        return None
+        return None, []
     with zipfile.ZipFile(io.BytesIO(body)) as archive:
         all_subs = []
         for name in archive.namelist():
@@ -2922,18 +2922,26 @@ def _subtitle_members(body):
             ):
                 continue
             all_subs.append(name)
-    non_forced = [
-        name
-        for name in all_subs
-        if "forced" not in _tokens(os.path.splitext(name.replace("\\", "/").rsplit("/", 1)[-1])[0])
-    ]
+    non_forced = []
+    excluded_forced = []
+    for name in all_subs:
+        stem = os.path.splitext(name.replace("\\", "/").rsplit("/", 1)[-1])[0]
+        if "forced" in _tokens(stem):
+            excluded_forced.append(name)
+        else:
+            non_forced.append(name)
     if all_subs and not non_forced:
         raise ValueError("Prijevodi-Online archive contains only forced subtitles")
-    return non_forced
+    return non_forced, excluded_forced
+
+
+def _subtitle_members(body):
+    members, _excluded = _inspect_subtitle_members(body)
+    return members
 
 
 def _single_subtitle_member(body):
-    members = _subtitle_members(body)
+    members, _excluded = _inspect_subtitle_members(body)
     if members is not None and len(members) == 1:
         return members[0]
     return None
@@ -2942,12 +2950,17 @@ def _single_subtitle_member(body):
 def _select_release_member(body, payload):
     """Pin the zip member for the requested season and episode, then by release overlap.
 
-    Returns None for rar (not listable here), a single member, an absent
-    episode, or no unique winner, so the host picks by episode instead.
+    Returns None for rar (not listable here), a lone unforced single-member
+    archive, an absent episode, or no unique winner, so the host picks by
+    episode instead. When forced members were filtered out, a single remaining
+    eligible member is pinned after validating episode scope so the host does
+    not receive the unfiltered forced track.
     """
     payload = payload or {}
-    members = _subtitle_members(body)
-    if members is None or len(members) < 2:
+    members, excluded_forced = _inspect_subtitle_members(body)
+    if members is None or not members:
+        return None
+    if len(members) < 2 and not excluded_forced:
         return None
     season = _as_int(payload.get("season"))
     episode = _as_int(payload.get("episode"))
@@ -2956,14 +2969,17 @@ def _select_release_member(body, payload):
         episode_pool = [name for name in members if _member_matches_episode(name, season, episode)]
         if episode_pool:
             # A lone SxxExx match is a confident pin: the host's episode-only
-            # pick is season-blind in a pack that repeats episode numbers.
+            # pick is season-blind in a pack that repeats episode numbers, and
+            # also prevents a filtered forced sibling from leaking to the host.
             if len(episode_pool) == 1:
                 return episode_pool[0]
             pool = episode_pool
+        elif excluded_forced and any(_member_matches_episode(name, season, episode) for name in excluded_forced):
+            raise ValueError("Prijevodi-Online archive contains only forced subtitles for the requested episode")
         elif any(_member_has_episode_marker(name) for name in members):
             return None
-    if len(pool) < 2:
-        return None
+    if len(pool) == 1:
+        return pool[0] if excluded_forced else None
     wanted = set()
     for value in payload.get("releases") or []:
         wanted.update(_tokens(value))

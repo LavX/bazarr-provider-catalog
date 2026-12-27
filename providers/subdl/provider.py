@@ -436,10 +436,10 @@ def _language_dict(language):
 def _subdl_code(language):
     payload = _language_dict(language)
     alpha3 = payload.get("alpha3")
-    country = payload.get("country_alpha2") or payload.get("country")
+    country = _clean_text(payload.get("country_alpha2") or payload.get("country")).upper() or None
     script = payload.get("script")
     if alpha3 == "zho" and (
-        str(country or "").upper() == "TW"
+        country == "TW"
         or str(script or "").lower() in {"hant", "traditional"}
     ):
         return "ZH_BG"
@@ -475,21 +475,21 @@ def _language_for_code(code, hi=False, forced=False):
 
 
 def _language_matches(requested_languages, alpha3, hi=False, forced=False, country_alpha2=None, script=None):
+    cand_code = _subdl_code({"alpha3": alpha3, "country_alpha2": country_alpha2, "script": script})
     cand_country = _clean_text(country_alpha2).upper()
     cand_script = _clean_text(script).casefold()
     for requested in requested_languages or []:
         payload = _language_dict(requested)
         if payload.get("alpha3") != alpha3:
             continue
-        req_country = _clean_text(payload.get("country_alpha2") or payload.get("country")).upper()
-        req_script = _clean_text(payload.get("script")).casefold()
-        if alpha3 == "zho" and not req_country and req_script in {"hant", "traditional"}:
-            req_country = "TW"
-            req_script = ""
-        if req_country != cand_country:
-            continue
-        if cand_script and req_script != cand_script:
-            continue
+        if cand_code is not None:
+            if _subdl_code(payload) != cand_code:
+                continue
+        else:
+            req_country = _clean_text(payload.get("country_alpha2") or payload.get("country")).upper()
+            req_script = _clean_text(payload.get("script")).casefold()
+            if req_country != cand_country or (cand_script and req_script != cand_script):
+                continue
         if bool(payload.get("hi", False)) != bool(hi):
             continue
         if bool(payload.get("forced", False)) != bool(forced):

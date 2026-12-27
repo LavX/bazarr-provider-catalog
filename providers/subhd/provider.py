@@ -1157,8 +1157,15 @@ def _score_archive_member(name, alpha3=None, country=None, target_episode=None, 
 def _select_archive_member(body, language=None, episode=None, season=None):
     requested_forced = isinstance(language, dict) and bool(language.get("forced"))
     with zipfile.ZipFile(io.BytesIO(body)) as archive:
+        entries = archive.namelist()
+        idx_stems = {
+            entry.replace("\\", "/").rsplit(".", 1)[0].casefold()
+            for entry in entries
+            if not entry.replace("\\", "/").endswith("/")
+            and entry.lower().endswith(".idx")
+        }
         names = []
-        for name in archive.namelist():
+        for name in entries:
             norm = name.replace("\\", "/")
             parts = [part for part in norm.split("/") if part]
             if (
@@ -1167,6 +1174,8 @@ def _select_archive_member(body, language=None, episode=None, season=None):
                 or any(part == "__MACOSX" or part.startswith(".") for part in parts)
                 or not norm.lower().endswith(SUBTITLE_EXTENSIONS)
             ):
+                continue
+            if norm.lower().endswith(".sub") and norm.rsplit(".", 1)[0].casefold() in idx_stems:
                 continue
             if not requested_forced and _FORCED_MEMBER_RE.search(parts[-1]):
                 continue
