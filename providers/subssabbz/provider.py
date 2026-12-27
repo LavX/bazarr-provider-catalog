@@ -338,12 +338,12 @@ class SubsSabBzProvider:
                 _sleep(config)
                 try:
                     raw_archive = self._http_get(row["download_url"], referer=SEARCH_URL)
+                    archive_files = extract_archive_files(raw_archive)
                 except urllib.error.HTTPError as exc:
                     exc.close()
                     continue
                 except Exception:
                     continue
-                archive_files = extract_archive_files(raw_archive)
                 if not archive_files:
                     fallback = _fallback_archive_entry(row, raw_archive, video, media_type)
                     if fallback is not None:

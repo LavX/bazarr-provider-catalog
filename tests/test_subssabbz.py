@@ -953,6 +953,29 @@ class SubsSabBzProviderTests(unittest.TestCase):
         )
         self.assertEqual([r["filename"] for r in non_forced], ["Inception.2010.srt"])
 
+        good_zip = _zip_body({"Inception.2010.srt": "full"})
+        two_entry_zip = _zip_body({"a.srt": "1", "b.srt": "2"})
+        second_cd = two_entry_zip.rfind(b"PK\x01\x02")
+        corrupt_cd_zip = two_entry_zip[:second_cd] + b"XX\x01\x02" + two_entry_zip[second_cd + 4 :]
+        self.assertTrue(zipfile.is_zipfile(io.BytesIO(corrupt_cd_zip)))
+        with self.assertRaises(zipfile.BadZipFile):
+            self.mod.extract_archive_files(corrupt_cd_zip)
+
+        two_row_html = SEARCH_INCEPTION_EN_HTML + SEARCH_INCEPTION_EN_HTML.replace(
+            b"attach_id=51168", b"attach_id=51169"
+        )
+        provider._http_post = lambda url, data, timeout=30, referer=None: two_row_html
+        provider._http_get = (
+            lambda url, timeout=30, referer=None: corrupt_cd_zip if "51168" in url else good_zip
+        )
+        resilient = provider.search(
+            {"kind": "movie", "title": "Inception", "year": 2010},
+            [{"alpha3": "eng", "alpha2": "en"}],
+            {},
+        )
+        self.assertEqual(len(resilient), 1)
+        self.assertIn("51169", resilient[0]["provider_payload"]["download_url"])
+
     def test_download_excludes_forced_before_exact_filename_pin_and_handles_7z(self):
         provider = self.mod.SubsSabBzProvider()
         archive = _zip_body(
