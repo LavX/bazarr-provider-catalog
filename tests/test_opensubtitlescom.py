@@ -2031,6 +2031,8 @@ class OpenSubtitlesComTmdbAndAlternativeTitleTests(unittest.TestCase):
             guard.redirect_request(auth_req, bad_port_fp, 302, "Found", {}, "https://api.opensubtitles.com:bad/x")
         self.assertTrue(bad_port_fp.closed)
         dl_req = self.mod.urllib.request.Request("https://dl.opensubtitles.com/sub.srt")
+        redirected = guard.redirect_request(dl_req, None, 302, "Found", {}, "https://cdn.example.com/sub.srt")
+        self.assertEqual(redirected.full_url, "https://cdn.example.com/sub.srt")
         bad_dl_fp = io.BytesIO(b"redirect")
         with self.assertRaises(ValueError):
             guard.redirect_request(dl_req, bad_dl_fp, 302, "Found", {}, "https://dl.opensubtitles.com:bad/sub.srt")
@@ -2051,11 +2053,11 @@ class OpenSubtitlesComTmdbAndAlternativeTitleTests(unittest.TestCase):
         with zipfile.ZipFile(buf, "w") as zf:
             zf.writestr("__MACOSX/Show.S01E02.srt", b"x")
             zf.writestr("Show.S01E02.forced.srt", b"x")
-            zf.writestr("Show.S01E01.srt", b"x")
-            zf.writestr("Show.S01E02.srt", b"x")
+            zf.writestr("Show.S01E01-E10/Show.S01E01.srt", b"x")
+            zf.writestr("Show.S01E01-E10/Show.S01E02.srt", b"x")
         self.assertEqual(
             self.mod._select_zip_member(buf.getvalue(), {"season": 1, "episode": 2}),
-            "Show.S01E02.srt",
+            "Show.S01E01-E10/Show.S01E02.srt",
         )
         forced_only = io.BytesIO()
         with zipfile.ZipFile(forced_only, "w") as zf:

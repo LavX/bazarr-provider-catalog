@@ -2456,6 +2456,13 @@ class Subs4SeriesProviderTests(unittest.TestCase):
             zf.writestr("Show.S01E02.forced.srt", b"x")
         with self.assertRaises(ValueError):
             self.mod._select_release_member(forced_only.getvalue(), {"season": 1, "episode": 2})
+        # Sole remaining non-forced member from a different episode must NOT be pinned
+        wrong_ep = io.BytesIO()
+        with zipfile.ZipFile(wrong_ep, "w") as zf:
+            zf.writestr("Show.S01E01.srt", b"ep1")
+            zf.writestr("Show.S01E02.forced.srt", b"ep2 forced")
+        with self.assertRaises(ValueError):
+            self.mod._select_release_member(wrong_ep.getvalue(), {"season": 1, "episode": 2})
 
         # Anubis malformed difficulty / metarefresh off-origin rejected
         self.assertIsNone(

@@ -575,9 +575,7 @@ def _select_release_member(body, payload):
     skipped_forced = len(members) < len(all_subs)
     if skipped_forced and not members:
         raise ValueError("subs4series archive contains only forced subtitles")
-    if len(members) == 1 and skipped_forced:
-        return members[0]
-    if len(members) < 2:
+    if len(members) < 2 and not skipped_forced:
         return None  # a lone member: the host's episode pick already lands here
     # Narrow to the requested episode first. The host can do this too, but a season pack or
     # a multi-release zip leaves it guessing among several matches.
@@ -594,9 +592,13 @@ def _select_release_member(body, payload):
                 return episode_pool[0]
             pool = episode_pool
         elif any(_member_has_episode_marker(name) for name in members):
-            # Episode markers present but none matches the requested one: pinning a member
-            # from another episode would hard-fail the host download, so defer.
+            # Episode markers present but none matches the requested one: when forced
+            # members were removed, deferring would expose the forced subtitle to the host.
+            if skipped_forced:
+                raise ValueError("subs4series archive has no non-forced subtitle for requested episode")
             return None
+    if len(pool) == 1 and skipped_forced:
+        return pool[0]
     if len(pool) < 2:
         return None  # a single candidate: host episode selection already lands here
     # Score by release_info token overlap, then pin only a unique winner with a positive

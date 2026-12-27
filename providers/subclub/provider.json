@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "cf8109607660c5598e12150832424947ae156397cd58389f0249c3ea78384df0",
+  "bundle_sha256": "ee8f7b718775532b523aab31bf2ed7e8e82f7487286a8f866de6197783373464",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -30,7 +30,7 @@
   "entry_class": "SubclubProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "7072b1c08d886f9e7eb834e2fb7e3cc2fd36c6e2fec6666dd33dec9610d5ec91"
+    "provider.py": "9b043404c714c7a83d369676cd632c4c09bf6be442d6ad3e999450ddb732ad75"
   },
   "languages": [
     "est"

@@ -959,10 +959,7 @@ class _OpenSubtitlesRedirectGuard(urllib.request.HTTPRedirectHandler):
             parsed = urllib.parse.urlsplit(target)
             host = (parsed.hostname or "").lower()
             port = parsed.port
-            has_creds = any(
-                req.has_header(k) or req.has_unredirected_header(k)
-                for k in ("Api-key", "Authorization")
-            )
+            has_creds = any(req.has_header(k) for k in ("Api-key", "Authorization"))
             if has_creds:
                 if (
                     parsed.scheme.lower() != "https"
@@ -1167,7 +1164,12 @@ def _select_zip_member(body, payload=None):
     if not names:
         raise ValueError("opensubtitlescom archive contains no supported subtitle files")
     if wanted_e is not None:
-        tagged = [(e, m) for e in names if (m := _EP_PATTERN.search(e.replace("\\", "/")))]
+        tagged = [
+            (e, m)
+            for e in names
+            if (p := e.replace("\\", "/"))
+            and (m := _EP_PATTERN.search(p.rsplit("/", 1)[-1]) or _EP_PATTERN.search(p))
+        ]
         matched = [
             e
             for e, m in tagged

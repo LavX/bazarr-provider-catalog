@@ -657,6 +657,12 @@ class SubclubTransportRetryTests(unittest.TestCase):
             zf.writestr("Show.S01E01.forced.srt", b"x")
         with self.assertRaises(ValueError):
             self.mod._select_zip_member(forced_buf.getvalue(), {"season": 1, "episode": 1})
+        wrong_ep_buf = io.BytesIO()
+        with zipfile.ZipFile(wrong_ep_buf, "w") as zf:
+            zf.writestr("Show.S01E01.srt", b"ep1")
+            zf.writestr("Show.S01E02.forced.srt", b"ep2 forced")
+        with self.assertRaises(ValueError):
+            self.mod._select_zip_member(wrong_ep_buf.getvalue(), {"season": 1, "episode": 2})
 
         self.assertTrue(
             self.mod._hit_matches_video(

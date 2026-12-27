@@ -815,6 +815,13 @@ class SoustitreseuTransportRetryTests(unittest.TestCase):
             ),
             ("Show.S01E01.EN.srt", "pin"),
         )
+        self.assertEqual(
+            self.mod._pick_archive_member(
+                ["Show.S01E01.srt", "Show.S01E02.forced.srt"],
+                {"language": "eng", "season": 1, "episode": 2},
+            ),
+            (None, "reject"),
+        )
         self.assertEqual(self.mod._requested_languages([{"alpha3": "eng", "forced": True}, {"alpha3": "fra", "hi": True}]), set())
         self.mod._sleep({"request_delay_ms": "0"})
         self.mod._sleep({"request_delay_ms": "bad"})

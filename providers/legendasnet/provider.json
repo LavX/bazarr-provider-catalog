@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "a09fe68d54a6ac9135e70f78d42bc90b66ec69e562c0553fc06b833209361c57",
+  "bundle_sha256": "d71bd5e5b59f1ee16b487122e2562a9df8fff3f8faff973c22359e5f19bb8cd7",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -45,7 +45,7 @@
   "entry_class": "LegendasNetProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "ea3d70c88eeed9d6f0fbfed0ea00b5ea168f0389b90e8f9f98ec4b6b434f06ce"
+    "provider.py": "0aa8c6505849979e02f8421a0a1bb584495cf94587445a70132fc5e46d63bea7"
   },
   "languages": [
     "por-BR"

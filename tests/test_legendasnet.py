@@ -1001,12 +1001,12 @@ class LegendasNetTransportRetryTests(unittest.TestCase):
                     "forced.srt",
                     "Show.S01E02(forced).srt",
                     "Show.S01E02.forced.srt",
-                    "Show.S01E01.srt",
-                    "Show.S01E02.srt",
+                    "Show.S01E01-E10/Show.S01E01.srt",
+                    "Show.S01E01-E10/Show.S01E02.srt",
                 ],
                 {"season": 1, "episode": 2},
             ),
-            "Show.S01E02.srt",
+            "Show.S01E01-E10/Show.S01E02.srt",
         )
         with self.assertRaises(ValueError):
             self.mod._first_subtitle_file(["README.txt", "forced.srt", "Show.forced.srt"])

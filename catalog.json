@@ -3452,7 +3452,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "a09fe68d54a6ac9135e70f78d42bc90b66ec69e562c0553fc06b833209361c57",
+        "bundle_sha256": "d71bd5e5b59f1ee16b487122e2562a9df8fff3f8faff973c22359e5f19bb8cd7",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -3497,7 +3497,7 @@
         "entry_class": "LegendasNetProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "ea3d70c88eeed9d6f0fbfed0ea00b5ea168f0389b90e8f9f98ec4b6b434f06ce"
+          "provider.py": "0aa8c6505849979e02f8421a0a1bb584495cf94587445a70132fc5e46d63bea7"
         },
         "languages": [
           "por-BR"
@@ -4959,7 +4959,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "6ce0c5f5b4c6f202ad6cff8ce980b745a80707543ad44a9a998d19c7e91a55eb",
+        "bundle_sha256": "bb8795f765a27940286655040834be1cadb5bd92d75ae4aa243a62576e230933",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -5009,7 +5009,7 @@
         "entry_class": "OpenSubtitlesComProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "9be80bfd241a4ecbde350a457a215883bf1b55bac5a5b710aebf9170bc64f4d4"
+          "provider.py": "2e8f915411e969b98f4d49ab515f4417023cebde562ae92ad966b7da742565ec"
         },
         "languages": [
           "abk",
@@ -5513,7 +5513,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "7fea5004a355cc4d21b587d3b92229ede193699b00567280206049b893d344a3",
+        "bundle_sha256": "3bb6e45957f35360fe492d75bc13706a1ab7ab6de3a5767c19a3f9d6a5b31f69",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -5543,7 +5543,7 @@
         "entry_class": "SoustitreseuProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "c6e65b4bf19a98261f42230cfc5afaeb716799d613e03b655bcbe239e05b2bd8"
+          "provider.py": "78347a001136ec356cb5e345f14f86fb80953a2c6686498b258e499c966b94df"
         },
         "languages": [
           "eng",
@@ -6009,7 +6009,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "cf8109607660c5598e12150832424947ae156397cd58389f0249c3ea78384df0",
+        "bundle_sha256": "ee8f7b718775532b523aab31bf2ed7e8e82f7487286a8f866de6197783373464",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -6039,7 +6039,7 @@
         "entry_class": "SubclubProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "7072b1c08d886f9e7eb834e2fb7e3cc2fd36c6e2fec6666dd33dec9610d5ec91"
+          "provider.py": "9b043404c714c7a83d369676cd632c4c09bf6be442d6ad3e999450ddb732ad75"
         },
         "languages": [
           "est"
@@ -6483,7 +6483,7 @@
       "manifest": {
         "anti_captcha": true,
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "a10ba0c563d906ae0800dabca7c8507f64630f225a8c8a67675f38ae699ae184",
+        "bundle_sha256": "01bb7338ca94fd8ae5e9602f58d10a6845d7c9e122eeb8bfb8d32394b0527c82",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -6826,7 +6826,7 @@
         "entry_class": "Subs4SeriesProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "65e419a3778d550f6f18f2b3387f61f4271e546ab2d74969f3b38b4e87341b33"
+          "provider.py": "574180df2312c6ce48d4195e481453867731da017cf6ea8f8ed7e588c81dae0b"
         },
         "flaresolverr": true,
         "languages": [

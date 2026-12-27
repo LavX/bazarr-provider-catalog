@@ -473,6 +473,10 @@ def _pick_archive_member(members, payload):
     # Untagged archive: nothing to go on, so the host's episode pick decides.
     if not language or not present:
         if excluded_forced and len(subs) == 1:
+            season, episode = _safe_int(payload.get("season")), _safe_int(payload.get("episode"))
+            norm = _normalize_release(os.path.basename(subs[0]))
+            if season is not None and episode is not None and _file_has_episode_marker(norm) and not _file_matches_episode(norm, season, episode):
+                return None, "reject"
             return subs[0], "pin"
         return None, "defer"
     # Members are tagged, but none with the requested language (a French-only archive

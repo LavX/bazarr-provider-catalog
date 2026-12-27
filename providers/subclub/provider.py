@@ -52,6 +52,7 @@ _TAG_RE = re.compile(r"<[^>]+>")
 _WS_RE = re.compile(r"\s+")
 _NON_ALNUM_RE = re.compile(r"[\W_]+", re.UNICODE)
 _FORCED_SUB_RE = re.compile(r"(?:^|/)forced(?:subs?)?(?=/|$)|[._\-\s\[(]forced(?:subs?)?(?:$|[._\-\s\])])", re.I)
+_ANY_EPISODE_TAG_RE = re.compile(r"(?<![a-z0-9])(?:s\d{1,2}\s*e\d{1,3}|\d{1,2}x\d{1,3})(?!\d)", re.I)
 
 
 def _attr_val(attr_re, attrs):
@@ -454,9 +455,7 @@ def _select_zip_member(body, payload):
     skipped_forced = len(members) < len(visible)
     if skipped_forced and not members:
         raise ValueError("subclub archive contains only forced subtitles")
-    if len(members) == 1 and skipped_forced:
-        return members[0]
-    if len(members) < 2:
+    if len(members) < 2 and not skipped_forced:
         return None  # a lone member: the host's episode pick already lands here
     season = _safe_int(payload.get("season"))
     episode = _safe_int(payload.get("episode"))
@@ -467,15 +466,23 @@ def _select_zip_member(body, payload):
         # both axes, not on episode alone.
         episode_pool = [name for name in members if _member_has_episode(name, season, episode)]
         if not episode_pool:
-            # Episode requested but absent from every member: pinning a member from another
-            # episode would hard-fail the host download, so defer to host episode selection.
-            return None
-        if len(episode_pool) == 1:
+            # Episode requested but absent from every non-forced member.
+            if skipped_forced:
+                if any(_ANY_EPISODE_TAG_RE.search(_normalize_release(n).replace(".", " ")) for n in members):
+                    raise ValueError("subclub archive has no non-forced subtitle for requested episode")
+            else:
+                return None
+        elif len(episode_pool) == 1:
             # A unique season+episode match on a delimited SxxExx token is confident. Pin it
             # rather than defer: the host's fallback pick carries only the episode number
             # (no season), so for a cross-season pack it could land on the wrong season.
             return episode_pool[0]
-        pool = episode_pool
+        else:
+            pool = episode_pool
+    if len(pool) == 1 and skipped_forced:
+        return pool[0]
+    if len(pool) < 2:
+        return None
     # Several members survive (a multi-release episode, or a movie archive with several
     # release variants). Break the tie with the same release hints the result was scored on.
     # Pin only a unique winner; ties or a zero score defer to the host.

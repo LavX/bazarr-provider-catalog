@@ -1,7 +1,7 @@
 {
   "anti_captcha": true,
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "a10ba0c563d906ae0800dabca7c8507f64630f225a8c8a67675f38ae699ae184",
+  "bundle_sha256": "01bb7338ca94fd8ae5e9602f58d10a6845d7c9e122eeb8bfb8d32394b0527c82",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -344,7 +344,7 @@
   "entry_class": "Subs4SeriesProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "65e419a3778d550f6f18f2b3387f61f4271e546ab2d74969f3b38b4e87341b33"
+    "provider.py": "574180df2312c6ce48d4195e481453867731da017cf6ea8f8ed7e588c81dae0b"
   },
   "flaresolverr": true,
   "languages": [

@@ -576,7 +576,12 @@ def _first_subtitle_file(names, provider_payload=None):
     if not subtitle_names:
         raise ValueError("legendasnet archive contains no subtitle files")
     if wanted_episode is not None:
-        tagged = [(n, m) for n in subtitle_names if (m := _EPISODE_TAG_RE.search(n.replace("\\", "/")))]
+        tagged = []
+        for n in subtitle_names:
+            norm_path = n.replace("\\", "/")
+            match = _EPISODE_TAG_RE.search(norm_path.rsplit("/", 1)[-1]) or _EPISODE_TAG_RE.search(norm_path)
+            if match:
+                tagged.append((n, match))
         for name, m in tagged:
             s_raw = m.group(1) or m.group(3)
             m_season = int(s_raw) if s_raw else None
