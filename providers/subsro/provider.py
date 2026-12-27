@@ -15,8 +15,12 @@ PROVIDER_ID = "subsro"
 BASE_API_URL = "https://api.subs.ro/v1.0"
 USER_AGENT = "BazarrProviderHub/1.0 (+https://github.com/LavX/bazarr-provider-catalog)"
 HTTP_TIMEOUT_SECONDS = 15
+MAX_API_BYTES = 4 * 1024 * 1024
+MAX_DOWNLOAD_BYTES = 32 * 1024 * 1024
+MAX_ERROR_BYTES = 64 * 1024
 SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".vtt", ".sub")
-ARCHIVE_EXTENSIONS = (".zip", ".rar")
+ARCHIVE_EXTENSIONS = (".zip", ".rar", ".7z")
+SEVEN_ZIP_MAGIC = b"7z\xbc\xaf\x27\x1c"
 LANGUAGE_TO_API = {"ron": "ro", "eng": "en"}
 API_TO_LANGUAGE = {value: key for key, value in LANGUAGE_TO_API.items()}
 ALPHA3_TO_ALPHA2 = {"ron": "ro", "eng": "en"}
@@ -222,7 +226,10 @@ class SubsRoProvider:
                     params,
                     config,
                 )
-                for item in data.get("items") or []:
+                raw_items = data.get("items") if isinstance(data, dict) else None
+                for item in raw_items if isinstance(raw_items, list) else ():
+                    if not isinstance(item, dict):
+                        continue
                     result = self._result(video, item, alpha3, imdb_value)
                     if result is None:
                         continue
@@ -349,16 +356,16 @@ class SubsRoProvider:
 
     def _http_get_json(self, url, params, api_key, timeout=HTTP_TIMEOUT_SECONDS):
         full_url = _url_with_params(url, params)
-        body = self._http_request(full_url, api_key, timeout=timeout)
+        body = self._http_request(full_url, api_key, timeout=timeout, max_bytes=MAX_API_BYTES)
         try:
             return json.loads(body.decode("utf-8"))
         except json.JSONDecodeError as exc:
             raise ValueError("Subs.ro API returned invalid JSON") from exc
 
     def _http_get_bytes(self, url, api_key, timeout=HTTP_TIMEOUT_SECONDS):
-        return self._http_request(url, api_key, timeout=timeout)
+        return self._http_request(url, api_key, timeout=timeout, max_bytes=MAX_DOWNLOAD_BYTES)
 
-    def _http_request(self, url, api_key, timeout=HTTP_TIMEOUT_SECONDS):
+    def _http_request(self, url, api_key, timeout=HTTP_TIMEOUT_SECONDS, max_bytes=MAX_DOWNLOAD_BYTES):
         url = _require_subsro_url(url)
         headers = auth_headers(api_key) if _is_subsro_auth_url(url) else {
             "Accept": "application/json",
@@ -368,9 +375,18 @@ class SubsRoProvider:
         opener = urllib.request.build_opener(_SubsRoRedirectHandler())
         try:
             with opener.open(request, timeout=timeout) as response:
-                return response.read()
+                try:
+                    data = response.read(max_bytes + 1)
+                except TypeError:
+                    data = response.read()
+                if len(data) > max_bytes:
+                    raise ValueError(f"Subs.ro response exceeded {max_bytes} byte limit")
+                return data
         except urllib.error.HTTPError as exc:
-            body = exc.read()
+            try:
+                body = exc.read(MAX_ERROR_BYTES)
+            finally:
+                exc.close()
             if exc.code == 429:
                 raise RateLimited("Subs.ro rate limited api key") from exc
             if exc.code in (401, 403):
@@ -417,7 +433,12 @@ class _SubsRoRedirectHandler(urllib.request.HTTPRedirectHandler):
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
-        _require_subsro_url(resolved)
+        try:
+            _require_subsro_url(resolved)
+        except ValueError:
+            if fp is not None:
+                fp.close()
+            raise
         redirected = super().redirect_request(req, fp, code, msg, headers, resolved)
         if redirected is not None:
             orig_host = (urllib.parse.urlsplit(req.full_url).hostname or "").lower()
@@ -475,27 +496,35 @@ def _download_payload(body, filename, payload):
 
 
 def _is_archive_body(body):
-    return _is_rar_archive(body) or zipfile.is_zipfile(io.BytesIO(body or b""))
+    raw = body or b""
+    return _is_rar_archive(raw) or raw.startswith(SEVEN_ZIP_MAGIC) or zipfile.is_zipfile(io.BytesIO(raw))
 
 
 def _select_zip_member(body, payload):
     # Pin the zip member matching the scored season+episode. Listing only, no extraction or
-    # decoding: the host reads the named member and runs chardet. Returns None for rar (not
+    # decoding: the host reads the named member and runs chardet. Returns None for rar/7z (not
     # stdlib-listable), a single member (nothing to disambiguate), a missing episode, or any
     # ambiguity, so the caller falls back to host-side episode selection.
     payload = payload or {}
-    if _is_rar_archive(body) or not zipfile.is_zipfile(io.BytesIO(body)):
+    raw = body or b""
+    if _is_rar_archive(raw) or raw.startswith(SEVEN_ZIP_MAGIC) or not zipfile.is_zipfile(io.BytesIO(raw)):
         return None
-    with zipfile.ZipFile(io.BytesIO(body)) as archive:
-        members = [
+    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+        all_members = [
             name
             for name in archive.namelist()
             if not name.endswith("/")
             and _subtitle_extension(name)
             and not name.rsplit("/", 1)[-1].startswith(".")
         ]
-    if len(members) < 2:
+    if len(all_members) < 2:
         return None  # a lone member: the host's episode pick already lands here
+    # Subs.ro never serves forced requests, so strip forced tracks before pinning.
+    members = [
+        name
+        for name in all_members
+        if "forced" not in _clean_tokens(name.rsplit("/", 1)[-1].rsplit(".", 1)[0])
+    ]
     season = _int_or_none(payload.get("season"))
     episode = _int_or_none(payload.get("episode"))
     if episode is None:

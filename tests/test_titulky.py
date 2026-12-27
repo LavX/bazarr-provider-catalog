@@ -508,8 +508,8 @@ class TitulkyProviderTests(unittest.TestCase):
             def getcode(self):
                 return 200
 
-            def read(self):
-                return self._body
+            def read(self, size=-1):
+                return self._body if size is None or size < 0 else self._body[:size]
 
             @property
             def headers(self):
@@ -559,8 +559,9 @@ class TitulkyProviderTests(unittest.TestCase):
             def getcode(self):
                 return 200
 
-            def read(self):
-                return b"recovered"
+            def read(self, size=-1):
+                data = b"recovered"
+                return data if size is None or size < 0 else data[:size]
 
             @property
             def headers(self):
@@ -655,6 +656,95 @@ class TitulkyProviderTests(unittest.TestCase):
         # A persistent transient error is retried up to the cap, then re-raised
         # unchanged so the provider surfaces the same failure it does today.
         self.assertEqual(len(attempts), self.mod.RETRY_MAX_ATTEMPTS)
+
+    def test_url_allowlist_vip_cookie_strip_fresh_retry_7z_forced_and_delay(self):
+        import urllib.request
+        from unittest.mock import patch
+
+        provider = self.mod.TitulkyProvider()
+        provider._cookies = {"sid": "vip-secret"}
+
+        for bad in ("file:///etc/passwd", "http://premium.titulky.com/download.php?id=1", "https://evil.example/x"):
+            with self.assertRaises(ValueError):
+                provider._http_get(bad)
+
+        self.assertNotIn("Cookie", provider._headers(target_url="https://cdn.titulky.com/x"))
+        self.assertIn("Cookie", provider._headers(target_url="https://premium.titulky.com/x"))
+
+        handler = self.mod._TitulkyRedirectHandler()
+        req = urllib.request.Request(
+            "https://premium.titulky.com/download.php?id=1",
+            headers={"Cookie": "sid=vip-secret"},
+        )
+        with self.assertRaises(ValueError):
+            handler.redirect_request(req, None, 302, "Found", {}, "https://evil.example/steal")
+        sub_req = handler.redirect_request(req, None, 302, "Found", {}, "https://cdn.titulky.com/file.zip")
+        self.assertNotIn("Cookie", dict(sub_req.header_items()))
+
+        seen_reqs = []
+
+        class _Resp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def getcode(self):
+                return 200
+
+            def read(self, size=-1):
+                return b"ok" if size < 0 else b"ok"[:size]
+
+            headers = {}
+
+            def geturl(self):
+                return "https://premium.titulky.com/?action=serial"
+
+        class _ProxyRetryOpener:
+            def open(self, r, timeout=30):
+                del timeout
+                seen_reqs.append(r)
+                if len(seen_reqs) == 1:
+                    r.set_proxy("proxy.local:8080", "https")
+                    raise self.mod.urllib.error.URLError("blip")
+                assert r._tunnel_host is None
+                return _Resp()
+
+        _ProxyRetryOpener.mod = self.mod
+        with patch.object(self.mod.urllib.request, "build_opener", return_value=_ProxyRetryOpener()), patch.object(
+            self.mod.time, "sleep"
+        ):
+            res = provider._http_get("https://premium.titulky.com/?action=serial")
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(len(seen_reqs), 2)
+        self.assertIsNot(seen_reqs[0], seen_reqs[1])
+
+        seven_z = b"7z\xbc\xaf\x27\x1c" + b"\x00" * 32
+        p7z = self.mod.build_download_payload(seven_z, {"filename": "a.7z", "episode": 2})
+        self.assertEqual(base64.b64decode(p7z["archive_b64"]), seven_z)
+        self.assertEqual(p7z["episode"], 2)
+
+        forced_heavy = _zip_body(
+            {
+                "Chernobyl.S01E01.1080p.BluRay.REMUX.HEVC.Atmos.x265.NTb.forced.srt": b"forced\n",
+                "Chernobyl.S01E01.WEB.srt": b"normal\n",
+            }
+        )
+        picked = self.mod.build_download_payload(
+            forced_heavy,
+            {
+                "filename": "titulky.201.sk.zip",
+                "release_info": "Chernobyl S01E01 1080p BluRay REMUX HEVC Atmos x265 NTb",
+                "season": 1,
+                "episode": 1,
+            },
+        )
+        self.assertEqual(picked["member"], "Chernobyl.S01E01.WEB.srt")
+
+        with patch.object(self.mod.time, "sleep") as mock_sleep:
+            self.mod._sleep({"request_delay_ms": "200"})
+            mock_sleep.assert_called_once_with(0.2)
 
 
 if __name__ == "__main__":

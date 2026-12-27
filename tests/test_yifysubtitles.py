@@ -293,11 +293,34 @@ class YifyParserTests(unittest.TestCase):
         for release in ("Dune.2021.WEB.H264", "Dune.2021.WEB-DL", "Dune.2021.WEBRip"):
             self.assertTrue(self.mod._source_matches("Web", release), release)
 
-    def test_extract_download_rejects_damaged_and_unsupported_archives(self):
+    def test_extract_download_rejects_damaged_archives_and_passes_rar_7z_through(self):
         damaged = _zip_with({"Dune.srt": SRT_BODY})[:40]
-        for body in (damaged, b"Rar!\x1a\x07\x01\x00data", b"7z\xbc\xaf\x27\x1cdata"):
-            with self.subTest(body=body[:4]), self.assertRaisesRegex(ValueError, "damaged or unsupported"):
-                self.mod.extract_download(body)
+        with self.assertRaisesRegex(ValueError, "damaged or unsupported"):
+            self.mod.extract_download(damaged)
+        for body in (b"Rar!\x1a\x07\x00data", b"Rar!\x1a\x07\x01\x00data", b"7z\xbc\xaf\x27\x1cdata"):
+            with self.subTest(body=body[:7]):
+                result = self.mod.extract_download(body)
+                self.assertEqual(base64.b64decode(result["archive_b64"].encode("ascii")), body)
+                self.assertEqual(result["archive_sha256"], hashlib.sha256(body).hexdigest())
+                self.assertNotIn("member", result)
+                self.assertNotIn("encoding", result)
+
+    def test_select_subtitle_file_excludes_forced_members(self):
+        selected = self.mod.select_subtitle_file(
+            [
+                "Dune.2021.1080p.WEBRip-CM.forced.en.srt",
+                "Dune.2021.720p.srt",
+            ],
+            {
+                "release": "Dune 2021 1080p WEBRip-CM",
+                "resolution": "1080p",
+                "source": "Web",
+                "release_group": "CM",
+            },
+        )
+        self.assertEqual(selected, "Dune.2021.720p.srt")
+        with self.assertRaises(ValueError):
+            self.mod.select_subtitle_file(["Dune.2021.forced.srt"], {})
 
     def test_search_skips_an_unusable_imdb_id_without_network(self):
         provider = self.mod.YifySubtitlesProvider()
@@ -683,6 +706,19 @@ class YifyProviderTests(unittest.TestCase):
                 b"<!DOCTYPE html><html><body>error</body></html>",
                 {"filename": "yifysubtitles.364913.en.zip"},
             )
+
+    def test_http_get_enforces_response_size_cap(self):
+        provider = self.mod.YifySubtitlesProvider()
+
+        class OversizedOpener:
+            def open(self, request, timeout=None):
+                del request, timeout
+                return io.BytesIO(b"a" * 2048)
+
+        provider._opener = OversizedOpener()
+        with mock.patch.object(self.mod, "MAX_RESPONSE_BYTES", 1024):
+            with self.assertRaisesRegex(ValueError, "size limit"):
+                provider._http_get("https://yifysubtitles.ch/movie-imdb/tt1160419")
 
 
 def rows_page_url():

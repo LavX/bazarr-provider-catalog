@@ -600,6 +600,94 @@ class SubsRoZipMemberSelectionTests(unittest.TestCase):
         result = self._download(archive, {"season": None, "episode": 5})
         self.assertEqual(result["member"], "Show.S01E05.WEB.srt")
 
+    def test_forced_member_is_excluded_before_pinning(self):
+        only_forced_match = _multi_zip_body(
+            [
+                ("Show.S01E05.forced.srt", b"forced"),
+                ("Show.S01E06.WEB.srt", b"six"),
+            ]
+        )
+        deferred = self._download(only_forced_match, {"season": 1, "episode": 5})
+        self.assertNotIn("member", deferred)
+        self.assertEqual(deferred["episode"], 5)
+
+        mixed = _multi_zip_body(
+            [
+                ("Show.S01E05.forced.ro.srt", b"forced"),
+                ("Show.S01E05.WEB.srt", b"normal"),
+            ]
+        )
+        pinned = self._download(mixed, {"season": 1, "episode": 5})
+        self.assertEqual(pinned["member"], "Show.S01E05.WEB.srt")
+
+    def test_seven_zip_archive_is_returned_as_archive_b64(self):
+        archive = b"7z\xbc\xaf\x27\x1c" + b"\x00" * 32
+        result = self._download(archive, {"season": 1, "episode": 5})
+        self.assertEqual(base64.b64decode(result["archive_b64"]), archive)
+        self.assertEqual(result["archive_sha256"], hashlib.sha256(archive).hexdigest())
+        self.assertEqual(result["episode"], 5)
+        self.assertNotIn("content_b64", result)
+        self.assertNotIn("member", result)
+
+    def test_search_ignores_non_dict_json_response(self):
+        provider = self.mod.SubsRoProvider()
+        provider._http_get_json = lambda url, params, api_key, timeout=15: ["unexpected"]
+        results = provider.search(
+            {"kind": "movie", "title": "Inception", "year": 2010, "imdb_id": "tt1375666"},
+            [{"alpha3": "eng", "alpha2": "en"}],
+            {"api_key": "key-one", "request_delay_ms": 0},
+        )
+        self.assertEqual(results, [])
+
+    def test_http_request_closes_http_error_and_caps_response_size(self):
+        import urllib.error
+        from unittest.mock import patch
+
+        provider = self.mod.SubsRoProvider()
+        closed = []
+
+        class FakeFP(io.BytesIO):
+            def close(self):
+                closed.append(True)
+                super().close()
+
+        err = urllib.error.HTTPError(
+            "https://api.subs.ro/v1.0/search/imdbid/tt1",
+            403,
+            "Forbidden",
+            {},
+            FakeFP(b'{"message": "bad key"}'),
+        )
+
+        class FakeOpener:
+            def open(self, req, timeout=15):
+                del req, timeout
+                raise err
+
+        with patch.object(self.mod.urllib.request, "build_opener", return_value=FakeOpener()):
+            with self.assertRaisesRegex(ValueError, "bad key"):
+                provider._http_request("https://api.subs.ro/v1.0/search/imdbid/tt1", "k")
+        self.assertTrue(closed)
+
+        class OversizedResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, n=-1):
+                return b"x" * (n if n > 0 else 100)
+
+        class OversizedOpener:
+            def open(self, req, timeout=15):
+                del req, timeout
+                return OversizedResponse()
+
+        with patch.object(self.mod.urllib.request, "build_opener", return_value=OversizedOpener()):
+            with self.assertRaisesRegex(ValueError, "byte limit"):
+                provider._http_request("https://api.subs.ro/v1.0/search/imdbid/tt1", "k", max_bytes=16)
+
 
 if __name__ == "__main__":
     unittest.main()

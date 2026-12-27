@@ -871,7 +871,7 @@ def _skip_download(endpoint, subtitle_id, subtitle_format, reason):
 
 
 def _is_archive(body):
-    return body.startswith((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08"))
+    return body.startswith((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08", b"7z\xbc\xaf\x27\x1c"))
 
 
 def _is_rar(body):

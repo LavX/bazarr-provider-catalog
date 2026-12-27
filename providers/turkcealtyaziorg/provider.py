@@ -35,6 +35,8 @@ DEFAULT_USER_AGENT = (
     "(KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36"
 )
 HTTP_TIMEOUT_SECONDS = 30
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024
+MAX_FLARESOLVERR_BYTES = 8 * 1024 * 1024
 DEFAULT_FLARESOLVERR_TIMEOUT_MS = 60000
 MAX_FLARESOLVERR_TIMEOUT_MS = 60000
 SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".vtt", ".sub")
@@ -194,6 +196,7 @@ class TurkceAltyaziOrgProvider:
         page_url = payload.get("page_url")
         if not page_url:
             raise ValueError("turkcealtyaziorg download requires page_url")
+        page_url = _require_ta_url(page_url)
         config = dict(config or {})
         cookies = _parse_cookies(config)
         headers = self._headers(config)
@@ -224,6 +227,8 @@ class TurkceAltyaziOrgProvider:
         configured_user_agent = str((config or {}).get("user_agent") or "").strip()
         if configured_user_agent and not self._helper_user_agent and configured_user_agent != self._user_agent:
             self._user_agent = configured_user_agent
+            if self._session is not None and hasattr(self._session, "close"):
+                self._session.close()
             self._session = None
         user_agent = self._helper_user_agent or configured_user_agent or self._user_agent
         return {
@@ -287,30 +292,40 @@ class TurkceAltyaziOrgProvider:
         return response
 
     def _send(self, method, url, headers, cookies, data, timeout, allow_redirects):
+        cur_url = _require_ta_url(url)
+        cur_method = method
+        cur_data = data
         session = self._get_session()
-        request_headers = dict(headers or {})
-        request_cookies = cookies or None
-        try:
-            if method == "POST":
-                response = session.post(
-                    url,
-                    data=data,
-                    headers=request_headers,
-                    cookies=request_cookies,
-                    timeout=timeout,
-                    allow_redirects=allow_redirects,
-                )
-            else:
-                response = session.get(
-                    url,
-                    headers=request_headers,
-                    cookies=request_cookies,
-                    timeout=timeout,
-                    allow_redirects=allow_redirects,
-                )
-        except Exception as exc:
-            raise RuntimeError(f"TurkceAltyazi request failed: {exc}") from exc
-        return _session_response(response)
+        req_headers = dict(headers or {})
+        req_cookies = cookies or None
+        for _hop in range(6):
+            try:
+                if callable(getattr(session, "request", None)):
+                    raw = session.request(
+                        cur_method,
+                        cur_url,
+                        data=cur_data if cur_method == "POST" else None,
+                        headers=req_headers,
+                        cookies=req_cookies,
+                        timeout=timeout,
+                        allow_redirects=False,
+                        stream=True,
+                    )
+                elif cur_method == "POST":
+                    raw = session.post(cur_url, data=cur_data, headers=req_headers, cookies=req_cookies, timeout=timeout, allow_redirects=False)
+                else:
+                    raw = session.get(cur_url, headers=req_headers, cookies=req_cookies, timeout=timeout, allow_redirects=False)
+            except Exception as exc:
+                raise RuntimeError(f"TurkceAltyazi request failed: {exc}") from exc
+            resp = _session_response(raw)
+            location = next((v for k, v in resp.headers.items() if str(k).lower() == "location"), None)
+            if not allow_redirects or resp.status not in {301, 302, 303, 307, 308} or not location:
+                return resp
+            cur_url = _require_ta_url(urllib.parse.urljoin(cur_url, str(location)))
+            if resp.status in {301, 302, 303}:
+                cur_method = "GET"
+                cur_data = None
+        raise RuntimeError("TurkceAltyazi exceeded maximum redirect hops")
 
     def _apply_delay(self, config):
         delay_ms = _config_int((config or {}).get("request_delay_ms")) or 0
@@ -329,26 +344,36 @@ class TurkceAltyaziOrgProvider:
         max_timeout = _flaresolverr_timeout_ms(config)
         payload = {"cmd": "request.get", "url": url, "maxTimeout": max_timeout}
         data = self._post_flaresolverr(endpoint, payload, timeout=max(max_timeout / 1000 + 5, 15))
-        solution = data.get("solution") or {}
-        return self._inject_solution(solution)
+        solution = data.get("solution") if isinstance(data, dict) else None
+        return self._inject_solution(solution if isinstance(solution, dict) else {})
 
     def _post_flaresolverr(self, url, payload, timeout):
-        body = json.dumps(payload).encode("utf-8")
+        target = str(url or "").strip()
+        if not _http_endpoint_ok(target):
+            raise PermissionError("TurkceAltyazi FlareSolverr URL must use http or https")
         request = urllib.request.Request(
-            url,
-            data=body,
+            target,
+            data=json.dumps(payload).encode("utf-8"),
             headers={"Content-Type": "application/json", "User-Agent": self._helper_user_agent or self._user_agent},
             method="POST",
         )
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
-                response_body = response.read()
+            with urllib.request.build_opener(_SolverHttpRedirect()).open(request, timeout=timeout) as resp:
+                raw = resp.read(MAX_FLARESOLVERR_BYTES + 1)
+        except urllib.error.HTTPError as exc:
+            code = exc.code
+            exc.close()
+            raise PermissionError(f"TurkceAltyazi FlareSolverr request failed: HTTP {code}") from exc
         except urllib.error.URLError as exc:
             raise PermissionError(f"TurkceAltyazi FlareSolverr request failed: {exc.reason}") from exc
+        if len(raw) > MAX_FLARESOLVERR_BYTES:
+            raise PermissionError("TurkceAltyazi FlareSolverr response exceeded size limit")
         try:
-            data = json.loads(response_body.decode("utf-8"))
-        except json.JSONDecodeError as exc:
+            data = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise PermissionError("TurkceAltyazi FlareSolverr returned invalid JSON") from exc
+        if not isinstance(data, dict):
+            raise PermissionError("TurkceAltyazi FlareSolverr returned unexpected JSON shape")
         if data.get("status") == "error":
             raise PermissionError(f"TurkceAltyazi FlareSolverr error: {data.get('message') or 'unknown error'}")
         return data
@@ -368,6 +393,8 @@ class TurkceAltyaziOrgProvider:
             session.headers["User-Agent"] = user_agent
         injected = set()
         for cookie in solution.get("cookies") or []:
+            if not isinstance(cookie, dict):
+                continue
             name = cookie.get("name")
             value = cookie.get("value")
             if not name or value is None:
@@ -497,12 +524,16 @@ def solve_anubis_challenge(session, challenge_url, original_url, timeout=HTTP_TI
     query = urllib.parse.parse_qs(parsed.query)
     redir = query.get("redir", [parsed.path])[0]
     base = f"{parsed.scheme}://{parsed.netloc}"
-    challenge_page_url = challenge_url if challenge_url.startswith("http") else base + challenge_url
+    challenge_page_url = _require_ta_url(challenge_url if challenge_url.startswith("http") else base + challenge_url)
     started = time.monotonic()
     pow_deadline = started + min(max(float(timeout or HTTP_TIMEOUT_SECONDS), 0.1), ANUBIS_MAX_POW_SECONDS)
 
-    response = session.get(challenge_page_url, timeout=(10, timeout), allow_redirects=True)
-    challenge = _extract_anubis_challenge(getattr(response, "text", ""))
+    response = session.get(challenge_page_url, timeout=(10, timeout), allow_redirects=False)
+    try:
+        challenge = _extract_anubis_challenge(getattr(response, "text", ""))
+    finally:
+        if hasattr(response, "close"):
+            response.close()
     if not challenge:
         return None
 
@@ -516,9 +547,13 @@ def solve_anubis_challenge(session, challenge_url, original_url, timeout=HTTP_TI
         delay = min(max(float(challenge.get("delay", 1) or 0), 0.0), ANUBIS_MAX_DELAY_SECONDS)
         if delay > 0:
             time.sleep(delay)
-        solved = session.get(redirect_url, timeout=(10, timeout), allow_redirects=True)
-        if solved.cookies:
-            session.cookies.update(solved.cookies)
+        solved = session.get(redirect_url, timeout=(10, timeout), allow_redirects=False)
+        try:
+            if solved.cookies:
+                session.cookies.update(solved.cookies)
+        finally:
+            if hasattr(solved, "close"):
+                solved.close()
     elif method == "preact":
         result, delay = _solve_preact(challenge["randomData"], challenge["difficulty"])
         if delay > 0:
@@ -560,12 +595,55 @@ def solve_anubis_challenge(session, challenge_url, original_url, timeout=HTTP_TI
     return cookies or None
 
 
+def _http_endpoint_ok(url):
+    p = urllib.parse.urlsplit(url)
+    return p.scheme.lower() in ("http", "https") and bool(p.hostname)
+
+
+class _SolverHttpRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        dest = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        if not _http_endpoint_ok(dest):
+            if fp is not None:
+                fp.close()
+            raise PermissionError("TurkceAltyazi FlareSolverr redirect uses disallowed scheme")
+        return super().redirect_request(req, fp, code, msg, headers, dest)
+
+
+def _require_ta_url(url):
+    text = str(url or "").strip()
+    parts = urllib.parse.urlsplit(text)
+    host = parts.netloc.lower().removesuffix(":443")
+    if parts.scheme.lower() != "https" or not (host == "turkcealtyazi.org" or host.endswith(".turkcealtyazi.org")) or not all(c.isalnum() or c in ".-" for c in host):
+        raise ValueError("turkcealtyaziorg URL must use https://turkcealtyazi.org")
+    return text
+
+
 def _session_response(response):
-    body = getattr(response, "content", b"")
-    if isinstance(body, str):
-        body = body.encode("utf-8")
-    headers = dict(getattr(response, "headers", {}) or {})
-    return HttpResponse(getattr(response, "status_code", 200), body, headers, getattr(response, "url", ""))
+    try:
+        iter_content = getattr(response, "iter_content", None)
+        if callable(iter_content):
+            chunks = []
+            total = 0
+            for chunk in iter_content(chunk_size=65536):
+                if not chunk:
+                    continue
+                total += len(chunk)
+                if total > MAX_RESPONSE_BYTES:
+                    raise ValueError("turkcealtyaziorg response exceeded size limit")
+                chunks.append(chunk)
+            body = b"".join(chunks)
+        else:
+            body = getattr(response, "content", b"")
+            if isinstance(body, str):
+                body = body.encode("utf-8")
+            if len(body) > MAX_RESPONSE_BYTES:
+                raise ValueError("turkcealtyaziorg response exceeded size limit")
+        headers = dict(getattr(response, "headers", {}) or {})
+        return HttpResponse(getattr(response, "status_code", 200), body, headers, getattr(response, "url", ""))
+    finally:
+        if hasattr(response, "close"):
+            response.close()
 
 
 def _flaresolverr_url(config):
@@ -664,9 +742,14 @@ def _looks_like_search_entry(node):
 
 
 def _parse_entry(node, video):
-    page_link = urllib.parse.urljoin(BASE_URL, node.first_link() or "")
+    raw_link = (node.first_link() or "").strip()
     language = _entry_language(node)
-    if not page_link or not language:
+    if not raw_link or not language:
+        return None
+    page_link = urllib.parse.urljoin(BASE_URL, raw_link)
+    try:
+        _require_ta_url(page_link)
+    except ValueError:
         return None
     season = None
     episode = None
@@ -938,18 +1021,20 @@ def _download_payload(body, payload, page_url):
 
 
 def _is_archive_body(body):
-    return _is_rar_archive(body) or zipfile.is_zipfile(io.BytesIO(body or b""))
+    raw = body or b""
+    return _is_rar_archive(raw) or raw.startswith(b"7z\xbc\xaf\x27\x1c") or zipfile.is_zipfile(io.BytesIO(raw))
 
 
 def _select_zip_member(body, payload):
     # Pin the zip member matching the requested season+episode. Listing only, no
     # extraction or decoding: the host reads the named member (an exact namelist
-    # match that hard-fails on mismatch) and runs chardet. Returns None for rar
+    # match that hard-fails on mismatch) and runs chardet. Returns None for rar/7z
     # (not stdlib-listable), a single member (nothing to disambiguate), or when no
     # single member uniquely matches, so the caller falls back to host-side episode
     # selection (which fails loudly on a true no-match instead of mis-picking).
     payload = payload or {}
-    if _is_rar_archive(body) or not zipfile.is_zipfile(io.BytesIO(body or b"")):
+    raw = body or b""
+    if _is_rar_archive(raw) or raw.startswith(b"7z\xbc\xaf\x27\x1c") or not zipfile.is_zipfile(io.BytesIO(raw)):
         return None
     season = _int_or_none(payload.get("season"))
     episode = _int_or_none(payload.get("episode"))
@@ -957,16 +1042,21 @@ def _select_zip_member(body, payload):
         # Movies (and rows without a parsed episode) have nothing to disambiguate
         # by; defer so the host applies its own member-by-episode heuristics.
         return None
-    with zipfile.ZipFile(io.BytesIO(body)) as archive:
-        members = [
+    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+        all_members = [
             name
             for name in archive.namelist()
             if not name.endswith("/")
             and _subtitle_extension(name)
             and not name.rsplit("/", 1)[-1].startswith(".")
         ]
-    if len(members) < 2:
+    if len(all_members) < 2:
         return None  # a lone member: the host's episode pick already lands here
+    members = [
+        name
+        for name in all_members
+        if "forced" not in re.split(r"[^a-z0-9]+", name.rsplit("/", 1)[-1].rsplit(".", 1)[0].lower())
+    ]
     matches = [name for name in members if _member_has_episode(name, season, episode)]
     if len(matches) == 1:
         return matches[0]

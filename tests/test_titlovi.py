@@ -505,8 +505,8 @@ class _FakeResponse:
     def getcode(self):
         return self._status
 
-    def read(self):
-        return self._body
+    def read(self, size=-1):
+        return self._body if size is None or size < 0 else self._body[:size]
 
     def __enter__(self):
         return self
@@ -870,6 +870,81 @@ class TitloviSeriesMatchingAndAuthTests(unittest.TestCase):
                 [{"alpha3": "srp"}],
                 {"username": "user", "password": "pass"},
             )
+
+    def test_retry_builds_fresh_request_and_caps_response_size(self):
+        from unittest.mock import patch
+
+        provider = self.mod.TitloviProvider()
+        seen_requests = []
+
+        def fake_open(req, timeout=10):
+            del timeout
+            seen_requests.append(req)
+            if len(seen_requests) == 1:
+                req.set_proxy("proxy.local:8080", "https")
+                raise self.mod.urllib.error.URLError("transient")
+            self.assertIsNone(req._tunnel_host)
+            return _FakeResponse(200, b"{}", {})
+
+        class _Opener:
+            def open(self, req, timeout=10):
+                return fake_open(req, timeout=timeout)
+
+        with patch.object(self.mod.urllib.request, "build_opener", return_value=_Opener()), patch.object(
+            self.mod.time, "sleep"
+        ):
+            resp = provider._http_get("https://kodi.titlovi.com/api/subtitles/search")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(len(seen_requests), 2)
+        self.assertIsNot(seen_requests[0], seen_requests[1])
+
+        class _BigOpener:
+            def open(self, req, timeout=10):
+                del req, timeout
+                return _FakeResponse(200, b"A" * 64, {})
+
+        with patch.object(self.mod, "MAX_RESPONSE_BYTES", 16), patch.object(
+            self.mod.urllib.request, "build_opener", return_value=_BigOpener()
+        ):
+            with self.assertRaisesRegex(ValueError, "size limit"):
+                provider._http_get("https://kodi.titlovi.com/api/subtitles/search")
+
+    def test_seven_zip_forced_exclusion_non_dict_json_and_string_delay(self):
+        from unittest.mock import patch
+
+        seven_z = b"7z\xbc\xaf\x27\x1c" + b"\x00" * 24
+        res = self.mod.extract_download(seven_z, {"episode": 2, "language": "srp"})
+        self.assertEqual(base64.b64decode(res["archive_b64"]), seven_z)
+        self.assertEqual(res["episode"], 2)
+        self.assertNotIn("member", res)
+
+        body = _zip_body(
+            {
+                "Chernobyl.S01E01.cyr.forced.srt": b"forced",
+                "Chernobyl.S01E01.cyr.srt": b"normal cyr",
+                "Chernobyl.S01E01.lat.srt": b"normal lat",
+            }
+        )
+        pinned = self.mod.extract_download(body, {"language": "srp", "script": "Cyrl", "season": 1, "episode": 1})
+        self.assertEqual(pinned["member"], "Chernobyl.S01E01.cyr.srt")
+
+        only_forced_cyr = _zip_body(
+            {
+                "Chernobyl.S01E01.cyr.forced.srt": b"forced",
+                "Chernobyl.S01E01.lat.srt": b"normal lat",
+            }
+        )
+        deferred = self.mod.extract_download(
+            only_forced_cyr, {"language": "srp", "script": "Cyrl", "season": 1, "episode": 1}
+        )
+        self.assertNotIn("member", deferred)
+
+        with self.assertRaises(ValueError):
+            self.mod._json_body(b'["not-an-object"]', "bad json")
+
+        with patch.object(self.mod.time, "sleep") as mock_sleep:
+            self.mod._sleep({"request_delay_ms": "300"})
+            mock_sleep.assert_called_once_with(0.3)
 
 
 if __name__ == "__main__":

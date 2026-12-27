@@ -585,7 +585,8 @@ class ZimukuProviderTests(unittest.TestCase):
             status = 302
             headers = {"Location": "/the-subtitle-file"}
 
-            def read(self):
+            def read(self, size=-1):
+                del size
                 return b""
 
             def geturl(self):
@@ -1537,6 +1538,107 @@ class ZimukuCrossTitleMergeTests(unittest.TestCase):
 
         self.assertEqual(results, [])
         self.assertEqual(len(searched), self.mod.MAX_FALLBACK_TITLE_SEARCHES)
+
+    def test_display_emits_dict(self):
+        provider = self.mod.ZimukuProvider()
+        provider._http_get_response = lambda url, timeout=30, referer=None, allow_redirects=True: self.mod.HttpResponse(
+            200, CURRENT_SEARCH_HTML, {}, url
+        )
+        results = provider.search(
+            {"kind": "movie", "title": "Dune", "year": 2021},
+            [{"alpha3": "zho", "alpha2": "zh"}],
+            {"request_delay_ms": 0},
+        )
+        self.assertTrue(results)
+        for item in results:
+            self.assertIsInstance(item["display"], dict)
+            self.assertEqual(item["display"]["source"], "zimuku.org")
+            self.assertEqual(item["display"]["release"], item["release_info"])
+
+    def test_pick_archive_member_excludes_forced_tracks(self):
+        members = [
+            "Dune.2021.chs.forced.srt",
+            "Dune.2021.forced.chs.srt",
+            "Dune.2021.chs.srt",
+        ]
+        self.assertEqual(
+            self.mod._pick_archive_member(members, {"language": "zho-CN"}),
+            ("Dune.2021.chs.srt", "pin"),
+        )
+        # Multiple non-forced members plus a forced member must pin rather than defer.
+        mixed = [
+            "Dune.2021.forced.chs.srt",
+            "Dune.2021.chs.a.srt",
+            "Dune.2021.chs.b.srt",
+        ]
+        picked, decision = self.mod._pick_archive_member(mixed, {"language": "zho-CN"})
+        self.assertEqual(decision, "pin")
+        self.assertNotIn("forced", picked)
+        # Forced-only archive must reject.
+        self.assertEqual(
+            self.mod._pick_archive_member(["Dune.2021.forced.chs.srt"], {"language": "zho-CN"}),
+            (None, "reject"),
+        )
+
+    def test_http_get_closes_http_error_enforces_allowlist_and_size_cap(self):
+        import urllib.error
+        import urllib.request
+        from unittest import mock
+
+        provider = self.mod.ZimukuProvider()
+        with self.assertRaises(ValueError):
+            provider._http_get_response("https://evil.invalid/steal")
+        with self.assertRaises(ValueError):
+            provider.download({"detail_url": "https://evil.invalid/detail/1.html"}, {"alpha3": "zho"}, {})
+
+        handler = self.mod._ZimukuRedirectHandler()
+        req = urllib.request.Request("https://zimuku.org/detail/1.html")
+        with self.assertRaises(ValueError):
+            handler.redirect_request(req, None, 302, "Found", {}, "https://evil.invalid/steal")
+
+        closed = []
+
+        class TrackedHTTPError(urllib.error.HTTPError):
+            def close(self):
+                closed.append(True)
+                super().close()
+
+        class ErrorOpener:
+            def open(self, request, timeout=None):
+                del timeout
+                raise TrackedHTTPError(request.full_url, 404, "Not Found", {}, io.BytesIO(b"challenge"))
+
+        provider._opener = ErrorOpener()
+        resp = provider._http_get_response("https://zimuku.org/search?q=test")
+        self.assertEqual(resp.status, 404)
+        self.assertEqual(resp.content, b"challenge")
+        self.assertEqual(closed, [True])
+
+        class BigResponse:
+            status = 200
+            headers = {}
+
+            def read(self, size=-1):
+                return b"a" * (size if size and size > 0 else 2048)
+
+            def geturl(self):
+                return "https://zimuku.org/file.zip"
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        class BigOpener:
+            def open(self, request, timeout=None):
+                del request, timeout
+                return BigResponse()
+
+        provider._opener = BigOpener()
+        with mock.patch.object(self.mod, "MAX_RESPONSE_BYTES", 1024):
+            with self.assertRaises(ValueError):
+                provider._http_get_response("https://zimuku.org/file.zip")
 
 
 if __name__ == "__main__":

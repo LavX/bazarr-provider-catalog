@@ -31,6 +31,11 @@ TMDB_BASE_URL = "https://api.tmdb.org/3"
 TMDB_API_KEY = "a51ee051bcd762543373903de296e0a3"
 HTTP_TIMEOUT_SECONDS = 15
 DOWNLOAD_TIMEOUT_SECONDS = 10
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024
+MAX_FLARESOLVERR_BYTES = 8 * 1024 * 1024
+ANUBIS_MAX_POW_DIFFICULTY = 8
+ANUBIS_MAX_POW_ITERATIONS = 5_000_000
+ANUBIS_MAX_DELAY_SECONDS = 10.0
 DEFAULT_FLARESOLVERR_TIMEOUT_MS = 45000
 MAX_FLARESOLVERR_TIMEOUT_MS = 45000
 SUPPORTED_EXTENSIONS = (".srt", ".sub")
@@ -157,8 +162,11 @@ def extract_download(body, payload=None):
     payload = payload or {}
     if not body or _is_html_body(body):
         raise ValueError("wizdom download did not return a subtitle payload")
-    if zipfile.is_zipfile(io.BytesIO(body)):
-        # Host-side extraction (Provider Hub v1.1+): hand the raw archive bytes back to
+    if (
+        body.startswith((b"Rar!\x1a\x07\x00", b"Rar!\x1a\x07\x01\x00", b"7z\xbc\xaf\x27\x1c"))
+        or zipfile.is_zipfile(io.BytesIO(body))
+    ):
+        # Host-side extraction (Provider Hub v1.1+): hand raw zip/rar/7z bytes back to
         # the host, which lists it, picks the member by episode, and detects encoding.
         return {
             "archive_b64": base64.b64encode(body).decode("ascii"),
@@ -183,34 +191,54 @@ class WizdomProvider:
             self._session.headers.update({"User-Agent": self._user_agent})
         return self._session
 
+    def _session_get(self, session, url, headers, timeout):
+        cur_url = _require_wizdom_url(url)
+        for _hop in range(6):
+            try:
+                if callable(getattr(session, "request", None)):
+                    raw = session.request("GET", cur_url, headers=headers, timeout=timeout, allow_redirects=False, stream=True)
+                else:
+                    raw = session.get(cur_url, headers=headers, timeout=timeout, allow_redirects=False)
+            except Exception as exc:
+                raise ServiceUnavailable(f"Wizdom request failed: {exc}") from exc
+            resp_headers = dict(getattr(raw, "headers", {}) or {})
+            status = int(getattr(raw, "status_code", 200) or 200)
+            location = next((v for k, v in resp_headers.items() if str(k).lower() == "location"), None)
+            if status in {301, 302, 303, 307, 308} and location:
+                if hasattr(raw, "close"):
+                    raw.close()
+                cur_url = _require_wizdom_url(urllib.parse.urljoin(cur_url, str(location)))
+                continue
+            return raw
+        raise ServiceUnavailable("Wizdom exceeded maximum redirect hops")
+
     def _http_get(self, url, timeout=HTTP_TIMEOUT_SECONDS, referer=None, config=None):
         if isinstance(timeout, dict) and config is None:
             config = timeout
             timeout = HTTP_TIMEOUT_SECONDS
         config = dict(config or self._request_config or {})
+        safe_url = _require_wizdom_url(url)
         session = self._get_session()
         headers = _headers(referer, session.headers.get("User-Agent") or self._user_agent)
-        try:
-            response = session.get(url, headers=headers, timeout=timeout, allow_redirects=True)
-        except Exception as exc:
-            raise ServiceUnavailable(f"Wizdom request failed: {exc}") from exc
+        response = self._session_get(session, safe_url, headers, timeout)
         body = _response_body(response)
         if is_anubis_challenge(getattr(response, "url", ""), getattr(response, "status_code", 0)) or _has_anubis_challenge_body(body):
-            solved = solve_anubis_challenge(session, response.url, url, timeout=timeout)
+            solved = solve_anubis_challenge(session, response.url, safe_url, timeout=timeout)
             if not solved:
                 raise ServiceUnavailable("Wizdom Anubis challenge could not be solved")
-            response = session.get(url, headers=headers, timeout=timeout, allow_redirects=True)
-        if _is_cloudflare_challenge(response):
-            self._fallback_to_flaresolverr(url, config)
+            response = self._session_get(session, safe_url, headers, timeout)
+            body = _response_body(response)
+        if _is_cloudflare_challenge(response, body):
+            self._fallback_to_flaresolverr(safe_url, config)
             session = self._get_session()
             headers = _headers(referer, session.headers.get("User-Agent") or self._user_agent)
-            response = session.get(url, headers=headers, timeout=timeout, allow_redirects=True)
-            if _is_cloudflare_challenge(response):
+            response = self._session_get(session, safe_url, headers, timeout)
+            body = _response_body(response)
+            if _is_cloudflare_challenge(response, body):
                 raise ServiceUnavailable("Wizdom Cloudflare challenge remained after FlareSolverr fallback")
         status = int(getattr(response, "status_code", 200) or 200)
-        body = _response_body(response)
         if status >= 400:
-            raise urllib.error.HTTPError(url, status, f"HTTP {status}", getattr(response, "headers", {}), io.BytesIO(body))
+            raise urllib.error.HTTPError(safe_url, status, f"HTTP {status}", getattr(response, "headers", {}), io.BytesIO(body))
         return body
 
     def search(self, video, languages, config):
@@ -275,26 +303,30 @@ class WizdomProvider:
         max_timeout = _flaresolverr_timeout_ms(config)
         payload = {"cmd": "request.get", "url": url, "maxTimeout": max_timeout}
         data = self._post_flaresolverr(endpoint, payload, timeout=max(max_timeout / 1000 + 10, 20))
-        solution = data.get("solution") or {}
-        self._inject_solution(solution)
+        solution = data.get("solution") if isinstance(data, dict) else None
+        self._inject_solution(solution if isinstance(solution, dict) else {})
 
     def _post_flaresolverr(self, url, payload, timeout):
-        body = json.dumps(payload).encode("utf-8")
-        request = urllib.request.Request(
-            url,
-            data=body,
-            headers={"Content-Type": "application/json", "User-Agent": self._user_agent},
-            method="POST",
-        )
+        endpoint = _require_flaresolverr_url(url)
+        headers = {"Content-Type": "application/json", "User-Agent": self._user_agent}
+        req = urllib.request.Request(endpoint, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
+        opener = urllib.request.build_opener(_WizdomSolverRedirect())
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
-                response_body = response.read()
-        except urllib.error.URLError as exc:
-            raise ServiceUnavailable(f"FlareSolverr unavailable: {exc.reason}") from exc
+            with opener.open(req, timeout=timeout) as resp:
+                raw = resp.read(MAX_FLARESOLVERR_BYTES + 1)
+        except urllib.error.HTTPError as err:
+            err.close()
+            raise ServiceUnavailable(f"FlareSolverr HTTP {err.code}") from err
+        except urllib.error.URLError as err:
+            raise ServiceUnavailable(f"FlareSolverr unavailable: {err.reason}") from err
+        if len(raw) > MAX_FLARESOLVERR_BYTES:
+            raise ServiceUnavailable("FlareSolverr response exceeded size limit")
         try:
-            data = json.loads(response_body.decode("utf-8"))
-        except json.JSONDecodeError as exc:
-            raise ServiceUnavailable("FlareSolverr returned invalid JSON") from exc
+            data = _parse_json_bytes(raw)
+        except ValueError as err:
+            raise ServiceUnavailable("FlareSolverr returned invalid JSON") from err
+        if not isinstance(data, dict):
+            raise ServiceUnavailable("FlareSolverr returned unexpected JSON shape")
         if data.get("status") == "error":
             raise ServiceUnavailable(f"FlareSolverr error: {data.get('message') or 'unknown error'}")
         return data
@@ -313,6 +345,8 @@ class WizdomProvider:
             self._user_agent = user_agent
             session.headers["User-Agent"] = user_agent
         for cookie in solution.get("cookies") or []:
+            if not isinstance(cookie, dict):
+                continue
             name = cookie.get("name")
             value = cookie.get("value")
             if not name or value is None:
@@ -369,6 +403,9 @@ class WizdomProvider:
             if not isinstance(detail_data, dict):
                 return None
             return _normalize_imdb_id(detail_data.get("imdb_id"))
+        except urllib.error.HTTPError as error:
+            error.close()
+            return None
         except (ValueError, urllib.error.URLError, ServiceUnavailable):
             return None
 
@@ -401,18 +438,62 @@ def _clean_text(value):
     return " ".join(str(value).split())
 
 
+def _require_flaresolverr_url(url):
+    text = str(url or "").strip()
+    parts = urllib.parse.urlsplit(text)
+    if parts.scheme.lower() not in {"http", "https"} or not parts.hostname:
+        raise ServiceUnavailable("FlareSolverr URL must use http or https")
+    return text
+
+
+class _WizdomSolverRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        try:
+            dest = _require_flaresolverr_url(urllib.parse.urljoin(req.full_url, str(newurl or "")))
+        except ServiceUnavailable:
+            if fp is not None:
+                fp.close()
+            raise
+        return super().redirect_request(req, fp, code, msg, headers, dest)
+
+
+def _require_wizdom_url(url):
+    text = str(url or "").strip()
+    parts = urllib.parse.urlsplit(text)
+    host, _, port = parts.netloc.lower().partition(":")
+    valid_chars = bool(host) and all(ch.isalnum() or ch in ".-" for ch in host)
+    allowed = host in {"wizdom.xyz", "api.tmdb.org"} or host.endswith(".wizdom.xyz")
+    if parts.scheme.lower() != "https" or port not in ("", "443") or not (valid_chars and allowed):
+        raise ValueError("Wizdom URL must target wizdom.xyz or api.tmdb.org over HTTPS")
+    return text
+
+
 def _response_body(response):
-    body = getattr(response, "content", b"")
-    if isinstance(body, str):
-        return body.encode("utf-8")
-    if body:
+    try:
+        stream_iter = getattr(response, "iter_content", None)
+        if callable(stream_iter):
+            buf = bytearray()
+            for piece in stream_iter(chunk_size=65536):
+                if piece:
+                    buf.extend(piece)
+                    if len(buf) > MAX_RESPONSE_BYTES:
+                        raise ValueError("Wizdom response exceeded size limit")
+            return bytes(buf)
+        body = getattr(response, "content", b"")
+        if isinstance(body, str):
+            body = body.encode("utf-8")
+        if not body:
+            text = getattr(response, "text", "")
+            if isinstance(text, str) and text:
+                body = text.encode("utf-8")
+            elif hasattr(response, "read"):
+                body = response.read(MAX_RESPONSE_BYTES + 1)
+        if len(body) > MAX_RESPONSE_BYTES:
+            raise ValueError("Wizdom response exceeded size limit")
         return body
-    text = getattr(response, "text", "")
-    if isinstance(text, str) and text:
-        return text.encode("utf-8")
-    if hasattr(response, "read"):
-        return response.read()
-    return b""
+    finally:
+        if hasattr(response, "close"):
+            response.close()
 
 
 def _has_anubis_challenge_body(body):
@@ -440,7 +521,7 @@ def _extract_anubis_challenge(html_text):
         return {
             "method": "metarefresh",
             "redirect_url": meta_match.group("url"),
-            "delay": int(meta_match.group("delay")),
+            "delay": min(max(int(meta_match.group("delay")), 0), int(ANUBIS_MAX_DELAY_SECONDS)),
             "difficulty": 0,
         }
     text = html_text or ""
@@ -451,24 +532,35 @@ def _extract_anubis_challenge(html_text):
     if not close_match:
         return None
     try:
-        data = json.loads(text[match.end():close_match.start()].strip())
+        parsed = json.loads(text[match.end():close_match.start()].strip())
     except json.JSONDecodeError:
         return None
-    challenge = data.get("challenge") or {}
-    if "randomData" not in challenge or "id" not in challenge:
+    challenge = parsed.get("challenge") if isinstance(parsed, dict) else None
+    if not isinstance(challenge, dict) or not {"randomData", "id"}.issubset(challenge):
+        return None
+    difficulty = _as_int(challenge.get("difficulty", 4))
+    if difficulty is None or difficulty < 0:
         return None
     return {
         "id": challenge["id"],
         "randomData": challenge["randomData"],
-        "difficulty": int(challenge.get("difficulty", 4)),
+        "difficulty": difficulty,
         "method": challenge.get("method", "fast"),
     }
 
 
-def _solve_pow(random_data, difficulty, deadline=None):
-    prefix = "0" * difficulty
+def _solve_pow(random_data, difficulty, deadline=None, max_iterations=ANUBIS_MAX_POW_ITERATIONS):
+    try:
+        target = int(difficulty)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ServiceUnavailable("Invalid Wizdom Anubis proof-of-work difficulty") from exc
+    if target < 0 or target > ANUBIS_MAX_POW_DIFFICULTY:
+        raise ServiceUnavailable(f"Wizdom Anubis proof-of-work difficulty {target} exceeds cap")
+    prefix = "0" * target
     nonce = 0
     while True:
+        if nonce >= max_iterations:
+            raise ServiceUnavailable("Wizdom Anubis proof-of-work iteration limit exceeded")
         if deadline is not None and time.monotonic() >= deadline:
             raise ServiceUnavailable("Wizdom Anubis proof-of-work timed out")
         digest = hashlib.sha256(f"{random_data}{nonce}".encode("utf-8")).hexdigest()
@@ -478,7 +570,23 @@ def _solve_pow(random_data, difficulty, deadline=None):
 
 
 def _solve_preact(random_data, difficulty):
-    return hashlib.sha256(random_data.encode("utf-8")).hexdigest(), difficulty * 0.125
+    return hashlib.sha256(random_data.encode("utf-8")).hexdigest(), max(0.0, float(difficulty) * 0.125)
+
+
+def _same_origin(first_url, second_url):
+    try:
+        a = urllib.parse.urlsplit(str(first_url or ""))
+        b = urllib.parse.urlsplit(str(second_url or ""))
+        a_port, b_port = a.port or 443, b.port or 443
+    except ValueError:
+        return False
+    if b.scheme.lower() != "https" or not b.hostname or "@" in b.netloc:
+        return False
+    return (a.scheme.lower(), (a.hostname or "").lower(), a_port) == (
+        b.scheme.lower(),
+        (b.hostname or "").lower(),
+        b_port,
+    )
 
 
 def solve_anubis_challenge(session, challenge_url, original_url, timeout=HTTP_TIMEOUT_SECONDS):
@@ -487,28 +595,32 @@ def solve_anubis_challenge(session, challenge_url, original_url, timeout=HTTP_TI
     query = urllib.parse.parse_qs(parsed.query)
     redir = query.get("redir", [parsed.path])[0]
     base = f"{parsed.scheme}://{parsed.netloc}"
-    challenge_page_url = challenge_url if challenge_url.startswith("http") else base + challenge_url
+    challenge_page_url = _require_wizdom_url(challenge_url if challenge_url.startswith("http") else base + challenge_url)
     started = time.monotonic()
     deadline = started + max(float(timeout or HTTP_TIMEOUT_SECONDS), 0.1)
 
-    response = session.get(challenge_page_url, timeout=(10, timeout), allow_redirects=True)
+    response = session.get(challenge_page_url, timeout=(10, timeout), allow_redirects=False)
     challenge = _extract_anubis_challenge(getattr(response, "text", ""))
     if not challenge:
         return None
 
     method = challenge["method"]
     if method == "metarefresh":
-        redirect_url = challenge["redirect_url"]
-        if not redirect_url.startswith("http"):
-            redirect_url = base + redirect_url
-        time.sleep(challenge.get("delay", 1))
-        solved = session.get(redirect_url, timeout=(10, timeout), allow_redirects=True)
+        redirect_url = urllib.parse.urljoin(base + "/", challenge["redirect_url"])
+        if not _same_origin(challenge_page_url, redirect_url):
+            raise ServiceUnavailable("Wizdom Anubis metarefresh redirect left challenge origin")
+        delay = min(max(float(challenge.get("delay", 1) or 0), 0.0), ANUBIS_MAX_DELAY_SECONDS)
+        if delay > deadline - time.monotonic():
+            raise ServiceUnavailable("Wizdom Anubis metarefresh delay exceeded timeout")
+        if delay > 0:
+            time.sleep(delay)
+        solved = session.get(redirect_url, timeout=(10, timeout), allow_redirects=False)
         if solved.cookies:
             session.cookies.update(solved.cookies)
     elif method == "preact":
         result, delay = _solve_preact(challenge["randomData"], challenge["difficulty"])
         remaining = deadline - time.monotonic()
-        if delay > remaining:
+        if delay > remaining or delay > ANUBIS_MAX_DELAY_SECONDS:
             raise ServiceUnavailable("Wizdom Anubis preact challenge timed out")
         if delay > 0:
             time.sleep(delay)
@@ -549,10 +661,10 @@ def solve_anubis_challenge(session, challenge_url, original_url, timeout=HTTP_TI
     return cookies or None
 
 
-def _is_cloudflare_challenge(response):
+def _is_cloudflare_challenge(response, body=None):
     headers = {str(key).lower(): str(value).lower() for key, value in (getattr(response, "headers", {}) or {}).items()}
-    text = (getattr(response, "text", "") or "").lower()
-    if not text:
+    text = (body.decode("utf-8", "ignore") if isinstance(body, bytes) else (getattr(response, "text", "") or "")).lower()
+    if not text and body is None:
         text = _response_body(response).decode("utf-8", "ignore").lower()
     status = int(getattr(response, "status_code", 0) or 0)
     if headers.get("cf-ray") and status in {403, 503}:

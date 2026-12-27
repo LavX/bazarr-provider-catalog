@@ -30,7 +30,7 @@ _PROVIDER_DIR = os.path.dirname(__file__)
 if _PROVIDER_DIR and _PROVIDER_DIR not in sys.path:
     sys.path.insert(0, _PROVIDER_DIR)
 
-from yunsuo_templates import YUNSUO_CAPTCHA_TEMPLATE_ROWS
+from yunsuo_templates import YUNSUO_CAPTCHA_TEMPLATE_ROWS  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +38,9 @@ PROVIDER_ID = "zimuku"
 BASE_URL = "https://zimuku.org"
 SEARCH_URL = f"{BASE_URL}/search"
 HTTP_TIMEOUT_SECONDS = 30
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024
+MAX_ERROR_BYTES = 4 * 1024 * 1024
+MAX_SOLVER_BYTES = 2 * 1024 * 1024
 MAX_MERGED_TITLE_SEARCHES = 2
 MAX_FALLBACK_TITLE_SEARCHES = 5
 YUNSUO_MAX_VERIFY_ATTEMPTS = 8
@@ -315,15 +318,49 @@ def parse_search_results(body, video):
             if not _season_matches(title, video.get("season")):
                 continue
             entry_season = _season_from_title(title) or 1
+        url = _absolute_url(anchor["href"])
+        if not _is_zimuku_url(url):
+            continue
         rows.append(
             {
                 "title": title,
-                "url": _absolute_url(anchor["href"]),
+                "url": url,
                 "year": _result_year(title, video),
                 "season": entry_season,
             }
         )
     return rows
+
+
+def _append_subtitle_rows(rows, seen, row_html, anchor, raw_name, entry_title, season, year):
+    if not raw_name or _is_sup_row(row_html, raw_name):
+        return
+    release = _extract_name(raw_name)
+    release = os.path.splitext(release)[0] or os.path.splitext(raw_name)[0]
+    if not release:
+        return
+    detail_url = _absolute_url(anchor["href"])
+    if not _is_zimuku_url(detail_url):
+        return
+    row_languages = _languages_from_row(row_html, release)
+    mixed_chinese = "zho-CN" in row_languages and "zho-TW" in row_languages
+    for language in row_languages:
+        key = (anchor["href"], language)
+        if key in seen:
+            continue
+        seen.add(key)
+        rows.append(
+            {
+                "language": language,
+                "detail_url": detail_url,
+                "release_info": release,
+                "raw_name": raw_name,
+                "entry_title": entry_title,
+                "season": season,
+                "mixed_chinese": mixed_chinese,
+                "year": year,
+            }
+        )
 
 
 def parse_search_subtitle_rows(body, video):
@@ -343,69 +380,20 @@ def parse_search_subtitle_rows(body, video):
             if not anchor or "/detail/" not in anchor["href"]:
                 continue
             raw_name = _strip_tags(anchor.get("title") or anchor["text"])
-            if not raw_name or _is_sup_row(row, raw_name):
-                continue
-            release = _extract_name(raw_name)
-            release = os.path.splitext(release)[0] or os.path.splitext(raw_name)[0]
-            if not release:
-                continue
-            row_languages = _languages_from_row(row, release)
-            mixed_chinese = "zho-CN" in row_languages and "zho-TW" in row_languages
-            for language in row_languages:
-                key = (anchor["href"], language)
-                if key in seen:
-                    continue
-                seen.add(key)
-                rows.append(
-                    {
-                        "language": language,
-                        "detail_url": _absolute_url(anchor["href"]),
-                        "release_info": release,
-                        "raw_name": raw_name,
-                        "entry_title": title,
-                        "season": entry_season,
-                        "mixed_chinese": mixed_chinese,
-                        "year": year,
-                    }
-                )
+            _append_subtitle_rows(rows, seen, row, anchor, raw_name, title, entry_season, year)
     return rows
 
 
 def parse_episode_page(body, year=None, entry_title=None, season=None):
-    text = _decode(body)
     rows = []
     seen = set()
-    for match in _ROW_RE.finditer(text):
+    for match in _ROW_RE.finditer(_decode(body)):
         row = match.group("body")
         anchor = _first_anchor(row)
         if not anchor:
             continue
         raw_name = _strip_tags(anchor["text"])
-        if not raw_name or _is_sup_row(row, raw_name):
-            continue
-        release = _extract_name(raw_name)
-        release = os.path.splitext(release)[0] or os.path.splitext(raw_name)[0]
-        if not release:
-            continue
-        row_languages = _languages_from_row(row, release)
-        mixed_chinese = "zho-CN" in row_languages and "zho-TW" in row_languages
-        for language in row_languages:
-            key = (anchor["href"], language)
-            if key in seen:
-                continue
-            seen.add(key)
-            rows.append(
-                {
-                    "language": language,
-                    "detail_url": _absolute_url(anchor["href"]),
-                    "release_info": release,
-                    "raw_name": raw_name,
-                    "entry_title": entry_title,
-                    "season": season,
-                    "mixed_chinese": mixed_chinese,
-                    "year": year,
-                }
-            )
+        _append_subtitle_rows(rows, seen, row, anchor, raw_name, entry_title, season, year)
     return rows
 
 
@@ -511,6 +499,17 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
         return None
 
 
+class _ZimukuRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        try:
+            target = _check_zimuku_url(urllib.parse.urljoin(req.full_url, str(newurl or "")))
+        except ValueError:
+            if fp is not None:
+                fp.close()
+            raise
+        return super().redirect_request(req, fp, code, msg, headers, target)
+
+
 class ZimukuProvider:
     def __init__(self):
         self._user_agent = ua_generator.generate(
@@ -521,8 +520,9 @@ class ZimukuProvider:
         ).text
         self._cookie_jar = CookieJar()
         cookie_processor = urllib.request.HTTPCookieProcessor(self._cookie_jar)
-        self._opener = urllib.request.build_opener(cookie_processor)
+        self._opener = urllib.request.build_opener(cookie_processor, _ZimukuRedirectHandler())
         self._no_redirect_opener = urllib.request.build_opener(cookie_processor, _NoRedirectHandler())
+        self._solver_opener = urllib.request.build_opener(_NoRedirectHandler())
 
     def search(self, video, languages, config):
         video = video or {}
@@ -689,7 +689,11 @@ class ZimukuProvider:
             "hearing_impaired": False,
             "page_link": item["detail_url"],
             "provider_payload": payload,
-            "display": item["release_info"],
+            "display": {
+                "source": "zimuku.org",
+                "title": item.get("entry_title") or item["release_info"],
+                "release": item["release_info"],
+            },
         }
 
     def _bypass_get(self, url, config, referer=None):
@@ -802,31 +806,46 @@ class ZimukuProvider:
         return None
 
     def _http_get_response(self, url, timeout=HTTP_TIMEOUT_SECONDS, referer=None, allow_redirects=True):
+        url = _check_zimuku_url(url)
         headers = {
             "User-Agent": self._user_agent,
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
         }
-        if referer:
+        if referer and _is_zimuku_url(referer):
             headers["Referer"] = referer
         request = urllib.request.Request(url, headers=headers, method="GET")
         opener = self._opener if allow_redirects else self._no_redirect_opener
         try:
             with opener.open(request, timeout=timeout) as response:
+                body = response.read(MAX_RESPONSE_BYTES + 1)
+                if len(body) > MAX_RESPONSE_BYTES:
+                    raise ValueError("zimuku response exceeded maximum size")
                 return HttpResponse(
                     getattr(response, "status", 200),
-                    response.read(),
+                    body,
                     dict(response.headers.items()),
                     response.geturl(),
                 )
         except urllib.error.HTTPError as error:
-            return HttpResponse(error.code, error.read(), dict(error.headers.items()), error.geturl())
+            try:
+                body = error.read(MAX_ERROR_BYTES)
+            finally:
+                error.close()
+            return HttpResponse(error.code, body, dict(error.headers.items()), error.geturl())
 
     def _raw_request(self, url, method="GET", data=None, headers=None, timeout=HTTP_TIMEOUT_SECONDS):
         url = _validate_external_solver_url(url)
         request = urllib.request.Request(url, data=data, headers=headers or {}, method=method)
-        with self._no_redirect_opener.open(request, timeout=timeout) as response:
-            return response.read()
+        try:
+            with self._solver_opener.open(request, timeout=timeout) as response:
+                body = response.read(MAX_SOLVER_BYTES + 1)
+        except urllib.error.HTTPError as error:
+            error.close()
+            raise
+        if len(body) > MAX_SOLVER_BYTES:
+            raise ValueError("zimuku captcha solver response exceeded maximum size")
+        return body
 
     def _set_cookie(self, name, value, url):
         host = urllib.parse.urlparse(url).hostname or urllib.parse.urlparse(BASE_URL).hostname
@@ -1303,17 +1322,35 @@ def _raw_absolute_url(value):
     return f"{BASE_URL}/{value.lstrip('/')}"
 
 
+def _check_zimuku_url(url):
+    text = str(url or "").strip()
+    parsed = urllib.parse.urlsplit(text)
+    host = parsed.netloc.lower().removesuffix(":443")
+    allowed = host in {"zimuku.org", "srtku.com"} or host.endswith((".zimuku.org", ".srtku.com"))
+    if parsed.scheme.lower() != "https" or not allowed or not all(ch.isalnum() or ch in ".-" for ch in host):
+        raise ValueError("zimuku URL must stay on https://zimuku.org")
+    return text
+
+
+def _is_zimuku_url(url):
+    try:
+        _check_zimuku_url(url)
+        return True
+    except ValueError:
+        return False
+
+
 def _resolve_url(base_url, href):
     href = html.unescape((href or "").strip())
     if href.startswith("//"):
-        return _quote_url(f"https:{href}")
+        return _check_zimuku_url(_quote_url(f"https:{href}"))
     base = html.unescape((base_url or BASE_URL).strip())
     if base.startswith("//"):
         base = f"https:{base}"
     joined = urllib.parse.urljoin(base, href)
     if joined.startswith("//"):
         joined = f"https:{joined}"
-    return _quote_url(joined)
+    return _check_zimuku_url(_quote_url(joined))
 
 
 def _yunsuo_source_url(challenge, fallback_url):
@@ -1653,10 +1690,16 @@ def _archive_member_score(name):
     return score
 
 
+def _is_forced_member(name):
+    stem = os.path.splitext((name or "").replace("\\", "/").rsplit("/", 1)[-1])[0]
+    return "forced" in _normalize(stem).split()
+
+
 def _pick_archive_member(members, payload):
     # Language- and episode-pin one member from host-listed archive names
-    # (tri-state pin/defer/reject). Excludes .txt instruction files and enforces
-    # requested Chinese script variants so Simplified and Traditional never cross.
+    # (tri-state pin/defer/reject). Excludes .txt instruction files and forced
+    # tracks, and enforces requested Chinese script variants so Simplified and
+    # Traditional never cross.
     payload = payload or {}
     language = _language_code(payload.get("language"))
     requested_variant = _requested_chinese_variant(payload.get("language"))
@@ -1676,6 +1719,9 @@ def _pick_archive_member(members, payload):
         and not _is_hidden_member(name)
         and _subtitle_extension(name)
     ]
+    non_forced = [name for name in subs if not _is_forced_member(name)]
+    has_forced = len(non_forced) < len(subs)
+    subs = non_forced
     if not subs:
         return None, "reject"
 
@@ -1723,6 +1769,7 @@ def _pick_archive_member(members, payload):
     if (
         len(pool) == len(subs)
         and not has_txt
+        and not has_forced
         and not narrowed_by_episode
         and _archive_member_score(ranked[0]) == _archive_member_score(ranked[-1])
     ):

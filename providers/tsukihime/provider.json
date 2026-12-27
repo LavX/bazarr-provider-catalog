@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "e49b3fda8cf5117be0e4db1901b8f7c926de700d0b55d00b7ea368985632f672",
+  "bundle_sha256": "70959423cb456f6c06fb039a8ffe4a7fdbc10cdbfef50a53dea927fc2a2cf2ec",
   "config_schema": {
     "additionalProperties": false,
     "type": "object"
@@ -12,7 +12,7 @@
   "entry_class": "TsukiHimeProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "a0a001acb5727885a82f58c7ae3452bf76ceeed39948187ff8210aec8c412e19"
+    "provider.py": "4d8158a68d92c2b5926312a5fc4843f005b48f13974a6ef5a367fa6b3ede4dc3"
   },
   "languages": [
     "afr",
@@ -99,5 +99,5 @@
     "episode",
     "movie"
   ],
-  "version": "0.1.4"
+  "version": "0.1.5"
 }

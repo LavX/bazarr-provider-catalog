@@ -21,6 +21,8 @@ BASE_URL = "https://subsunacs.net"
 SEARCH_URL = f"{BASE_URL}/search.php"
 HOME_URL = f"{BASE_URL}/index.php"
 HTTP_TIMEOUT_SECONDS = 10
+MAX_PAGE_BYTES = 8 * 1024 * 1024
+MAX_ARCHIVE_BYTES = 32 * 1024 * 1024
 SUPPORTED_LANGUAGES = {"bul": "bg", "eng": "en"}
 ALPHA2_TO_ALPHA3 = {"bg": "bul", "en": "eng"}
 SUBTITLE_EXTENSIONS = (".srt", ".sub", ".txt")
@@ -40,7 +42,9 @@ MOVIE_NAME_FIXES = {
     "Bill & Ted Face the Music": "Bill Ted Face the Music",
 }
 
-_ROW_RE = re.compile(r"<tr\b[^>]*\bonmouseover=['\"][^>]*>(?P<body>.*?)</tr>", re.I | re.S)
+_TR_OPEN_RE = re.compile(r"<tr\b(?P<attrs>[^<>]*)>", re.I)
+_TR_CLOSE_RE = re.compile(r"</tr>", re.I | re.ASCII)
+_ONMOUSEOVER_RE = re.compile(r"\bonmouseover=['\"]", re.I)
 _CELL_RE = re.compile(r"<td\b(?P<attrs>[^>]*)>(?P<body>.*?)</td>", re.I | re.S)
 _ANCHOR_RE = re.compile(r"<a\b(?P<attrs>[^>]*)>(?P<body>.*?)</a>", re.I | re.S)
 _HREF_RE = re.compile(r"\bhref=['\"](?P<href>[^'\"]+)['\"]", re.I)
@@ -56,8 +60,13 @@ _TITLE_EPISODE_RE = re.compile(r"\s(?P<season>\d{1,2})x(?P<episode>\d{1,3})(?:\b
 def parse_search_results(body):
     text = _decode_html(body)
     rows = []
-    for match in _ROW_RE.finditer(text):
-        row = match.group("body")
+    for match in _TR_OPEN_RE.finditer(text):
+        if not _ONMOUSEOVER_RE.search(match.group("attrs")):
+            continue
+        close = _TR_CLOSE_RE.search(text, match.end())
+        if not close:
+            break
+        row = text[match.end():close.start()]
         cells = [cell.group("body") for cell in _CELL_RE.finditer(row)]
         if len(cells) < 6:
             continue
@@ -138,6 +147,17 @@ def derive_matches(video, item):
     return matches
 
 
+def _verify_subsunacs_url(url):
+    raw = str(url or "").strip()
+    split = urllib.parse.urlsplit(raw)
+    host, _, port = split.netloc.lower().partition(":")
+    if split.scheme.lower() != "https" or port not in ("", "443") or not all(c.isalnum() or c in ".-" for c in host):
+        raise ValueError("subsunacs URL must target https://subsunacs.net")
+    if host != "subsunacs.net" and not host.endswith(".subsunacs.net"):
+        raise ValueError("subsunacs URL must target https://subsunacs.net")
+    return raw
+
+
 class SubsUnacsProvider:
     def __init__(self):
         self._user_agent = ua_generator.generate(
@@ -147,20 +167,39 @@ class SubsUnacsProvider:
             options=Options(latest_versions=True),
         ).text
         self._cookie_jar = CookieJar()
-        self._opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self._cookie_jar))
+
+        class _RedirectGuard(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                try:
+                    target = _verify_subsunacs_url(urllib.parse.urljoin(req.full_url, str(newurl or "")))
+                except ValueError:
+                    if fp is not None:
+                        fp.close()
+                    raise
+                return super().redirect_request(req, fp, code, msg, headers, target)
+
+        self._opener = urllib.request.build_opener(_RedirectGuard(), urllib.request.HTTPCookieProcessor(self._cookie_jar))
 
     def _http_get(self, url, timeout=HTTP_TIMEOUT_SECONDS, referer=None):
-        request = urllib.request.Request(url, headers=_headers(referer, self._user_agent))
+        safe_url = _verify_subsunacs_url(url)
+        request = urllib.request.Request(safe_url, headers=_headers(referer, self._user_agent))
         with self._opener.open(request, timeout=timeout) as response:
-            return response.read()
+            body = response.read(MAX_ARCHIVE_BYTES + 1)
+            if len(body) > MAX_ARCHIVE_BYTES:
+                raise ValueError("subsunacs response exceeded size limit")
+            return body
 
     def _http_post(self, url, data, timeout=HTTP_TIMEOUT_SECONDS, referer=None):
+        safe_url = _verify_subsunacs_url(url)
         encoded = urllib.parse.urlencode(data).encode("utf-8")
         headers = _headers(referer, self._user_agent)
         headers["Content-Type"] = "application/x-www-form-urlencoded"
-        request = urllib.request.Request(url, data=encoded, headers=headers, method="POST")
+        request = urllib.request.Request(safe_url, data=encoded, headers=headers, method="POST")
         with self._opener.open(request, timeout=timeout) as response:
-            return response.read()
+            body = response.read(MAX_PAGE_BYTES + 1)
+            if len(body) > MAX_PAGE_BYTES:
+                raise ValueError("subsunacs search response exceeded size limit")
+            return body
 
     def search(self, video, languages, config):
         video = dict(video or {})
@@ -273,16 +312,20 @@ class SubsUnacsProvider:
         }
 
     def download(self, provider_payload, language, config):
-        del language, config
+        del config
         payload = dict(provider_payload or {})
+        if isinstance(language, dict) and "forced" in language:
+            payload["forced"] = bool(language["forced"])
         if payload.get("entry_url"):
-            body = self._http_get(payload["entry_url"], referer=payload.get("download_url") or SEARCH_URL)
+            entry_url = _verify_subsunacs_url(payload["entry_url"])
+            body = self._http_get(entry_url, referer=payload.get("download_url") or SEARCH_URL)
             return self._resolve_download(body, payload, referer=payload.get("download_url") or SEARCH_URL)
         url = payload.get("download_url")
         if not url:
             raise ValueError("subsunacs download requires download_url or entry_url")
-        body = self._http_get(url, referer=SEARCH_URL)
-        return self._resolve_download(body, payload, referer=url)
+        safe_url = _verify_subsunacs_url(url)
+        body = self._http_get(safe_url, referer=SEARCH_URL)
+        return self._resolve_download(body, payload, referer=safe_url)
 
     def _resolve_download(self, body, payload, referer):
         # Reject broken responses up front: the download endpoint can answer with an empty
@@ -295,7 +338,8 @@ class SubsUnacsProvider:
             entries = parse_detail_entries(body)
             if entries:
                 selected = select_subtitle_file(entries, payload)
-                data = self._http_get(selected["entry_url"], referer=referer)
+                entry_url = _verify_subsunacs_url(selected["entry_url"])
+                data = self._http_get(entry_url, referer=referer)
                 return _download_payload(data, {**payload, "filename": selected["filename"]})
             raise ValueError(f"subsunacs returned an HTML/error page for {payload.get('download_url')}")
         return _download_payload(body, payload)
@@ -634,11 +678,13 @@ def _select_zip_member(body, payload):
         ]
     if len(members) < 2:
         return None  # a lone member: the host's episode pick already lands here
+    want_forced = bool(payload.get("forced"))
+    eligible = [name for name in members if _entry_flags(name)[0] == want_forced]
     season = _safe_int(payload.get("season"))
     episode = _safe_int(payload.get("episode"))
     if season is None or episode is None:
         return None  # movie or unknown episode: nothing to narrow on, defer to the host
-    matches = [name for name in members if _member_has_episode(name, season, episode)]
+    matches = [name for name in eligible if _member_has_episode(name, season, episode)]
     if len(matches) == 1:
         return matches[0]
     # Zero matches (pinning a wrong member would hard-fail the host download) or several
@@ -699,9 +745,9 @@ def _content_type(subtitle_format):
 
 
 def _sleep(config):
-    delay_ms = (config or {}).get("request_delay_ms", 0) or 0
+    delay_ms = _safe_int((config or {}).get("request_delay_ms")) or 0
     if delay_ms > 0:
-        time.sleep(min(int(delay_ms), 5000) / 1000.0)
+        time.sleep(min(delay_ms, 5000) / 1000.0)
 
 
 def _title_matches(wanted, candidate):

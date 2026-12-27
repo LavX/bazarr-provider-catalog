@@ -5,6 +5,7 @@ import hashlib
 import html
 import io
 import json
+import os
 import re
 import socket
 import time
@@ -45,6 +46,10 @@ DEFAULT_FLARESOLVERR_TIMEOUT_MS = 10000
 MAX_FLARESOLVERR_TIMEOUT_MS = 30000
 FLARESOLVERR_HTTP_TIMEOUT_BUFFER_SECONDS = 5
 MAX_FLARESOLVERR_HTTP_TIMEOUT_SECONDS = 30
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024
+MAX_FLARESOLVERR_BYTES = 8 * 1024 * 1024
+MAX_REDIRECTS = 5
+_DEFAULT_URLOPEN = urllib.request.urlopen
 SUPPORTED_LANGUAGES = {
     "bul": "bg",
     "eng": "en",
@@ -71,7 +76,8 @@ CLOUDFLARE_BODY_MARKERS = (
 _TAG_RE = re.compile(r"<[^>]+>")
 _BR_RE = re.compile(r"<br\s*/?>", re.I)
 _WS_RE = re.compile(r"\s+")
-_TR_RE = re.compile(r"<tr\b[^>]*>(?P<body>.*?)</tr>", re.I | re.S)
+_TR_OPEN_RE = re.compile(r"<tr\b[^<>]*>", re.I)
+_TR_CLOSE_RE = re.compile(r"</tr>", re.I | re.ASCII)
 _ANCHOR_OPEN_RE = re.compile(r"<a\b(?P<attrs>[^<>]*)>", re.I)
 _ANCHOR_CLOSE_RE = re.compile(r"</a>", re.I | re.ASCII)
 _A_RE = re.compile(r"<a\b(?P<attrs>[^>]*)>(?P<body>.*?)</a>", re.I | re.S)
@@ -169,12 +175,24 @@ def _first_anchor_with_class(html_text, tokens):
     return None
 
 
+def _iter_table_rows(html_text):
+    pos = 0
+    while True:
+        opened = _TR_OPEN_RE.search(html_text, pos)
+        if not opened:
+            return
+        closed = _TR_CLOSE_RE.search(html_text, opened.end())
+        if not closed:
+            return
+        yield html_text[opened.end():closed.start()]
+        pos = closed.end()
+
+
 def parse_imdb_results(body):
     text = _decode(body)
     rows = []
     seen = set()
-    for tr_match in _TR_RE.finditer(text):
-        row_html = tr_match.group("body")
+    for row_html in _iter_table_rows(text):
         anchor = _first_anchor_with_class(row_html, ("balon", "selector"))
         if not anchor:
             continue
@@ -183,7 +201,7 @@ def parse_imdb_results(body):
         if not href:
             continue
         page_url = _absolute_url(href).rstrip("/") + "/"
-        if page_url in seen:
+        if not _is_site_url(page_url) or page_url in seen:
             continue
         seen.add(page_url)
         title = _strip_tags(raw_title)
@@ -207,7 +225,7 @@ def parse_imdb_results(body):
         if not href:
             continue
         page_url = _absolute_url(href).rstrip("/") + "/"
-        if page_url in seen:
+        if not _is_site_url(page_url) or page_url in seen:
             continue
         seen.add(page_url)
         row_html = item_match.group("body")
@@ -333,17 +351,22 @@ def extract_download(body, payload=None):
 
 
 def _is_archive_body(body):
-    return _is_rar_archive(body) or zipfile.is_zipfile(io.BytesIO(body or b""))
+    return _is_rar_archive(body) or _is_7z_archive(body) or zipfile.is_zipfile(io.BytesIO(body or b""))
+
+
+def _member_is_forced(name):
+    stem = os.path.splitext((name or "").replace("\\", "/").rsplit("/", 1)[-1])[0]
+    return "forced" in _normalize(stem).split()
 
 
 def _select_zip_member(body, payload):
     # Pin the zip member matching the scored release group / resolution / source. Listing
     # only, no extraction or decoding: the host reads the named member and runs chardet.
-    # Returns None for rar (not stdlib-listable), a single member (nothing to
+    # Returns None for rar/7z (not stdlib-listable), a single member (nothing to
     # disambiguate), or when no field breaks the tie, so the caller falls back to
     # host-side episode selection.
     payload = payload or {}
-    if _is_rar_archive(body) or not zipfile.is_zipfile(io.BytesIO(body)):
+    if _is_rar_archive(body) or _is_7z_archive(body) or not zipfile.is_zipfile(io.BytesIO(body)):
         return None
     with zipfile.ZipFile(io.BytesIO(body)) as archive:
         members = [
@@ -353,8 +376,13 @@ def _select_zip_member(body, payload):
             and _subtitle_extension(name)
             and not name.rsplit("/", 1)[-1].startswith(".")
         ]
+    normal = [name for name in members if not _member_is_forced(name)]
+    if members and not normal:
+        raise ValueError("yavkanet archive contains only forced subtitles")
+    had_forced = len(normal) < len(members)
+    members = normal
     if len(members) < 2:
-        return None  # a lone member: the host's episode pick already lands here
+        return members[0] if had_forced and members else None
     # Narrow to the requested episode first; the host can already do this, but a pack with
     # several release groups per episode leaves it guessing among the matches.
     season = _safe_int(payload.get("season"))
@@ -368,7 +396,7 @@ def _select_zip_member(body, payload):
             return None
         pool = episode_pool
     if len(pool) < 2:
-        return None  # a single episode match: host episode selection already lands here
+        return pool[0] if had_forced else None
     # Break the tie with the same fields the result was scored on. Pin only a unique winner.
     video = payload.get("video") or {}
     best, best_score, tied = None, 0, False
@@ -379,7 +407,7 @@ def _select_zip_member(body, payload):
         elif score == best_score and best is not None:
             tied = True
     if best is None or best_score == 0 or tied:
-        return None  # cannot confidently disambiguate; let the host pick by episode
+        return pool[0] if had_forced else None
     return best
 
 
@@ -433,14 +461,16 @@ class YavkaNetProvider:
         results = []
         seen = set()
         for row in parse_imdb_results(body):
-            if not _row_matches_video(video, row):
+            if not _row_matches_video(video, row) or not _is_site_url(row.get("page_url")):
                 continue
             _sleep(config)
             try:
+                page_url = _site_url(row["page_url"])
                 form = parse_download_form(
-                    self._http_get(row["page_url"], config=config, state=self._http_state, referer=imdb_url),
-                    row["page_url"],
+                    self._http_get(page_url, config=config, state=self._http_state, referer=imdb_url),
+                    page_url,
                 )
+                _site_url(form["action_url"])
             except Exception:
                 continue
             for language in requested:
@@ -533,6 +563,7 @@ def _result_from_row(video, row, form, language):
 
 
 def _http_request(method, url, data=None, timeout=HTTP_TIMEOUT_SECONDS, config=None, state=None, referer=None):
+    url = _site_url(url)
     state = state if state is not None else {}
     config = config or {}
     scraper = _get_cloudscraper(state)
@@ -543,25 +574,16 @@ def _http_request(method, url, data=None, timeout=HTTP_TIMEOUT_SECONDS, config=N
     if method == "POST":
         request_kwargs["data"] = data or {}
     try:
-        response = _request_with_retry(scraper, method, url, request_kwargs)
+        status_code, headers, final_url, body = _request_with_retry(scraper, method, url, request_kwargs)
     except Exception as exc:
         if _flaresolverr_url(config) and _is_cloudflare_exception(exc):
             return _flaresolverr_request(method, url, data=data, timeout=timeout, config=config, state=state)
         raise
-    body = getattr(response, "content", None)
-    if body is None:
-        body = str(getattr(response, "text", "")).encode("utf-8")
-    status_code = getattr(response, "status_code", 0)
-    if is_anubis_challenge(getattr(response, "url", ""), status_code) or _has_anubis_challenge_body(body):
-        solved = solve_anubis_challenge(scraper, response.url, url, timeout=timeout)
+    if is_anubis_challenge(final_url, status_code) or _has_anubis_challenge_body(body):
+        solved = solve_anubis_challenge(scraper, final_url, url, timeout=timeout)
         if not solved:
             raise CloudflareBlockedError("yavkanet Anubis challenge could not be solved")
-        response = _request_with_retry(scraper, method, url, request_kwargs)
-        body = getattr(response, "content", None)
-        if body is None:
-            body = str(getattr(response, "text", "")).encode("utf-8")
-        status_code = getattr(response, "status_code", 0)
-    headers = getattr(response, "headers", {}) or {}
+        status_code, headers, final_url, body = _request_with_retry(scraper, method, url, request_kwargs)
     if is_cloudflare_challenge(status_code, headers, body):
         if _flaresolverr_url(config):
             return _flaresolverr_request(method, url, data=data, timeout=timeout, config=config, state=state)
@@ -579,36 +601,83 @@ def _http_request(method, url, data=None, timeout=HTTP_TIMEOUT_SECONDS, config=N
     return body
 
 
-def _request_with_retry(scraper, method, url, request_kwargs):
-    """Perform the raw cloudscraper call with a bounded transport retry.
+def _read_bounded_body(response, limit=None):
+    cap = MAX_RESPONSE_BYTES if limit is None else limit
+    try:
+        headers = getattr(response, "headers", {}) or {}
+        raw_len = headers.get("Content-Length") or headers.get("content-length")
+        if raw_len is not None and _safe_int(raw_len) is not None and int(raw_len) > cap:
+            raise ValueError("yavkanet response exceeded size limit")
+        if "_content_consumed" in getattr(response, "__dict__", {}) and callable(getattr(response, "iter_content", None)):
+            parts = []
+            size = 0
+            for chunk in response.iter_content(chunk_size=65536):
+                if not chunk:
+                    continue
+                size += len(chunk)
+                if size > cap:
+                    raise ValueError("yavkanet response exceeded size limit")
+                parts.append(chunk)
+            return b"".join(parts)
+        body = getattr(response, "content", None)
+        if body is None:
+            body = str(getattr(response, "text", "")).encode("utf-8")
+        if len(body) > cap:
+            raise ValueError("yavkanet response exceeded size limit")
+        return body
+    finally:
+        close = getattr(response, "close", None)
+        if callable(close):
+            close()
 
-    Only TRANSIENT transport failures are retried: connection/DNS/reset errors,
-    read timeouts, and responses carrying a transient HTTP status (5xx / 429).
-    A Cloudflare/Anubis exception, an HTTP 4xx other than 429, and any other
-    exception propagate unchanged so the caller's existing FlareSolverr fallback
-    and status handling run exactly as before. When retries are exhausted the
-    final exception is re-raised, or the final (still-transient) response is
-    returned so the caller maps it the same way it does today.
-    """
-    last_response = None
+
+def _fetch_site_hops(scraper, method, url, request_kwargs, limit=None):
+    cap = MAX_RESPONSE_BYTES if limit is None else limit
+    cur_url = _site_url(url)
+    cur_method = method
+    hop_kwargs = dict(request_kwargs)
+    hop_kwargs["allow_redirects"] = False
+    if isinstance(getattr(scraper, "adapters", None), dict):
+        hop_kwargs["stream"] = True
+    for _hop in range(MAX_REDIRECTS + 1):
+        response = scraper.post(cur_url, **hop_kwargs) if cur_method == "POST" else scraper.get(cur_url, **hop_kwargs)
+        status = _safe_int(getattr(response, "status_code", 0)) or 0
+        headers = getattr(response, "headers", {}) or {}
+        location = headers.get("Location") or headers.get("location")
+        if status in (301, 302, 303, 307, 308) and location:
+            close = getattr(response, "close", None)
+            if callable(close):
+                close()
+            cur_url = _site_url(urllib.parse.urljoin(cur_url, str(location)))
+            if status in (301, 302, 303) and cur_method == "POST":
+                cur_method = "GET"
+                hop_kwargs.pop("data", None)
+            continue
+        body = _read_bounded_body(response, cap)
+        return status, headers, getattr(response, "url", cur_url) or cur_url, body
+    raise ValueError("yavkanet exceeded maximum redirects")
+
+
+def _request_with_retry(scraper, method, url, request_kwargs):
+    """Perform the raw cloudscraper call with a bounded transport retry."""
+    last_result = None
     for attempt in range(1, HTTP_MAX_ATTEMPTS + 1):
         try:
-            response = scraper.post(url, **request_kwargs) if method == "POST" else scraper.get(url, **request_kwargs)
+            result = _fetch_site_hops(scraper, method, url, request_kwargs)
         except Exception as exc:
-            # A Cloudflare/challenge exception is not a transport blip: hand it
-            # straight back so the FlareSolverr fallback can take over.
             if _is_cloudflare_exception(exc) or not _is_transient_transport_error(exc):
                 raise
             if attempt >= HTTP_MAX_ATTEMPTS:
                 raise
             _sleep_backoff(attempt)
             continue
-        retry_after = _transient_response_retry_after(response)
+        status, headers, _final_url, body = result
+        retry_after = _transient_response_retry_after(status, headers, body)
         if retry_after is None or attempt >= HTTP_MAX_ATTEMPTS:
-            return response
-        last_response = response
+            return result
+        last_result = result
         _sleep_backoff(attempt, retry_after)
-    return last_response
+    return last_result
 
 
 def _is_transient_transport_error(exc):
@@ -639,23 +708,10 @@ def _is_transient_transport_error(exc):
     return False
 
 
-def _transient_response_retry_after(response):
-    """Return a non-negative delay if the response is a retryable 5xx/429.
-
-    Returns None when the response is not transient (so it is returned as-is).
-    A 429/5xx that is actually a Cloudflare challenge is left for the existing
-    challenge handling, not retried here.
-    """
-    try:
-        status = int(getattr(response, "status_code", 0))
-    except (TypeError, ValueError):
-        return None
+def _transient_response_retry_after(status, headers, body):
+    """Return a non-negative delay if the response is a retryable 5xx/429."""
     if status not in RETRY_STATUS_CODES:
         return None
-    headers = getattr(response, "headers", {}) or {}
-    body = getattr(response, "content", None)
-    if body is None:
-        body = str(getattr(response, "text", "")).encode("utf-8")
     if is_cloudflare_challenge(status, headers, body):
         return None
     return _retry_after_seconds(headers)
@@ -723,7 +779,11 @@ def _extract_anubis_challenge(html_text):
         data = json.loads(text[match.end():close_match.start()].strip())
     except json.JSONDecodeError:
         return None
-    challenge = data.get("challenge") or {}
+    if not isinstance(data, dict):
+        return None
+    challenge = data.get("challenge")
+    if not isinstance(challenge, dict):
+        return None
     if "randomData" not in challenge or "id" not in challenge:
         return None
     try:
@@ -805,12 +865,14 @@ def solve_anubis_challenge(session, challenge_url, original_url, timeout=HTTP_TI
     query = urllib.parse.parse_qs(parsed.query)
     redir = query.get("redir", [parsed.path])[0]
     base = f"{parsed.scheme}://{parsed.netloc}"
-    challenge_page_url = challenge_url if challenge_url.startswith("http") else base + challenge_url
+    challenge_page_url = _site_url(challenge_url if challenge_url.startswith("http") else base + challenge_url)
     started = time.monotonic()
     pow_deadline = started + min(max(float(timeout or HTTP_TIMEOUT_SECONDS), 0.1), ANUBIS_MAX_POW_SECONDS)
 
-    response = session.get(challenge_page_url, timeout=(10, timeout), allow_redirects=True)
-    challenge = _extract_anubis_challenge(getattr(response, "text", ""))
+    _st, _hdrs, _final, page_bytes = _fetch_site_hops(
+        session, "GET", challenge_page_url, {"timeout": (10, timeout)}, limit=MAX_FLARESOLVERR_BYTES
+    )
+    challenge = _extract_anubis_challenge(page_bytes.decode("utf-8", "ignore"))
     if not challenge:
         return None
 
@@ -824,42 +886,30 @@ def solve_anubis_challenge(session, challenge_url, original_url, timeout=HTTP_TI
         delay = min(max(float(challenge.get("delay", 1) or 0), 0.0), ANUBIS_MAX_DELAY_SECONDS)
         if delay > 0:
             time.sleep(delay)
-        solved = session.get(redirect_url, timeout=(10, timeout), allow_redirects=True)
-        if getattr(solved, "cookies", None):
-            session.cookies.update(solved.cookies)
-    elif method == "preact":
-        result, delay = _solve_preact(challenge["randomData"], challenge["difficulty"])
-        if delay > 0:
-            time.sleep(delay)
-        params = {
-            "id": challenge["id"],
-            "result": result,
-            "redir": redir,
-            "elapsedTime": str(int((time.monotonic() - started) * 1000)),
-        }
-        solved = session.get(
-            f"{base}/.within.website/x/cmd/anubis/api/pass-challenge?{urllib.parse.urlencode(params)}",
-            timeout=(10, timeout),
-            allow_redirects=False,
-        )
-        if getattr(solved, "cookies", None):
-            session.cookies.update(solved.cookies)
+        _fetch_site_hops(session, "GET", redirect_url, {"timeout": (10, timeout)}, limit=MAX_FLARESOLVERR_BYTES)
     else:
-        nonce, digest = _solve_pow(challenge["randomData"], challenge["difficulty"], deadline=pow_deadline)
-        params = {
-            "id": challenge["id"],
-            "response": digest,
-            "nonce": str(nonce),
-            "redir": redir,
-            "elapsedTime": str(int((time.monotonic() - started) * 1000)),
-        }
+        if method == "preact":
+            result, delay = _solve_preact(challenge["randomData"], challenge["difficulty"])
+            if delay > 0:
+                time.sleep(delay)
+            params = {"id": challenge["id"], "result": result}
+        else:
+            nonce, digest = _solve_pow(challenge["randomData"], challenge["difficulty"], deadline=pow_deadline)
+            params = {"id": challenge["id"], "response": digest, "nonce": str(nonce)}
+        params["redir"] = redir
+        params["elapsedTime"] = str(int((time.monotonic() - started) * 1000))
         solved = session.get(
             f"{base}/.within.website/x/cmd/anubis/api/pass-challenge?{urllib.parse.urlencode(params)}",
             timeout=(10, timeout),
             allow_redirects=False,
         )
-        if getattr(solved, "cookies", None):
-            session.cookies.update(solved.cookies)
+        try:
+            if getattr(solved, "cookies", None):
+                session.cookies.update(solved.cookies)
+        finally:
+            close = getattr(solved, "close", None)
+            if callable(close):
+                close()
 
     cookies = {}
     for cookie in getattr(session, "cookies", []) or []:
@@ -868,12 +918,37 @@ def solve_anubis_challenge(session, challenge_url, original_url, timeout=HTTP_TI
     return cookies or None
 
 
+class _HttpSchemeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        try:
+            _validate_solver_endpoint(target)
+        except CloudflareBlockedError:
+            if fp is not None:
+                fp.close()
+            raise
+        return super().redirect_request(req, fp, code, msg, headers, target)
+
+
+def _validate_solver_endpoint(endpoint):
+    try:
+        parts = urllib.parse.urlsplit(str(endpoint or ""))
+        _ = parts.port
+    except ValueError as exc:
+        raise CloudflareBlockedError("yavkanet FlareSolverr URL is invalid") from exc
+    if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
+        raise CloudflareBlockedError("yavkanet FlareSolverr URL must use http:// or https://")
+    return str(endpoint)
+
+
 def _flaresolverr_request(method, url, data=None, timeout=HTTP_TIMEOUT_SECONDS, config=None, state=None):
+    url = _site_url(url)
     endpoint = _flaresolverr_url(config)
     if not endpoint:
         raise CloudflareBlockedError(
             "yavkanet hit a Cloudflare challenge and no FlareSolverr URL is configured"
         )
+    endpoint = _validate_solver_endpoint(endpoint)
     timeout_ms = _flaresolverr_timeout_ms(config)
     payload = {
         "cmd": "request.post" if method == "POST" else "request.get",
@@ -897,23 +972,40 @@ def _flaresolverr_request(method, url, data=None, timeout=HTTP_TIMEOUT_SECONDS, 
             MAX_FLARESOLVERR_HTTP_TIMEOUT_SECONDS,
             timeout_ms / 1000 + FLARESOLVERR_HTTP_TIMEOUT_BUFFER_SECONDS,
         )
-        with urllib.request.urlopen(request, timeout=max(timeout, solver_timeout)) as response:
-            body = response.read()
+        open_fn = (
+            urllib.request.build_opener(_HttpSchemeRedirectHandler()).open
+            if urllib.request.urlopen is _DEFAULT_URLOPEN
+            else urllib.request.urlopen
+        )
+        with open_fn(request, timeout=max(timeout, solver_timeout)) as response:
+            body = response.read(MAX_FLARESOLVERR_BYTES + 1)
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        raise CloudflareBlockedError(f"yavkanet FlareSolverr request failed: {exc}") from exc
     except Exception as exc:
         raise CloudflareBlockedError(f"yavkanet FlareSolverr request failed: {exc}") from exc
+    if len(body) > MAX_FLARESOLVERR_BYTES:
+        raise CloudflareBlockedError("yavkanet FlareSolverr response exceeded size limit")
     try:
         parsed = json.loads(body.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise CloudflareBlockedError("yavkanet FlareSolverr returned invalid JSON") from exc
+    if not isinstance(parsed, dict):
+        raise CloudflareBlockedError("yavkanet FlareSolverr returned unexpected payload")
     if parsed.get("status") not in (None, "ok"):
         message = parsed.get("message") or "FlareSolverr did not solve the challenge"
         raise CloudflareBlockedError(f"yavkanet {message}")
-    solution = parsed.get("solution") or {}
+    solution = parsed.get("solution")
+    if not isinstance(solution, dict):
+        raise CloudflareBlockedError("yavkanet FlareSolverr response had no solution")
     response_text = solution.get("response")
     if response_text is None:
         raise CloudflareBlockedError("yavkanet FlareSolverr response had no page body")
     result_body = response_text if isinstance(response_text, bytes) else str(response_text).encode("utf-8")
-    if is_cloudflare_challenge(solution.get("status") or 200, solution.get("headers") or {}, result_body):
+    if len(result_body) > MAX_RESPONSE_BYTES:
+        raise CloudflareBlockedError("yavkanet FlareSolverr page body exceeded size limit")
+    solution_headers = solution.get("headers") if isinstance(solution.get("headers"), dict) else {}
+    if is_cloudflare_challenge(solution.get("status") or 200, solution_headers, result_body):
         raise CloudflareBlockedError("yavkanet FlareSolverr response is still a Cloudflare challenge")
     _store_flaresolverr_solution(state, solution)
     return result_body
@@ -937,6 +1029,8 @@ def _store_flaresolverr_solution(state, solution):
     scoped = []
     host = urllib.parse.urlsplit(BASE_URL).hostname
     for cookie in solution.get("cookies") or []:
+        if not isinstance(cookie, dict):
+            continue
         name = cookie.get("name")
         value = cookie.get("value")
         domain = cookie.get("domain") or host
@@ -988,11 +1082,36 @@ def _solver_request_cookies(state, url):
 
 
 def _site_url(url):
-    parsed = urllib.parse.urlsplit(url)
+    try:
+        parsed = urllib.parse.urlsplit(str(url or ""))
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("yavkanet URL must use the provider origin") from exc
     origin = urllib.parse.urlsplit(BASE_URL)
-    if parsed.scheme != origin.scheme or parsed.netloc != origin.netloc or parsed.fragment:
-        raise ValueError("yavkanet download URL must use the provider origin")
-    return url
+    origin_host = (origin.hostname or "").lower()
+    host = (parsed.hostname or "").lower()
+    default_port = 443 if origin.scheme.lower() == "https" else 80
+    expected_port = origin.port or default_port
+    actual_port = port or default_port
+    allowed_host = host == origin_host or (origin_host == "yavka.net" and host.endswith(".yavka.net"))
+    if (
+        parsed.scheme.lower() != origin.scheme.lower()
+        or actual_port != expected_port
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.fragment
+        or not allowed_host
+    ):
+        raise ValueError("yavkanet URL must use the provider origin")
+    return str(url)
+
+
+def _is_site_url(url):
+    try:
+        _site_url(url)
+        return True
+    except ValueError:
+        return False
 
 
 def _request_headers(state=None, referer=None):
@@ -1311,6 +1430,10 @@ def _is_rar_archive(body):
     return bool(body) and (body.startswith(b"Rar!\x1a\x07\x00") or body.startswith(b"Rar!\x1a\x07\x01\x00"))
 
 
+def _is_7z_archive(body):
+    return bool(body) and body.startswith(b"7z\xbc\xaf\x27\x1c")
+
+
 def _sleep(config):
     try:
         delay_ms = int((config or {}).get("request_delay_ms", 0))
@@ -1363,7 +1486,5 @@ def _safe_int(value):
 
 
 def _absolute_url(url):
-    url = html.unescape(url or "")
-    if url.startswith("http://") or url.startswith("https://"):
-        return url
-    return urllib.parse.urljoin(HOME_URL, url)
+    text = html.unescape((url or "").strip())
+    return urllib.parse.urljoin(HOME_URL, text)

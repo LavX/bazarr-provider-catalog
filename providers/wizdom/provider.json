@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "99d860555c8526774e50ff4779f634e95aebf37703e8dde5acf8b0b6d10bb9ad",
+  "bundle_sha256": "e2f7c07477f95c11724d8bc05bba9ad55a6ad046ba71e587bc245b48dfcf6e2e",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -306,7 +306,7 @@
   "entry_class": "WizdomProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "15852fae7de608131b3cde6c86d1f1fbf833027dcc8a77b4e8ef3b9e39652ec3"
+    "provider.py": "7e1e14a73b9f335ec5b4f00ca26c4f2d69da67f11849e7407b2d4ca3ce6e45b5"
   },
   "flaresolverr": true,
   "languages": [
@@ -329,5 +329,5 @@
     "movie",
     "episode"
   ],
-  "version": "0.1.8"
+  "version": "0.1.9"
 }

@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "62e246408a0f1d365f3ac475fb8f1158014390ab79695b41ce0d9c5b100a52e8",
+  "bundle_sha256": "c1831db54b67358f590d51e97052bd5c23c9a3a6fcc05395ee878d8cba3b3359",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -30,7 +30,7 @@
   "entry_class": "SubtitrariNoiProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "28cdb7ac66be16567ae0c1658b243c55c108d730a9cb69982b1246b66478182c"
+    "provider.py": "ad26a863db6d7e6a8a31bd35544287e8caab838a1b271e6e9e53ebefeb629570"
   },
   "languages": [
     "ron"
@@ -52,5 +52,5 @@
     "movie",
     "episode"
   ],
-  "version": "0.1.7"
+  "version": "0.1.8"
 }

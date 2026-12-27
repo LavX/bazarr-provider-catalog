@@ -252,15 +252,12 @@ def _is_subtitle_member(name):
 def _is_forced_member(name):
     """True when an archive member is tagged as a forced subtitle.
 
-    Mirrors the built-in rule, boundary included: only the lowercased
-    basename's final segment before the extension counts, so
-    ``show.s01e01.forced.srt`` is forced while ``show.forced.1080p.srt``
-    is not, and ``nonforced`` as the final segment is skipped too. Forced
-    members are only for forced requests, and this provider never
-    requests forced.
+    Matches a final segment ending in ``forced`` or ``forced`` followed by a
+    trailing language tag (e.g. ``Movie.forced.bg.srt``), while keeping non-language
+    release tags like ``show.s01e01.forced.1080p.srt`` excluded.
     """
-    base = _member_basename(name).lower()
-    return os.path.splitext(base)[0].endswith("forced")
+    stem = os.path.splitext(_member_basename(name).lower())[0]
+    return stem.endswith("forced") or bool(re.search(r"forced[._-][a-z]{2,3}(?:-[a-z]{2})?$", stem))
 
 
 def _episode_tuple(text):
@@ -1233,8 +1230,31 @@ def _sleep(config):
     time.sleep(min(float(delay), 5000.0) / 1000.0)
 
 
+def _check_vladoon_url(url):
+    raw = str(url or "").strip()
+    split = urllib.parse.urlsplit(raw)
+    if split.scheme.lower() != "https":
+        raise ValueError("Vladoon URL must use https://vladoon.com")
+    host = split.netloc.lower().removesuffix(":443")
+    if not (host == "vladoon.com" or host.endswith(".vladoon.com")) or any(not (c.isalnum() or c in ".-") for c in host):
+        raise ValueError("Vladoon URL must use https://vladoon.com")
+    return raw
+
+
+class _VladoonRedirectGuard(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        try:
+            nxt = _check_vladoon_url(urllib.parse.urljoin(req.full_url, str(newurl or "")))
+        except ValueError:
+            if fp is not None:
+                fp.close()
+            raise
+        return super().redirect_request(req, fp, code, msg, headers, nxt)
+
+
 class VladoonProvider:
     def __init__(self):
+        self._opener = urllib.request.build_opener(_VladoonRedirectGuard())
         self._user_agent = ua_generator.generate(
             device="desktop",
             platform=("linux", "windows"),
@@ -1334,13 +1354,25 @@ class VladoonProvider:
         body = self._http_get(
             url, timeout=DOWNLOAD_TIMEOUT_SECONDS, max_bytes=MAX_DOWNLOAD_BYTES
         )
-        if not zipfile.is_zipfile(io.BytesIO(body)):
+        is_rar_or_7z = body.startswith((b"Rar!\x1a\x07\x00", b"Rar!\x1a\x07\x01\x00", b"7z\xbc\xaf\x27\x1c"))
+        if not is_rar_or_7z and not zipfile.is_zipfile(io.BytesIO(body)):
             raise ValueError(f"Vladoon download {url} is not an archive")
 
         archive = {
             "archive_b64": base64.b64encode(body).decode("ascii"),
             "archive_sha256": hashlib.sha256(body).hexdigest(),
         }
+        if is_rar_or_7z:
+            if payload.get("kind") == "episode":
+                try:
+                    season_num, episode_num = int(payload.get("season")), int(payload.get("episode"))
+                except (TypeError, ValueError):
+                    season_num, episode_num = None, None
+                if season_num is not None and season_num >= 0:
+                    archive["season"] = season_num
+                if episode_num is not None and episode_num >= 0:
+                    archive["episode"] = episode_num
+            return archive
         with zipfile.ZipFile(io.BytesIO(body)) as bundle:
             member_names = bundle.namelist()
             if len(member_names) > MAX_ARCHIVE_MEMBERS:
@@ -1414,20 +1446,16 @@ class VladoonProvider:
         return archive
 
     def _http_get(self, url, timeout=HTTP_TIMEOUT_SECONDS, max_bytes=MAX_SEARCH_BYTES):
+        safe_url = _check_vladoon_url(url)
         request = urllib.request.Request(
-            url,
+            safe_url,
             headers={
                 "User-Agent": self._user_agent,
                 "Accept": "application/json, application/zip, */*",
                 "Referer": BASE_URL + "/",
             },
         )
-        # Let urllib errors surface: a network failure is not an empty
-        # result and the scheduler must see the difference. The body is
-        # bounded so a runaway response cannot buffer unbounded memory in
-        # the worker (a download above the host's archive cap could never
-        # be accepted anyway).
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with self._opener.open(request, timeout=timeout) as response:
             body = response.read(max_bytes + 1)
         if len(body) > max_bytes:
             raise ValueError(f"Vladoon response from {url} exceeds {max_bytes} bytes")
