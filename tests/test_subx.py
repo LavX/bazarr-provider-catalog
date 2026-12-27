@@ -81,8 +81,10 @@ class SubXHelpersTests(unittest.TestCase):
         spain = self.mod.language_payload_from_description("Subtitulos en castellano de Espana")
         latin = self.mod.language_payload_from_description("Subtitulos latinoamericanos")
 
-        self.assertEqual(spain["country"], "ES")
-        self.assertEqual(latin["country"], "MX")
+        self.assertEqual(spain["country_alpha2"], "ES")
+        self.assertEqual(latin["country_alpha2"], "MX")
+        self.assertNotIn("country", spain)
+        self.assertNotIn("country", latin)
 
 
 class SubXProviderSearchTests(unittest.TestCase):
@@ -147,7 +149,8 @@ class SubXProviderSearchTests(unittest.TestCase):
         first = results[0]
         self.assertEqual(first["provider"], "subx")
         self.assertEqual(first["language"]["alpha3"], "spa")
-        self.assertEqual(first["language"]["country"], "MX")
+        self.assertEqual(first["language"]["country_alpha2"], "MX")
+        self.assertNotIn("country", first["language"])
         self.assertIn("title", first["matches"])
         self.assertIn("imdb_id", first["matches"])
         self.assertIn("year", first["matches"])
@@ -207,7 +210,7 @@ class SubXProviderSearchTests(unittest.TestCase):
         )
 
         self.assertEqual([item["provider_payload"]["subtitle_id"] for item in results], ["exact"])
-        self.assertEqual(results[0]["language"]["country"], "ES")
+        self.assertEqual(results[0]["language"]["country_alpha2"], "ES")
         self.assertIn("series", results[0]["matches"])
         self.assertIn("season", results[0]["matches"])
         self.assertIn("episode", results[0]["matches"])
@@ -597,6 +600,155 @@ class SubXMemberHasEpisodeTests(unittest.TestCase):
     def test_episode_digits_not_a_substring(self):
         # E20 must not be satisfied by E200 or 1080p style numbers.
         self.assertFalse(self.mod._member_has_episode("Show.S01E200.es.srt", 1, 20))
+
+
+class SubXHardeningTests(unittest.TestCase):
+    def setUp(self):
+        self.mod = _load_provider_module()
+
+    def test_country_alpha2_filters_es_es_and_es_mx(self):
+        provider = self.mod.SubXProvider()
+        provider._http_get_json = lambda path, params, api_key, timeout=10: {
+            "items": [
+                {"id": "es-1", "title": "Movie", "description": "Castellano de Espana"},
+                {"id": "mx-1", "title": "Movie", "description": "Latino"},
+            ],
+            "total": 2,
+        }
+        es_only = provider.search(
+            {"kind": "movie", "title": "Movie"},
+            [{"alpha3": "spa", "alpha2": "es", "country_alpha2": "ES"}],
+            {"api_key": "k"},
+        )
+        mx_only = provider.search(
+            {"kind": "movie", "title": "Movie"},
+            [{"alpha3": "spa", "alpha2": "es", "country_alpha2": "MX"}],
+            {"api_key": "k"},
+        )
+        self.assertEqual([r["provider_payload"]["subtitle_id"] for r in es_only], ["es-1"])
+        self.assertEqual([r["provider_payload"]["subtitle_id"] for r in mx_only], ["mx-1"])
+
+    def test_http_401_propagates_without_swallowing_and_closes_http_error(self):
+        import urllib.error
+        from unittest import mock
+
+        closed = []
+
+        class _ClosableHTTPError(urllib.error.HTTPError):
+            def read(self, amt=None):
+                return b'{"detail":"unauthorized"}'
+
+            def close(self):
+                closed.append(True)
+                super().close()
+
+        class _Opener:
+            def open(self, req, timeout=10):
+                raise _ClosableHTTPError(req.full_url, 401, "Unauthorized", {}, None)
+
+        provider = self.mod.SubXProvider()
+        with mock.patch.object(self.mod.urllib.request, "build_opener", return_value=_Opener()):
+            with self.assertRaisesRegex(ValueError, "api_key"):
+                provider.search(
+                    {"kind": "movie", "title": "Movie"},
+                    [{"alpha3": "spa"}],
+                    {"api_key": "bad"},
+                )
+        self.assertEqual(len(closed), 1)
+
+    def test_download_http_404_raises_and_rejects_json_or_html_bodies(self):
+        import urllib.error
+        from unittest import mock
+
+        closed = []
+
+        class _Closable404(urllib.error.HTTPError):
+            def read(self, amt=None):
+                return b'{"items":[],"total":0}'
+
+            def close(self):
+                closed.append(True)
+                super().close()
+
+        class _Opener:
+            def open(self, req, timeout=30):
+                raise _Closable404(req.full_url, 404, "Not Found", {}, None)
+
+        provider = self.mod.SubXProvider()
+        with mock.patch.object(self.mod.urllib.request, "build_opener", return_value=_Opener()):
+            with self.assertRaises(RuntimeError):
+                provider._http_get_bytes(
+                    "https://subx-api.duckdns.org/api/subtitles/missing/download",
+                    "k",
+                )
+        self.assertEqual(len(closed), 1)
+
+        with self.assertRaises(ValueError):
+            self.mod.build_download_payload(b'{"items":[],"total":0}', "sub.srt")
+        with self.assertRaises(ValueError):
+            self.mod.build_download_payload(b"<html><body>404</body></html>", "sub.srt")
+
+    def test_download_supports_7z_and_excludes_forced_zip_members(self):
+        seven_zip = b"7z\xbc\xaf\x27\x1c\x00\x04payload"
+        res = self.mod.build_download_payload(seven_zip, "sub.7z", {"episode": 2})
+        self.assertEqual(base64.b64decode(res["archive_b64"]), seven_zip)
+        self.assertEqual(res["episode"], 2)
+
+        archive = _zip_multi(
+            {
+                "Show.S01E02.forced.es.srt": b"1\nForced\n",
+                "Show.S01E02.es.srt": b"1\nFull\n",
+            }
+        )
+        pinned = self.mod.build_download_payload(archive, "sub.zip", {"season": 1, "episode": 2})
+        self.assertEqual(pinned["member"], "Show.S01E02.es.srt")
+
+        forced_only = _zip_multi({"Show.S01E02.forced.es.srt": b"1\nForced\n"})
+        deferred = self.mod.build_download_payload(forced_only, "sub.zip", {"season": 1, "episode": 2})
+        self.assertNotIn("member", deferred)
+
+        neg_ep = self.mod.build_download_payload(seven_zip, "sub.7z", {"episode": -3})
+        self.assertIsNone(neg_ep["episode"])
+        zero_ep = self.mod.build_download_payload(seven_zip, "sub.7z", {"episode": 0})
+        self.assertEqual(zero_ep["episode"], 0)
+        bool_ep = self.mod.build_download_payload(seven_zip, "sub.7z", {"episode": True})
+        self.assertIsNone(bool_ep["episode"])
+        neg_zip = self.mod.build_download_payload(archive, "sub.zip", {"season": 1, "episode": -2})
+        self.assertNotIn("member", neg_zip)
+        self.assertIsNone(neg_zip["episode"])
+
+    def test_non_dict_json_and_oversized_response_are_guarded(self):
+        from unittest import mock
+
+        provider = self.mod.SubXProvider()
+        provider._http_get_json = lambda path, params, api_key, timeout=10: ["not", "a", "dict"]
+        self.assertEqual(
+            provider.search({"kind": "movie", "title": "Movie"}, [{"alpha3": "spa"}], {"api_key": "k"}),
+            [],
+        )
+        provider._http_get_json = lambda path, params, api_key, timeout=10: {"items": ["bad", None]}
+        self.assertEqual(
+            provider.search({"kind": "movie", "title": "Movie"}, [{"alpha3": "spa"}], {"api_key": "k"}),
+            [],
+        )
+
+        class _BigResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, n=-1):
+                return b"a" * n
+
+        class _BigOpener:
+            def open(self, req, timeout=10):
+                return _BigResp()
+
+        with mock.patch.object(self.mod.urllib.request, "build_opener", return_value=_BigOpener()):
+            with self.assertRaises(ValueError):
+                provider._http_request("https://subx-api.duckdns.org/api/subtitles/1/download", "k")
 
 
 if __name__ == "__main__":

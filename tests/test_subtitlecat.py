@@ -1169,9 +1169,11 @@ class SubtitlecatSearchBudgetTests(unittest.TestCase):
         self.assertTrue(timed_out(socket.timeout("timed out")))
         self.assertTrue(timed_out(urllib.error.URLError(TimeoutError("timed out"))))
         self.assertFalse(timed_out(urllib.error.URLError(ConnectionRefusedError())))
-        self.assertFalse(
-            timed_out(urllib.error.HTTPError("https://x", 503, "Busy", None, None))
-        )
+        err_503 = urllib.error.HTTPError("https://x", 503, "Busy", None, None)
+        try:
+            self.assertFalse(timed_out(err_503))
+        finally:
+            err_503.close()
         self.assertFalse(timed_out(ValueError("bad page")))
 
     def test_search_stops_at_the_budget_and_returns_partial_results(self):
@@ -1238,8 +1240,10 @@ class SubtitlecatSearchBudgetTests(unittest.TestCase):
     def test_loose_search_page_failing_another_way_still_raises(self):
         # Only running out of time ends the loose query quietly. A server
         # error or a refused connection there is still the site failing.
+        err_500 = urllib.error.HTTPError(self.LOOSE, 500, "Server Error", None, None)
+        self.addCleanup(err_500.close)
         for error in (
-            urllib.error.HTTPError(self.LOOSE, 500, "Server Error", None, None),
+            err_500,
             urllib.error.URLError(ConnectionRefusedError()),
         ):
             with self.subTest(error=error):
@@ -1522,14 +1526,16 @@ class SubtitlecatLocalServerDeadlineTests(unittest.TestCase):
     def test_answer_inside_the_deadline_is_read(self):
         provider = self.mod.SubtitlecatProvider()
 
-        self.assertEqual(provider._http_get(self.server.url + "/fast", timeout=5), b"<html>ok</html>")
+        with mock.patch.object(self.mod, "_require_subtitlecat_url", side_effect=lambda u: u):
+            self.assertEqual(provider._http_get(self.server.url + "/fast", timeout=5), b"<html>ok</html>")
 
     def test_held_request_ends_at_the_deadline(self):
         provider = self.mod.SubtitlecatProvider()
         started = time.monotonic()
 
-        with self.assertRaises((TimeoutError, urllib.error.URLError)) as caught:
-            provider._http_get(self.server.url + "/slow", timeout=0.3)
+        with mock.patch.object(self.mod, "_require_subtitlecat_url", side_effect=lambda u: u):
+            with self.assertRaises((TimeoutError, urllib.error.URLError)) as caught:
+                provider._http_get(self.server.url + "/slow", timeout=0.3)
 
         self.assertTrue(self.mod._timed_out(caught.exception))
         self.assertLess(time.monotonic() - started, 2.0)
@@ -1569,23 +1575,87 @@ class SubtitlecatProviderDownloadTests(unittest.TestCase):
     def test_download_marks_empty_body(self):
         provider = self._provider_with_body(b"")
         result = provider.download(
-            provider_payload={"provider": "subtitlecat", "subtitle_url": "x"},
+            provider_payload={
+                "provider": "subtitlecat",
+                "subtitle_url": "https://www.subtitlecat.com/subs/1/x-en.srt",
+            },
             language={"alpha3": "eng"},
             config={},
         )
         self.assertTrue(result["empty"])
         self.assertEqual(result["content_b64"], "")
 
-    def test_download_falls_back_to_latin1_on_invalid_utf8(self):
+    def test_download_omits_encoding_on_non_utf8_bytes(self):
         body = "Acentüádo".encode("latin-1")
         provider = self._provider_with_body(body)
         result = provider.download(
-            provider_payload={"provider": "subtitlecat", "subtitle_url": "x"},
+            provider_payload={
+                "provider": "subtitlecat",
+                "subtitle_url": "https://www.subtitlecat.com/subs/1/x-es.srt",
+            },
             language={"alpha3": "spa"},
             config={},
         )
-        self.assertEqual(result["encoding"], "latin-1")
+        self.assertNotIn("encoding", result)
         self.assertEqual(base64.b64decode(result["content_b64"]), body)
+
+    def test_download_rejects_html_error_page(self):
+        provider = self._provider_with_body(
+            b"<!DOCTYPE html><html><head><title>404 Not Found</title></head><body>Missing</body></html>"
+        )
+        with self.assertRaises(ValueError):
+            provider.download(
+                provider_payload={
+                    "provider": "subtitlecat",
+                    "subtitle_url": "https://www.subtitlecat.com/subs/1/x-en.srt",
+                },
+                language={"alpha3": "eng"},
+                config={},
+            )
+
+    def test_parse_detail_languages_linear_on_adversarial_unclosed_anchors(self):
+        adversarial = b'<a id="download_en" ' * 3000
+        start = time.perf_counter()
+        source_lang, downloads = self.mod.parse_detail_languages(adversarial)
+        elapsed = time.perf_counter() - start
+        self.assertIsNone(source_lang)
+        self.assertEqual(downloads, {})
+        self.assertLess(elapsed, 0.2)
+
+    def test_url_allowlist_and_redirect_guard_reject_untrusted_targets(self):
+        provider = self.mod.SubtitlecatProvider()
+        for bad_url in (
+            "file:///etc/passwd",
+            "http://www.subtitlecat.com/subs/1/x-en.srt",
+            "https://evil.example/subs/1/x-en.srt",
+            "https://127.0.0.1/subs/1/x-en.srt",
+        ):
+            with self.assertRaises(ValueError):
+                provider._http_get(bad_url)
+            with self.assertRaises(ValueError):
+                provider.download({"subtitle_url": bad_url}, {"alpha3": "eng"}, {})
+
+        clock = _FakeClock()
+        target = "https://evil.example/steal"
+        start_url = "https://www.subtitlecat.com/index.php?search=test"
+        host = _TimedHost(clock, {start_url: (0.1, 302, target)})
+        provider._monotonic = clock
+        provider._opener.add_handler(host)
+        with self.assertRaises(ValueError):
+            provider._http_get(start_url)
+
+    def test_read_by_deadline_enforces_byte_cap(self):
+        clock = _FakeClock()
+        payload = b"x" * 2048
+        with self.assertRaises(ValueError):
+            self.mod._read_by_deadline(io.BytesIO(payload), clock() + 5.0, clock, max_bytes=1024)
+
+    def test_sleep_coerces_string_request_delay_ms(self):
+        with mock.patch.object(self.mod.time, "sleep") as sleep_mock:
+            self.mod._sleep({"request_delay_ms": "200"})
+            self.mod._sleep({"request_delay_ms": "bad"})
+            self.mod._sleep({"request_delay_ms": True})
+        sleep_mock.assert_called_once_with(0.2)
 
 
 if __name__ == "__main__":

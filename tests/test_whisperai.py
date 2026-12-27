@@ -67,8 +67,10 @@ class FakeUrlopenResponse:
     def __exit__(self, exc_type, exc, traceback):
         return False
 
-    def read(self):
-        return self._body
+    def read(self, amt=-1):
+        if amt is None or amt < 0:
+            return self._body
+        return self._body[:amt]
 
 
 class WhisperAILanguageTests(unittest.TestCase):
@@ -213,10 +215,10 @@ class WhisperAIProviderDownloadTests(unittest.TestCase):
         client = self.mod.WhisperHttpClient(CONFIG)
 
         with mock.patch.object(
-            self.mod.urllib.request,
-            "urlopen",
+            client._opener,
+            "open",
             return_value=FakeUrlopenResponse(),
-        ) as urlopen:
+        ) as opener_open:
             client.post_multipart(
                 "/asr",
                 {"task": "translate", "language": "ja", "output": "srt", "encode": "false"},
@@ -224,7 +226,7 @@ class WhisperAIProviderDownloadTests(unittest.TestCase):
                 timeout=30,
             )
 
-        request = urlopen.call_args.args[0]
+        request = opener_open.call_args.args[0]
         parsed = urllib.parse.urlparse(request.full_url)
         query = dict(urllib.parse.parse_qsl(parsed.query))
         self.assertEqual(parsed.path, "/asr")
@@ -302,6 +304,79 @@ class WhisperAIAudioTests(unittest.TestCase):
 
         self.assertEqual(audio, b"pcm")
         self.assertEqual(calls[1][calls[1].index("-map") + 1], "0:1")
+
+
+class WhisperAIProtocolAndSecurityTests(unittest.TestCase):
+    def setUp(self):
+        self.mod = _load_provider_module()
+
+    def test_audio_languages_accepts_protocol_language_dicts_and_strings(self):
+        video = {
+            **VIDEO,
+            "audio_languages": [
+                {"alpha3": "jpn", "alpha2": "ja", "country_alpha2": None, "hi": False, "forced": False},
+                {"alpha2": "fr"},
+                "eng",
+            ],
+        }
+        parsed = self.mod._audio_languages(video)
+        self.assertEqual(parsed, [("jpn", "jpn"), ("fr", "fra"), ("eng", "eng")])
+
+        # With protocol dicts, search does NOT need /detect-language!
+        http = FakeHttpClient()
+        provider = self.mod.WhisperAIProvider(
+            audio_runner=FakeAudioRunner(),
+            http_client_factory=lambda cfg: http,
+            path_exists=lambda p: True,
+        )
+        results = provider.search(
+            {**VIDEO, "audio_languages": [{"alpha3": "jpn", "alpha2": "ja"}]},
+            [{"alpha3": "eng", "alpha2": "en"}],
+            CONFIG,
+        )
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["provider_payload"]["task"], "translate")
+        self.assertEqual(results[0]["provider_payload"]["input_language"], "jpn")
+        self.assertEqual(http.calls, [])
+
+    def test_endpoint_scheme_validation_and_redirect_guard(self):
+        for bad in ("file:///etc/passwd", "ftp://whisper:9000", "javascript:alert(1)", "http:///nohost"):
+            with self.assertRaises(ValueError):
+                self.mod._require_config({**CONFIG, "endpoint": bad})
+
+        handler = self.mod._WhisperRedirectHandler("whisper", "https")
+        req = self.mod.urllib.request.Request("https://whisper/asr")
+
+        class _FP:
+            def __init__(self):
+                self.closed = False
+
+            def close(self):
+                self.closed = True
+
+        for bad_target in ("https://evil.example/asr", "http://whisper/asr", "file:///etc/passwd"):
+            fp = _FP()
+            with self.assertRaises(ValueError):
+                handler.redirect_request(req, fp, 302, "Found", {}, bad_target)
+            self.assertTrue(fp.closed)
+
+    def test_http_client_caps_response_size(self):
+        client = self.mod.WhisperHttpClient(CONFIG)
+        big = b"x" * (self.mod.MAX_RESPONSE_BYTES + 10)
+        with mock.patch.object(client._opener, "open", return_value=FakeUrlopenResponse(big)):
+            with self.assertRaises(self.mod.WhisperAIError):
+                client.post_multipart("/asr", {}, {}, timeout=5)
+
+    def test_detect_language_guards_non_dict_json(self):
+        http = FakeHttpClient()
+        http.post_multipart = lambda endpoint, params, files, timeout: (b'["ja"]', "application/json")
+        provider = self.mod.WhisperAIProvider(
+            audio_runner=FakeAudioRunner(),
+            http_client_factory=lambda cfg: http,
+            path_exists=lambda p: True,
+        )
+        with self.assertRaises(self.mod.WhisperAIError):
+            provider.search({**VIDEO, "audio_languages": []}, [{"alpha3": "eng"}], CONFIG)
 
 
 if __name__ == "__main__":

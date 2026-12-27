@@ -395,22 +395,68 @@ class TvSubtitlesProviderTests(unittest.TestCase):
                 {},
             )
 
-    def test_download_rejects_archives_with_multiple_subtitle_files(self):
+    def test_download_handles_multi_file_zips_vtt_rar_7z_and_script_magic_order(self):
         provider = self.mod.TvSubtitlesProvider()
-        body = _zip_files(
+        # Multi-file ZIP with __MACOSX, readme, and forced member pins the lone normal .vtt
+        vtt_zip = _zip_files(
+            {
+                "__MACOSX/._The.Office.S01E02.vtt": b"junk",
+                "readme.txt": b"info",
+                "The.Office.S01E02.forced.en.srt": b"forced",
+                "The.Office.S01E02.en.vtt": b"WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHi\n",
+            }
+        )
+        provider._http_request = lambda url, data=None, timeout=10, referer=None: vtt_zip
+        vtt_res = provider.download(
+            {"provider": "tvsubtitles", "schema": 1, "subtitle_id": "7001", "season": 1, "episode": 2},
+            {"alpha3": "eng", "alpha2": "en"},
+            {},
+        )
+        self.assertEqual(vtt_res["member"], "The.Office.S01E02.en.vtt")
+
+        # Multi-file ZIP with multiple non-forced subtitles defers cleanly to host archive selection
+        multi_zip = _zip_files(
             {
                 "one.srt": b"1\n00:00:01,000 --> 00:00:02,000\nOne\n",
                 "two.srt": b"1\n00:00:01,000 --> 00:00:02,000\nTwo\n",
             }
         )
-        provider._http_request = lambda url, data=None, timeout=10, referer=None: body
+        provider._http_request = lambda url, data=None, timeout=10, referer=None: multi_zip
+        multi_res = provider.download(
+            {"provider": "tvsubtitles", "schema": 1, "subtitle_id": "7001", "season": 1, "episode": 2},
+            {"alpha3": "eng", "alpha2": "en"},
+            {},
+        )
+        self.assertEqual(base64.b64decode(multi_res["archive_b64"]), multi_zip)
+        self.assertEqual(multi_res["season"], 1)
+        self.assertEqual(multi_res["episode"], 2)
+        self.assertNotIn("member", multi_res)
 
-        with self.assertRaises(ValueError):
-            provider.download(
-                {"provider": "tvsubtitles", "schema": 1, "subtitle_id": "7001"},
+        # Stored ZIP containing literal b"</script>" is treated as ZIP, not JS redirect page
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as archive:
+            archive.writestr("ep.srt", b"1\n00:00:01,000 --> 00:00:02,000\n</script>\n")
+        stored_zip = buf.getvalue()
+        self.assertIn(b"</script>", stored_zip)
+        provider._http_request = lambda url, data=None, timeout=10, referer=None: stored_zip
+        stored_res = provider.download(
+            {"provider": "tvsubtitles", "schema": 1, "subtitle_id": "7001"},
+            {"alpha3": "eng", "alpha2": "en"},
+            {},
+        )
+        self.assertEqual(stored_res["member"], "ep.srt")
+
+        # RAR and 7z pass through as archive_b64
+        for archive_bytes in (b"Rar!\x1a\x07\x00rar-bytes", b"7z\xbc\xaf\x27\x1c\x00\x047z-bytes"):
+            provider._http_request = lambda url, data=None, timeout=10, referer=None, b=archive_bytes: b
+            res = provider.download(
+                {"provider": "tvsubtitles", "schema": 1, "subtitle_id": "7001", "season": 1, "episode": 2},
                 {"alpha3": "eng", "alpha2": "en"},
                 {},
             )
+            self.assertEqual(base64.b64decode(res["archive_b64"]), archive_bytes)
+            self.assertEqual(res["season"], 1)
+            self.assertEqual(res["episode"], 2)
 
 
 class _FakeResponse:
@@ -423,8 +469,10 @@ class _FakeResponse:
     def __exit__(self, *exc):
         return False
 
-    def read(self):
-        return self._body
+    def read(self, amt=-1):
+        if amt is None or amt < 0:
+            return self._body
+        return self._body[:amt]
 
 
 class TvSubtitlesBrowserSessionTests(unittest.TestCase):
@@ -447,8 +495,8 @@ class TvSubtitlesBrowserSessionTests(unittest.TestCase):
             def geturl(self):
                 return self.url
 
-            def read(self):
-                return b"ok"
+            def read(self, amt=-1):
+                return b"ok" if amt < 0 else b"ok"[:amt]
 
             def __enter__(self):
                 return self
@@ -614,7 +662,9 @@ class TvSubtitlesTransportRetryTests(unittest.TestCase):
 
     def test_404_is_not_retried_and_propagates(self):
         provider = self.mod.TvSubtitlesProvider()
-        calls = self._patch_urlopen(provider, [_http_error(404), b"OK"])
+        err = _http_error(404)
+        self.addCleanup(err.close)
+        calls = self._patch_urlopen(provider, [err, b"OK"])
 
         with self.assertRaises(urllib.error.HTTPError) as ctx:
             provider._http_get("https://www.tvsubtitles.net/tvshow-1.html")
@@ -625,7 +675,9 @@ class TvSubtitlesTransportRetryTests(unittest.TestCase):
 
     def test_403_is_not_retried_and_propagates(self):
         provider = self.mod.TvSubtitlesProvider()
-        calls = self._patch_urlopen(provider, [_http_error(403), b"OK"])
+        err = _http_error(403)
+        self.addCleanup(err.close)
+        calls = self._patch_urlopen(provider, [err, b"OK"])
 
         with self.assertRaises(urllib.error.HTTPError) as ctx:
             provider._http_get("https://www.tvsubtitles.net/tvshow-1.html")
@@ -651,3 +703,58 @@ class TvSubtitlesTransportRetryTests(unittest.TestCase):
 
         self.assertEqual(body, b"OK")
         self.assertEqual(self.slept, [2.0])
+
+    def test_retry_creates_fresh_request_per_attempt_and_closes_http_error(self):
+        provider = self.mod.TvSubtitlesProvider()
+        seen_reqs = []
+        closed = []
+
+        class _Tracked503(urllib.error.HTTPError):
+            def close(self):
+                closed.append(True)
+                super().close()
+
+        err = _Tracked503("https://www.tvsubtitles.net/", 503, "Busy", Message(), None)
+
+        def fake_open(req, timeout=None):
+            seen_reqs.append(req)
+            if len(seen_reqs) == 1:
+                req.set_proxy("proxy:8080", "https")
+                raise err
+            return _FakeResponse(b"OK")
+
+        provider._opener.open = fake_open
+        self.assertEqual(provider._http_get("https://www.tvsubtitles.net/tvshow-1.html"), b"OK")
+        self.assertEqual(len(seen_reqs), 2)
+        self.assertIsNot(seen_reqs[0], seen_reqs[1])
+        self.assertEqual(seen_reqs[1].host, "www.tvsubtitles.net")
+        self.assertEqual(len(closed), 1)
+
+    def test_redirect_guard_read_cap_and_string_delay(self):
+        provider = self.mod.TvSubtitlesProvider()
+        for bad in ("file:///etc/passwd", "http://www.tvsubtitles.net/", "https://evil.example/"):
+            with self.assertRaises(ValueError):
+                provider._http_get(bad)
+
+        handler = self.mod._TvSubtitlesRedirectHandler()
+        fp = io.BytesIO(b"")
+        with self.assertRaises(ValueError):
+            handler.redirect_request(
+                self.mod.urllib.request.Request("https://www.tvsubtitles.net/"),
+                fp,
+                302,
+                "Found",
+                {},
+                "https://evil.example/x",
+            )
+        self.assertTrue(fp.closed)
+
+        self._patch_urlopen(provider, [b"x" * (self.mod.MAX_RESPONSE_BYTES + 10)])
+        with self.assertRaises(ValueError):
+            provider._http_get("https://www.tvsubtitles.net/tvshow-1.html")
+
+        self.slept.clear()
+        self.mod._sleep({"request_delay_ms": "250"})
+        self.mod._sleep({"request_delay_ms": "bad"})
+        self.mod._sleep({"request_delay_ms": True})
+        self.assertEqual(self.slept, [0.25])

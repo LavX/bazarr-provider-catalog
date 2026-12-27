@@ -125,6 +125,32 @@ class ParseSearchResultsTests(unittest.TestCase):
             self.assertIn("title", result)
             self.assertTrue(result["detail_url"].startswith("https://subtitlestar.com/persian-subtitles-"))
 
+    def test_parses_substar_next_h2_anchor_and_persian_slugs(self):
+        html = (
+            '<html><body>'
+            '<h2 class="pt-2 text-sm font-bold leading-6">'
+            '<a class="line-clamp-3" href="https://subtitlestar.com/%d8%b2%db%8c%d8%b1%d9%86%d9%88%db%8c%d8%b3-%d9%81%d8%a7%d8%b1%d8%b3%db%8c-the-matrix-1999/" '
+            'title="دانلود زیرنویس فارسی فیلم Matrix 1999">دانلود زیرنویس فارسی فیلم Matrix 1999</a>'
+            '</h2>'
+            '<h2 class="pt-2 text-sm font-bold leading-6">'
+            '<a href="https://subtitlestar.com/persian-subtitles-matria-2023/">دانلود زیرنویس فارسی فیلم Matria 2023</a>'
+            '</h2>'
+            '<a href="https://subtitlestar.com/category/%d9%81%db%8c%d9%84%d9%85/">زیرنویس فیلم</a>'
+            '<a href="https://subtitlestar.com/top/">Top</a>'
+            '</body></html>'
+        ).encode("utf-8")
+        results = self.mod.parse_search_results(html)
+        self.assertEqual(len(results), 2)
+        self.assertEqual(
+            results[0]["detail_url"],
+            "https://subtitlestar.com/%d8%b2%db%8c%d8%b1%d9%86%d9%88%db%8c%d8%b3-%d9%81%d8%a7%d8%b1%d8%b3%db%8c-the-matrix-1999/",
+        )
+        self.assertIn("Matrix 1999", results[0]["title"])
+        self.assertEqual(
+            results[1]["detail_url"],
+            "https://subtitlestar.com/persian-subtitles-matria-2023/",
+        )
+
     def test_handles_empty_html(self):
         self.assertEqual(self.mod.parse_search_results(b""), [])
 
@@ -162,7 +188,7 @@ class ParseDetailPageTests(unittest.TestCase):
             ["https://dl.subtitlestar.com/dlsub/dune-2021.zip"],
         )
 
-    def test_skips_unsupported_archive_download_links(self):
+    def test_allows_rar_and_7z_archive_download_links(self):
         html = """
         <html>
         <body>
@@ -177,7 +203,11 @@ class ParseDetailPageTests(unittest.TestCase):
 
         self.assertEqual(
             details["downloads"],
-            ["https://dl.subtitlestar.com/dlsub/movie.zip"],
+            [
+                "https://dl.subtitlestar.com/dlsub/movie.rar",
+                "https://dl.subtitlestar.com/dlsub/movie.7z",
+                "https://dl.subtitlestar.com/dlsub/movie.zip",
+            ],
         )
 
     def test_skips_dlbtn_links_without_download_paths(self):
@@ -1038,6 +1068,79 @@ class SelectSubtitleFileTests(unittest.TestCase):
                 ["Show.Season.1.Episode.3.srt"],
                 {"kind": "episode", "season": 1, "episode": 2},
             )
+
+    def test_excludes_forced_members_by_default(self):
+        selected = self.mod.select_subtitle_file(
+            ["Movie.2024.forced.fa.srt", "Movie.2024.fa.srt"],
+            {"kind": "movie", "title": "Movie", "year": 2024},
+        )
+        self.assertEqual(selected, "Movie.2024.fa.srt")
+
+        with self.assertRaises(ValueError):
+            self.mod.select_subtitle_file(
+                ["Movie.2024.forced.srt"],
+                {"kind": "movie", "title": "Movie", "year": 2024},
+            )
+
+    def test_download_passes_through_rar_and_7z_archives(self):
+        for body, name in (
+            (b"Rar!\x1a\x07\x00rar-data", "show.rar"),
+            (b"7z\xbc\xaf\x27\x1c\x00\x04sevenzip", "show.7z"),
+        ):
+            result = self.mod.extract_download(
+                body,
+                filename=name,
+                video={"kind": "episode", "season": 1, "episode": 4},
+            )
+            self.assertEqual(base64.b64decode(result["archive_b64"]), body)
+            self.assertEqual(result["season"], 1)
+            self.assertEqual(result["episode"], 4)
+            self.assertNotIn("content_b64", result)
+
+    def test_sleep_coerces_string_request_delay_ms(self):
+        from unittest import mock
+
+        with mock.patch.object(self.mod.time, "sleep") as sleep_mock:
+            self.mod._sleep({"request_delay_ms": "150"})
+            self.mod._sleep({"request_delay_ms": "invalid"})
+            self.mod._sleep({"request_delay_ms": True})
+        sleep_mock.assert_called_once_with(0.15)
+
+    def test_http_get_and_multipart_zip_enforce_size_caps(self):
+        import io
+        import zipfile
+
+        provider = self.mod.SubtitlestarProvider()
+
+        class _FakeResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, n=-1):
+                return b"x" * n
+
+        class _FakeOpener:
+            def open(self, req, timeout=15):
+                return _FakeResp()
+
+        provider._opener = _FakeOpener()
+        with self.assertRaises(ValueError):
+            provider._http_get("https://subtitlestar.com/?s=test")
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("Movie.CD1.srt", b"a" * 2048)
+            zf.writestr("Movie.CD2.srt", b"b" * 2048)
+        orig = self.mod.MAX_MULTIPART_BYTES
+        self.mod.MAX_MULTIPART_BYTES = 1024
+        try:
+            with self.assertRaises(ValueError):
+                self.mod.extract_download(buf.getvalue(), filename="movie.zip", video={"kind": "movie"})
+        finally:
+            self.mod.MAX_MULTIPART_BYTES = orig
 
 
 if __name__ == "__main__":
