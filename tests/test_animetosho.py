@@ -67,7 +67,7 @@ class ParseTorrentSubtitlesTests(unittest.TestCase):
         self.assertEqual(first["format"], "ass")
         self.assertEqual(first["filename"], "Solo.Leveling.S01E12.Arise.2160p.B-Global.WEB-DL.MULTi.AAC2.0.H.264.MSubs-ToonsHub.mkv")
         self.assertEqual(first["release_info"], "[ToonsHub] Solo Leveling S01E12")
-        self.assertEqual(first["download_url"], "https://animetosho.org/storage/attach/001e3505/1979653.xz")
+        self.assertEqual(first["download_url"], "https://animetosho.net/storage/attach/001e3505/1979653.xz")
 
     def test_bibliographic_language_codes_canonicalise(self):
         body = _torrent_body(
@@ -276,8 +276,8 @@ class AnimeToshoProviderSearchTests(unittest.TestCase):
         provider = self.mod.AnimeToshoProvider()
         called = []
         responses = {
-            "https://feed.animetosho.org/json?eid=277518": SERIES_ENTRIES,
-            "https://feed.animetosho.org/json?show=torrent&id=616869": TORRENT_DETAIL,
+            "https://feed.animetosho.net/json?eid=277518": SERIES_ENTRIES,
+            "https://feed.animetosho.net/json?show=torrent&id=616869": TORRENT_DETAIL,
         }
 
         def stub(url, timeout=15):
@@ -300,7 +300,7 @@ class AnimeToshoProviderSearchTests(unittest.TestCase):
         self.assertEqual(first["provider"], "animetosho")
         self.assertEqual(first["language"]["alpha3"], "eng")
         self.assertEqual(first["provider_payload"]["subtitle_id"], 1979653)
-        self.assertEqual(first["provider_payload"]["download_url"], "https://animetosho.org/storage/attach/001e3505/1979653.xz")
+        self.assertEqual(first["provider_payload"]["download_url"], "https://animetosho.net/storage/attach/001e3505/1979653.xz")
         self.assertIn("episode", first["matches"])
         self.assertEqual(first["score"], 96)
 
@@ -334,11 +334,11 @@ class AnimeToshoProviderSearchTests(unittest.TestCase):
 
         def get_json(url, timeout=15):
             del timeout
-            if url == "https://feed.animetosho.org/json?eid=277518":
+            if url == "https://feed.animetosho.net/json?eid=277518":
                 return entries
             if url in {
-                "https://feed.animetosho.org/json?show=torrent&id=616869",
-                "https://feed.animetosho.org/json?show=torrent&id=616870",
+                "https://feed.animetosho.net/json?show=torrent&id=616869",
+                "https://feed.animetosho.net/json?show=torrent&id=616870",
             }:
                 return detail
             raise AssertionError(f"unexpected URL: {url}")
@@ -383,11 +383,11 @@ class AnimeToshoProviderSearchTests(unittest.TestCase):
         def stub(url, timeout=15):
             del timeout
             called.append(url)
-            if url == "https://feed.animetosho.org/json?eid=277518":
+            if url == "https://feed.animetosho.net/json?eid=277518":
                 return series_entries
-            if url == "https://feed.animetosho.org/json?show=torrent&id=1":
+            if url == "https://feed.animetosho.net/json?show=torrent&id=1":
                 raise urllib.error.URLError("temporary detail failure")
-            if url == "https://feed.animetosho.org/json?show=torrent&id=616869":
+            if url == "https://feed.animetosho.net/json?show=torrent&id=616869":
                 return TORRENT_DETAIL
             raise AssertionError(f"unexpected URL: {url}")
 
@@ -398,7 +398,7 @@ class AnimeToshoProviderSearchTests(unittest.TestCase):
             {"search_threshold": 2, "request_delay_ms": 0},
         )
 
-        self.assertIn("https://feed.animetosho.org/json?show=torrent&id=1", called)
+        self.assertIn("https://feed.animetosho.net/json?show=torrent&id=1", called)
         self.assertTrue(results)
         self.assertEqual(results[0]["provider_payload"]["subtitle_id"], 1979653)
 
@@ -424,9 +424,9 @@ class AnimeToshoProviderSearchTests(unittest.TestCase):
 
         def stub(url, timeout=15):
             del timeout
-            if url == "https://feed.animetosho.org/json?eid=277518":
+            if url == "https://feed.animetosho.net/json?eid=277518":
                 return series_entries
-            if url == "https://feed.animetosho.org/json?show=torrent&id=1":
+            if url == "https://feed.animetosho.net/json?show=torrent&id=1":
                 return torrent_detail
             raise AssertionError(f"unexpected URL: {url}")
 
@@ -461,9 +461,9 @@ class AnimeToshoProviderSearchTests(unittest.TestCase):
 
         def stub(url, timeout=15):
             del timeout
-            if url == "https://feed.animetosho.org/json?eid=277518":
+            if url == "https://feed.animetosho.net/json?eid=277518":
                 return series_entries
-            if url == "https://feed.animetosho.org/json?show=torrent&id=1":
+            if url == "https://feed.animetosho.net/json?show=torrent&id=1":
                 return torrent_detail
             raise AssertionError(f"unexpected URL: {url}")
 
@@ -484,9 +484,9 @@ class AnimeToshoProviderSearchTests(unittest.TestCase):
 
         def stub(url, timeout=15):
             del timeout
-            if url == "https://feed.animetosho.org/json?eid=277518":
+            if url == "https://feed.animetosho.net/json?eid=277518":
                 return series_entries
-            if url == "https://feed.animetosho.org/json?show=torrent&id=1":
+            if url == "https://feed.animetosho.net/json?show=torrent&id=1":
                 return TORRENT_DETAIL
             raise AssertionError(f"unexpected URL: {url}")
 
@@ -521,9 +521,9 @@ class AnimeToshoProviderSearchTests(unittest.TestCase):
 
         def stub(url, timeout=15):
             del timeout
-            if url == "https://feed.animetosho.org/json?eid=277518":
+            if url == "https://feed.animetosho.net/json?eid=277518":
                 return series_entries
-            if url == "https://feed.animetosho.org/json?show=torrent&id=1":
+            if url == "https://feed.animetosho.net/json?show=torrent&id=1":
                 return torrent_detail
             raise AssertionError(f"unexpected URL: {url}")
 
@@ -572,6 +572,87 @@ class AnimeToshoProviderDownloadTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "xz"):
             provider.download({"download_url": "https://example.invalid/sub"}, {"alpha3": "eng"}, {})
+
+    def test_live_net_attachment_url_format_and_language_code(self):
+        body = _torrent_body(
+            [
+                {
+                    "id": 3195044,
+                    "type": "subtitle",
+                    "url": "https://storage.animetosho.net/attachments/002b6/3ee.xz?filename=Show_track3.tur.ass.xz",
+                    "info": {"language_code": "tur", "format": "ASS", "forced": False},
+                }
+            ]
+        )
+        rows = self.mod.parse_torrent_subtitles(body, {"id": 683353, "title": "Release"})
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["language"]["alpha3"], "tur")
+        self.assertEqual(rows[0]["format"], "ass")
+        self.assertEqual(
+            rows[0]["download_url"],
+            "https://storage.animetosho.net/attachments/002b6/3ee.xz?filename=Show_track3.tur.ass.xz",
+        )
+
+    def test_download_bounds_xz_expansion_omits_non_utf8_encoding_and_closes_http_errors(self):
+        import io
+        from unittest import mock
+
+        provider = self.mod.AnimeToshoProvider()
+        orig_limit = self.mod.MAX_SUBTITLE_BYTES
+        self.mod.MAX_SUBTITLE_BYTES = 64
+        try:
+            provider._http_get = lambda url, timeout=15: lzma.compress(b"a" * 200)
+            with self.assertRaisesRegex(ValueError, "size limit"):
+                provider.download(
+                    {"download_url": "https://storage.animetosho.net/attachments/1.xz", "format": "srt"},
+                    {"alpha3": "eng"},
+                    {},
+                )
+        finally:
+            self.mod.MAX_SUBTITLE_BYTES = orig_limit
+
+        raw = "Zażółć gęślą jaźń".encode("cp1250")
+        provider._http_get = lambda url, timeout=15: lzma.compress(raw)
+        result = provider.download(
+            {"download_url": "https://storage.animetosho.net/attachments/1.xz", "format": "srt"},
+            {"alpha3": "pol"},
+            {},
+        )
+        self.assertEqual(base64.b64decode(result["content_b64"]), raw)
+        self.assertNotIn("encoding", result)
+
+        class _BigResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, size=-1):
+                return b"x" * (size if size > 0 else 200)
+
+        net_provider = self.mod.AnimeToshoProvider()
+        net_provider._opener = mock.Mock(open=mock.Mock(return_value=_BigResp()))
+        with self.assertRaisesRegex(ValueError, "size limit"):
+            net_provider._http_get("https://feed.animetosho.net/json?eid=1", max_bytes=32)
+
+        err = urllib.error.HTTPError("https://feed.animetosho.net/json?show=torrent&id=1", 404, "missing", {}, io.BytesIO(b""))
+        search_provider = self.mod.AnimeToshoProvider()
+        search_provider._http_get = lambda url, timeout=15: (
+            json.dumps([{"id": 1, "status": "complete", "timestamp": 10}]).encode("utf-8")
+            if "eid=" in url
+            else (_ for _ in ()).throw(err)
+        )
+        self.assertEqual(search_provider.search(VIDEO, [{"alpha3": "eng"}], {}), [])
+        self.assertTrue(err.fp.closed)
+
+        handler = self.mod._AnimeToshoRedirectHandler()
+        req = urllib.request.Request("https://feed.animetosho.net/json?eid=1")
+        for bad_target in ("https://evil.example/sub.xz", "https://feed.animetosho.net:bad/x"):
+            fp = io.BytesIO(b"redirect")
+            with self.assertRaises(ValueError):
+                handler.redirect_request(req, fp, 302, "Found", {}, bad_target)
+            self.assertTrue(fp.closed)
 
 
 def _torrent_body(attachments):

@@ -65,6 +65,14 @@ class JimakuSearchParamTests(unittest.TestCase):
 
         self.assertEqual(params, {"tmdb_id": "movie:940721"})
 
+    def test_episode_uses_series_tmdb_id_when_anilist_missing(self):
+        params = self.mod.build_entry_search_params(
+            {"kind": "episode", "series": "Frieren", "series_tmdb_id": 209867, "tmdb_id": 999999},
+            enable_name_search_fallback=False,
+        )
+
+        self.assertEqual(params, {"tmdb_id": "tv:209867"})
+
     def test_name_fallback_appends_season_number_after_season_one(self):
         params = self.mod.build_entry_search_params(
             {"kind": "episode", "series": "Show", "season": 2},
@@ -643,3 +651,145 @@ class JimakuDownloadTests(unittest.TestCase):
                 {"alpha3": "jpn", "alpha2": "ja"},
                 {"api_key": "secret"},
             )
+
+    def test_7z_archive_accepted_and_passed_through_with_coerced_episode(self):
+        rows = self.mod.filter_file_entries(
+            [
+                {
+                    "name": "Sousou.no.Frieren.S01.JP.7z",
+                    "size": 50000,
+                    "url": "https://jimaku.cc/files/frieren-pack.7z",
+                }
+            ],
+            enable_archives_download=True,
+            enable_ai_subs=False,
+            only_archives=False,
+        )
+        self.assertEqual([r["name"] for r in rows], ["Sousou.no.Frieren.S01.JP.7z"])
+
+        provider = self.mod.JimakuProvider()
+        raw_7z = b"7z\xbc\xaf\x27\x1c" + b"\x00" * 16
+        provider._http_get = lambda url, config=None: raw_7z
+        result = provider.download(
+            {
+                "provider": "jimaku",
+                "schema": 1,
+                "url": "https://jimaku.cc/files/frieren-pack.7z",
+                "filename": "Sousou.no.Frieren.S01.JP.7z",
+                "episode": "5",
+            },
+            {"alpha3": "jpn"},
+            {"api_key": "secret"},
+        )
+        self.assertEqual(base64.b64decode(result["archive_b64"]), raw_7z)
+        self.assertEqual(result["episode"], 5)
+
+        neg_result = provider.download(
+            {
+                "provider": "jimaku",
+                "schema": 1,
+                "url": "https://jimaku.cc/files/frieren-pack.7z",
+                "filename": "Sousou.no.Frieren.S01.JP.7z",
+                "episode": -1,
+                "video": {"episode": -5},
+            },
+            {"alpha3": "jpn"},
+            {"api_key": "secret"},
+        )
+        self.assertIsNone(neg_result["episode"])
+
+        fallback_result = provider.download(
+            {
+                "provider": "jimaku",
+                "schema": 1,
+                "url": "https://jimaku.cc/files/frieren-pack.7z",
+                "filename": "Sousou.no.Frieren.S01.JP.7z",
+                "episode": -2,
+                "video": {"episode": 0},
+            },
+            {"alpha3": "jpn"},
+            {"api_key": "secret"},
+        )
+        self.assertEqual(fallback_result["episode"], 0)
+
+    def test_download_excludes_forced_zip_members(self):
+        provider = self.mod.JimakuProvider()
+        mixed = _zip_body(
+            {
+                "Show.S01E05.JA.srt": SRT_BODY,
+                "Show.S01E05.JA.forced.srt": b"signs",
+            }
+        )
+        provider._http_get = lambda url, config=None: mixed
+        result = provider.download(
+            {
+                "provider": "jimaku",
+                "url": "https://jimaku.cc/files/show.zip",
+                "episode": 5,
+                "video": {"kind": "episode", "season": 1, "episode": 5},
+            },
+            {"alpha3": "jpn"},
+            {"api_key": "secret"},
+        )
+        self.assertEqual(result["member"], "Show.S01E05.JA.srt")
+
+        forced_only = _zip_body({"Show.S01E05.JA.forced.srt": b"signs"})
+        provider._http_get = lambda url, config=None: forced_only
+        with self.assertRaisesRegex(ValueError, "forced"):
+            provider.download(
+                {
+                    "provider": "jimaku",
+                    "url": "https://jimaku.cc/files/show.zip",
+                    "episode": 5,
+                    "video": {"kind": "episode", "season": 1, "episode": 5},
+                },
+                {"alpha3": "jpn"},
+                {"api_key": "secret"},
+            )
+
+    def test_http_get_caps_response_size_and_closes_http_errors(self):
+        import urllib.error
+        from unittest.mock import patch
+
+        provider = self.mod.JimakuProvider()
+
+        class _BigResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, size=-1):
+                return b"x" * (size if size > 0 else 200)
+
+        class _Opener:
+            def __init__(self, outcomes):
+                self._outcomes = list(outcomes)
+
+            def open(self, req, timeout=None):
+                del req, timeout
+                item = self._outcomes.pop(0)
+                if isinstance(item, Exception):
+                    raise item
+                return item
+
+        with patch.object(self.mod.urllib.request, "build_opener", return_value=_Opener([_BigResp()])):
+            with self.assertRaisesRegex(ValueError, "size limit"):
+                provider._http_get("https://jimaku.cc/files/a.srt", config={"api_key": "k"}, max_bytes=32)
+
+        err401 = urllib.error.HTTPError("https://jimaku.cc/api/entries", 401, "Unauthorized", {}, io.BytesIO(b""))
+        with patch.object(self.mod.urllib.request, "build_opener", return_value=_Opener([err401])):
+            with self.assertRaises(PermissionError):
+                provider._http_get("entries/search", config={"api_key": "bad"}, api=True)
+        self.assertTrue(err401.fp.closed)
+
+        err429 = urllib.error.HTTPError(
+            "https://jimaku.cc/api/entries", 429, "Too Many", {"x-ratelimit-reset-after": "0"}, io.BytesIO(b"")
+        )
+        ok_resp = type("_Ok", (), {"__enter__": lambda s: s, "__exit__": lambda s, *a: False, "read": lambda s, n=-1: b"[]"})()
+        with patch.object(self.mod.time, "sleep"), patch.object(
+            self.mod.urllib.request, "build_opener", return_value=_Opener([err429, ok_resp])
+        ):
+            self.assertEqual(provider._http_get("entries/search", config={"api_key": "k"}, api=True), b"[]")
+        self.assertTrue(err429.fp.closed)

@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "7fb2198c060b83c9cb6545c862ca0346f28928cdc3a782592b3309038280a071",
+  "bundle_sha256": "33257b84783514767e0a6eb4a0685570c6fd9533ec4eac1808b1afcda2de4067",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -38,7 +38,7 @@
   "entry_class": "HDBitsProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "2cfe31738b98be429fcece9ccc92820ffb90685eaa9758e0d2dcb436889eb1ca"
+    "provider.py": "b3db860825afaff9a0601cc22274d62c5d88cdc314946dede6fd07bb81780889"
   },
   "languages": [
     "aar",
@@ -57,7 +57,6 @@
     "bam",
     "bel",
     "ben",
-    "bih",
     "bis",
     "bod",
     "bos",
@@ -244,5 +243,5 @@
     "movie",
     "episode"
   ],
-  "version": "0.1.8"
+  "version": "0.1.9"
 }

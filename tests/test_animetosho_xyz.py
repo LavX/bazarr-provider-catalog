@@ -764,6 +764,75 @@ class AnimeToshoXYZProviderTests(unittest.TestCase):
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0]["release_info"], title)
 
+    def test_format_from_attachment_reads_live_format_and_url_extension(self):
+        video = {
+            "kind": "episode",
+            "series": "Frieren",
+            "season": 2,
+            "episode": 1,
+            "series_anidb_episode_id": 306529,
+        }
+        attachments = [
+            {
+                "id": 1,
+                "type": "subtitle",
+                "url": "https://storage.animetosho.net/attachments/002a1/6f7.xz?filename=Frieren_track4.eng.ass.xz",
+                "info": {"language_code": "eng", "format": "ASS", "name": "Dialogue", "forced": False},
+            },
+            {
+                "id": 2,
+                "type": "subtitle",
+                "url": "https://storage.animetosho.net/attachments/002a1/6f8.xz?filename=Frieren_track5.eng.vtt.xz",
+                "info": {"language_code": "eng", "name": "WebVTT", "forced": False},
+            },
+        ]
+        detail = {"id": 595631, "torrent_name": "Frieren S02E01", "attachments": attachments}
+        provider, _ = self._provider(
+            {
+                f"{FEED}/feed/json?eid=306529": _json([_entry(595631, title="Frieren S02E01", episode_id=306529)]),
+                f"{FEED}/json?show=torrent&id=595631": _json(detail),
+            }
+        )
+
+        results = provider.search(video, [{"alpha3": "eng", "forced": False, "hi": False}], {})
+        by_id = {row["provider_payload"]["subtitle_id"]: row["format"] for row in results}
+        self.assertEqual(by_id, {1: "ass", 2: "vtt"})
+
+    def test_download_omits_encoding_for_non_utf8_bytes(self):
+        provider, _ = self._provider({})
+        raw = "Zażółć gęślą jaźń".encode("cp1250")
+        provider._http_get = lambda url, timeout=15, max_bytes=None: lzma.compress(raw)
+
+        result = provider.download(
+            {"provider": "animetosho_xyz", "schema": 1, "download_url": DOWNLOAD, "format": "srt"},
+            {"alpha3": "pol"},
+            {},
+        )
+
+        self.assertEqual(base64.b64decode(result["content_b64"]), raw)
+        self.assertNotIn("encoding", result)
+
+    def test_search_closes_http_errors_on_feed_and_torrent_lookups(self):
+        video = {"kind": "episode", "series_anidb_episode_id": 101}
+        feed_err = urllib.error.HTTPError(
+            f"{FEED}/feed/json?eid=101", 404, "missing", {}, io.BytesIO(b"")
+        )
+        missing, _ = self._provider({f"{FEED}/feed/json?eid=101": feed_err})
+        self.assertEqual(missing.search(video, [{"alpha3": "eng"}], {}), [])
+        self.assertTrue(feed_err.fp.closed)
+
+        torrent_err = urllib.error.HTTPError(
+            f"{FEED}/json?show=torrent&id=1", 404, "missing", {}, io.BytesIO(b"")
+        )
+        provider, _ = self._provider(
+            {
+                f"{FEED}/feed/json?eid=101": _json([_entry(1, title="Show S01E01", episode_id=101)]),
+                f"{FEED}/json?show=torrent&id=1": torrent_err,
+            }
+        )
+        self.assertEqual(provider.search(video, [{"alpha3": "eng"}], {}), [])
+        self.assertTrue(torrent_err.fp.closed)
+
 
 if __name__ == "__main__":
     unittest.main()

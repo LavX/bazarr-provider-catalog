@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "ef581b5cf5ceedb6a0f52543bb51f7f878585446aefdfb9bd56e35415010e40e",
+  "bundle_sha256": "65b316e3435869db8f85603a41a65ba6a4031a6b1cebca71cdba3cdb31490055",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -30,7 +30,7 @@
   "entry_class": "AnimeKalesiProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "571b68b3ceb30071d8527f5b2d187916d6beeca1bb9b4c331e16d77662a9f9e9"
+    "provider.py": "48f30a7becb740f24518b122bd0ac63f544e64010c84c34f29ba862100e16874"
   },
   "languages": [
     "tur"
@@ -51,5 +51,5 @@
   "supported_media": [
     "episode"
   ],
-  "version": "0.1.8"
+  "version": "0.1.9"
 }

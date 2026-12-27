@@ -102,7 +102,7 @@ class AltyaziDBManifestAndConfigTests(unittest.TestCase):
     def test_manifest_matches_contract(self):
         manifest = json.loads((PROVIDER_DIR / "provider.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["provider_id"], "altyazidb")
-        self.assertEqual(manifest["version"], "0.1.1")
+        self.assertEqual(manifest["version"], "0.1.2")
         self.assertEqual(manifest["entry_class"], "AltyaziDBProvider")
         self.assertEqual(manifest["languages"], ["eng", "tur"])
         self.assertEqual(manifest["supported_media"], ["movie", "episode"])
@@ -596,6 +596,40 @@ class AltyaziDBDownloadTests(unittest.TestCase):
         forced = provider.download(payload, {"alpha3": "tur", "forced": True}, {"api_key": "k"})
         self.assertEqual(forced["member"], "Game.of.Thrones.S03E10.forced.srt")
         sdk_cli._validate_archive_download("altyazidb", forced)
+
+    def test_download_rejects_forced_only_zip_when_forced_is_false(self):
+        provider = self.mod.AltyaziDBProvider()
+        forced_only = _zip_bytes({"Dune.2021.forced.srt": b"1\n00:00:01,000 --> 00:00:02,000\nSign\n"})
+        provider._http_get = lambda *_a, **_k: forced_only
+
+        payload = {"provider": "altyazidb", "subtitle_id": "43", "kind": "movie"}
+        self.assertEqual(
+            provider.download(payload, {"alpha3": "tur", "forced": False}, {"api_key": "k"}),
+            {"empty": True},
+        )
+        self.assertIsNone(
+            self.mod._select_zip_member(["Dune.2021.forced.srt"], payload, forced=False)
+        )
+
+        ep_forced_only = _zip_bytes(
+            {
+                "Game.of.Thrones.S03E09.srt": b"ep 9",
+                "Game.of.Thrones.S03E10.forced.srt": b"ep 10 forced",
+            }
+        )
+        provider._http_get = lambda *_a, **_k: ep_forced_only
+        ep_payload = {
+            "provider": "altyazidb",
+            "subtitle_id": "44",
+            "kind": "episode",
+            "season": 3,
+            "episode": 10,
+            "is_pack": True,
+        }
+        self.assertEqual(
+            provider.download(ep_payload, {"alpha3": "tur", "forced": False}, {"api_key": "k"}),
+            {"empty": True},
+        )
 
     def test_download_pack_zip_missing_episode_defers_to_host(self):
         provider = self.mod.AltyaziDBProvider()

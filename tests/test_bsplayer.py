@@ -118,9 +118,17 @@ class BSPlayerParserTests(unittest.TestCase):
         self.assertEqual(self.mod.bsplayer_language_code({"alpha3": "deu"}), "ger")
         self.assertEqual(self.mod.bsplayer_language_code({"alpha3": "ces"}), "cze")
         self.assertEqual(
+            self.mod.bsplayer_language_code({"alpha3": "por", "country_alpha2": "BR"}),
+            "pob",
+        )
+        self.assertEqual(
             self.mod.bsplayer_language_code({"alpha3": "por", "country": "BR"}),
             "pob",
         )
+        pob_lang = self.mod._language_for_result("pob", [])
+        self.assertEqual(pob_lang["alpha3"], "por")
+        self.assertEqual(pob_lang["country_alpha2"], "BR")
+        self.assertNotIn("country", pob_lang)
 
     def test_extract_login_token(self):
         self.assertEqual(self.mod.parse_login_token(LOGIN_XML), "token-value")
@@ -173,6 +181,21 @@ class BSPlayerProviderSearchTests(unittest.TestCase):
         provider = self.mod.BSPlayerProvider(api_client=FakeClient(search_xml=EMPTY_SEARCH_XML))
 
         self.assertEqual(provider.search(VIDEO, [{"alpha3": "eng"}], {}), [])
+
+    def test_search_matches_uppercase_sublang_and_brazilian_portuguese(self):
+        upper_xml = SEARCH_XML.replace(b">eng<", b">POB<")
+        provider = self.mod.BSPlayerProvider(api_client=FakeClient(search_xml=upper_xml))
+
+        results = provider.search(
+            VIDEO,
+            [{"alpha3": "por", "alpha2": "pt", "country_alpha2": "BR"}],
+            {},
+        )
+
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["language"]["alpha3"], "por")
+        self.assertEqual(results[0]["language"]["country_alpha2"], "BR")
+        self.assertNotIn("country", results[0]["language"])
 
 
 class BSPlayerProviderDownloadTests(unittest.TestCase):
@@ -327,10 +350,36 @@ class BSPlayerTransportRetryTests(unittest.TestCase):
 
     def test_get_bytes_retries_transient_then_returns(self):
         client = self.mod.BSPlayerApiClient(api_url="http://s1.api.bsplayer-subtitles.com/v1.php")
-        self._patch_urlopen([self._http_error(503), b"payload"])
+        err = self._http_error(503)
+        self._patch_urlopen([err, b"payload"])
 
         self.assertEqual(client.get_bytes("http://download.bsplayer-subtitles.com/file"), b"payload")
         self.assertEqual(len(self.sleeps), 1)
+        self.assertTrue(err.fp.closed)
+
+    def test_urlopen_read_enforces_max_bytes_and_request_closes_http_error(self):
+        request = self.mod.urllib.request.Request("http://s1.api.bsplayer-subtitles.com/v1.php")
+        self._patch_urlopen([b"x" * 128])
+
+        with self.assertRaisesRegex(ValueError, "size limit"):
+            self.mod._urlopen_read(request, timeout=12, max_bytes=64)
+
+        err = self._http_error(404)
+        client = self.mod.BSPlayerApiClient(api_url="http://s1.api.bsplayer-subtitles.com/v1.php")
+        self._patch_urlopen([err])
+        with self.assertRaises(self.mod.BSPlayerServiceError):
+            client.request("logIn", "")
+        self.assertTrue(err.fp.closed)
+
+    def test_decode_download_enforces_decompressed_size_limit(self):
+        bomb = gzip.compress(b"a" * 1024)
+        orig = self.mod.MAX_DECOMPRESSED_BYTES
+        self.mod.MAX_DECOMPRESSED_BYTES = 128
+        try:
+            with self.assertRaisesRegex(ValueError, "size limit"):
+                self.mod._decode_download(bomb)
+        finally:
+            self.mod.MAX_DECOMPRESSED_BYTES = orig
 
 
 if __name__ == "__main__":

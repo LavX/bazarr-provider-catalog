@@ -2,8 +2,8 @@
 
 import base64 as _base64
 import hashlib as _hashlib
-import html
 import io
+import json
 import os
 import re
 import socket
@@ -12,21 +12,30 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
-from html.parser import HTMLParser
-from http.cookiejar import CookieJar
 
 PROVIDER_ID = "animesubinfo"
-BASE_URL = "http://animesub.info"
-SEARCH_URL = f"{BASE_URL}/szukaj.php"
-DOWNLOAD_URL = f"{BASE_URL}/sciagnij.php"
+BASE_URL = "https://animesub.info"
+API_BASE_URL = f"{BASE_URL}/api/v1"
+SUBTITLES_API_URL = f"{API_BASE_URL}/subtitles"
 HTTP_TIMEOUT_SECONDS = 15
+MAX_HTTP_BYTES = 16 * 1024 * 1024
 HTTP_RETRIES = 2
 RETRY_BACKOFF_SECONDS = 0.5
 RETRY_BACKOFF_CAP_SECONDS = 8.0
 RETRY_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 SUPPORTED_LANGUAGES = {"pol": "pl"}
 ALPHA2_TO_ALPHA3 = {value: key for key, value in SUPPORTED_LANGUAGES.items()}
-SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".sub")
+SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".sub", ".vtt")
+API_FORMAT_MAP = {
+    "ass": "ass",
+    "ssa": "ssa",
+    "srt": "srt",
+    "vtt": "vtt",
+    "mdvd": "sub",
+    "sub": "sub",
+    "mpl2": "mpl",
+    "tmp": "txt",
+}
 USER_AGENT = "BazarrProviderHub/1.0"
 
 _NON_ALNUM_RE = re.compile(r"[\W_]+", re.UNICODE)
@@ -35,142 +44,287 @@ _SEASON_RE = re.compile(r"\b(?:season|s)\s*0*(\d{1,2})\b|\b(\d{1,2})(?:nd|rd|th)
 _SEASON_EPISODE_FILE_RE = re.compile(r"(?<![a-z0-9])s\d{1,2}\s*e0*(\d{1,3})(?!\d)", re.I)
 _EPISODE_FILE_RE = re.compile(r"\b(?:ep|episode)\s*0*(\d{1,4})\b", re.I)
 _EPISODE_X_FILE_RE = re.compile(r"(?<![a-z0-9])\d{1,2}x0*(\d{1,3})(?!\d)", re.I)
-_YEAR_RE = re.compile(r"\b(?:19|20)\d{2}\b")
+
+
+def _validate_animesub_url(url):
+    parsed = urllib.parse.urlsplit(str(url or ""))
+    if (
+        parsed.scheme != "https"
+        or (parsed.hostname or "").lower() not in {"animesub.info", "www.animesub.info"}
+        or parsed.port not in (None, 443)
+        or parsed.username
+        or parsed.password
+    ):
+        raise ValueError("animesubinfo URL must use https://animesub.info")
+    return str(url)
+
+
+class _AnimeSubRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        try:
+            dest = _validate_animesub_url(urllib.parse.urljoin(req.full_url, str(newurl or "")))
+        except ValueError:
+            if fp is not None:
+                fp.close()
+            raise
+        return super().redirect_request(req, fp, code, msg, headers, dest)
 
 
 def parse_search_results(body):
-    parser = _SubtitleTableParser()
-    parser.feed(_decode_body(body))
+    if isinstance(body, bytes):
+        text = body.decode("utf-8", errors="replace")
+    else:
+        text = str(body or "")
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        return []
+    if not isinstance(payload, dict):
+        return []
+    raw_items = payload.get("data")
+    if not isinstance(raw_items, list):
+        return []
+
     rows = []
-    for table in parser.tables:
-        row = _row_from_table(table)
+    for item in raw_items:
+        row = _row_from_api_item(item)
         if row:
             rows.append(row)
     return rows
 
 
-def build_search_strategies(video):
+def _row_from_api_item(item):
+    if not isinstance(item, dict):
+        return None
+    raw_id = item.get("id")
+    if raw_id is None or isinstance(raw_id, bool):
+        return None
+    subtitle_id = str(raw_id).strip()
+    if not subtitle_id:
+        return None
+
+    files = [entry for entry in (item.get("files") or []) if isinstance(entry, dict)]
+    raw_download_url = item.get("download_url")
+    if raw_download_url:
+        try:
+            download_url = _validate_animesub_url(raw_download_url)
+        except ValueError:
+            download_url = f"{SUBTITLES_API_URL}/{urllib.parse.quote(subtitle_id, safe='')}/download"
+    else:
+        download_url = f"{SUBTITLES_API_URL}/{urllib.parse.quote(subtitle_id, safe='')}/download"
+
+    raw_page_url = item.get("url")
+    try:
+        page_url = _validate_animesub_url(raw_page_url) if raw_page_url else f"{BASE_URL}/"
+    except ValueError:
+        page_url = f"{BASE_URL}/"
+
+    releases = _dedupe(
+        [
+            *[str(entry.get("release")).strip() for entry in files if str(entry.get("release") or "").strip()],
+            *parse_release_groups(item.get("comment") or item.get("description") or ""),
+        ]
+    )
+    filenames = _dedupe(
+        [str(entry.get("filename")).strip() for entry in files if str(entry.get("filename") or "").strip()]
+    )
+    single_file = files[0] if len(files) == 1 else None
+    raw_format = (single_file.get("format") if single_file else (files[0].get("format") if files else None)) or ""
+    mapped_format = API_FORMAT_MAP.get(str(raw_format).strip().lower(), "")
+    total_size = sum(_int_or_zero(entry.get("size")) for entry in files)
+
+    return {
+        "subtitle_id": subtitle_id,
+        "anime_id": _int_or_none(item.get("anime_id")),
+        "mal_id": _int_or_none(item.get("mal_id")),
+        "title": str(item.get("title") or "").strip(),
+        "episode": _int_or_none(item.get("episode")),
+        "is_special": bool(item.get("is_special")),
+        "author": str(item.get("author") or "").strip(),
+        "is_ai": bool(item.get("is_ai")),
+        "page_url": page_url,
+        "download_url": download_url,
+        "format": mapped_format,
+        "size_bytes": total_size,
+        "filenames": filenames,
+        "release_groups": releases,
+        "single_filename": str(single_file.get("filename") or "").strip() if single_file else "",
+    }
+
+
+def build_search_queries(video):
     video = video or {}
     kind = video.get("kind")
-    strategies = []
+    queries = []
     if kind == "episode":
-        series = video.get("series")
-        if not series:
+        titles = _dedupe(
+            [
+                str(value).strip()
+                for value in [video.get("series"), *(video.get("alternative_series") or [])[:2]]
+                if str(value or "").strip()
+            ]
+        )
+        if not titles:
             return []
-        episode_query = _episode_query(series, video)
-        if episode_query:
-            strategies.extend([("org", episode_query), ("en", episode_query), ("pl", episode_query)])
+        episodes = _dedupe(
+            [
+                num
+                for num in (
+                    _positive_int(video.get("absolute_episode")),
+                    _positive_int(video.get("episode")),
+                )
+                if num is not None
+            ]
+        )
+        if episodes:
+            for ep in episodes:
+                for title in titles:
+                    queries.append({"q": title, "episode": ep, "limit": 50})
         else:
-            strategies.extend([("org", series), ("en", series), ("pl", series)])
-        for alternative in (video.get("alternative_series") or [])[:2]:
-            if episode_query:
-                strategies.append(("en", _episode_query(alternative, video)))
-            strategies.append(("en", alternative))
+            for title in titles:
+                queries.append({"q": title, "limit": 50})
+        if _int_or_none(video.get("season")) == 0:
+            for title in titles:
+                queries.append({"q": title, "limit": 50})
     elif kind == "movie":
-        title = video.get("title")
-        if not title:
-            return []
-        strategies.extend([("org", title), ("en", title), ("pl", title)])
-        for alternative in (video.get("alternative_titles") or [])[:2]:
-            strategies.extend([("en", alternative), ("org", alternative)])
-    return _dedupe_pairs(strategies)
+        titles = _dedupe(
+            [
+                str(value).strip()
+                for value in [video.get("title"), *(video.get("alternative_titles") or [])[:2]]
+                if str(value or "").strip()
+            ]
+        )
+        for title in titles:
+            queries.append({"q": title, "limit": 50})
+    return queries
 
 
-def search_url_for(query, title_type):
-    return f"{SEARCH_URL}?{urllib.parse.urlencode({'szukane': query, 'pTitle': title_type, 'pSortuj': 'pobrn'})}"
+def search_url_for(params):
+    return f"{SUBTITLES_API_URL}?{urllib.parse.urlencode(params)}"
 
 
 def derive_matches(video, row):
     video = video or {}
     kind = video.get("kind")
     matches = []
-    titles = [row.get("title_org"), row.get("title_eng"), row.get("title_alt")]
-    normalized_titles = [_normalize(title) for title in titles if title]
+    texts = [row.get("title"), *(row.get("filenames") or ())]
+    normalized_texts = [_normalize(value) for value in texts if value]
+
     if kind == "episode":
         wanted = _normalize(video.get("series"))
-        alternatives = [_normalize(item) for item in video.get("alternative_series", [])]
-        if wanted and any(wanted in title or title in wanted for title in normalized_titles):
+        alternatives = [_normalize(item) for item in video.get("alternative_series") or [] if item]
+        if wanted and any(wanted in text or text in wanted for text in normalized_texts):
             matches.append("series")
-        elif any(alt and any(alt in title or title in alt for title in normalized_titles) for alt in alternatives):
+        elif any(alt and any(alt in text or text in alt for text in normalized_texts) for alt in alternatives):
             matches.append("series")
         season, episode = parse_episode_info(row)
-        try:
-            wanted_season = int(video.get("season"))
-        except (TypeError, ValueError):
-            wanted_season = None
+        wanted_season = _int_or_none(video.get("season"))
         if wanted_season is not None and (season == wanted_season or (wanted_season == 1 and season is None)):
             matches.append("season")
-        wanted_episodes = set()
-        for key in ("absolute_episode", "episode"):
-            try:
-                wanted_episodes.add(int(video.get(key)))
-            except (TypeError, ValueError):
-                pass
+        wanted_episodes = {
+            num
+            for num in (_int_or_none(video.get("episode")), _int_or_none(video.get("absolute_episode")))
+            if num is not None
+        }
         if episode is not None and episode in wanted_episodes:
             matches.append("episode")
-        wanted_group = (video.get("release_group") or "").lower()
-        if wanted_group and any(wanted_group == group.lower() for group in row.get("release_groups", [])):
+        wanted_group = _normalize(video.get("release_group"))
+        if wanted_group and any(
+            wanted_group in _normalize(value)
+            for value in (*(row.get("release_groups") or ()), *(row.get("filenames") or ()))
+        ):
             matches.append("release_group")
     elif kind == "movie":
         wanted = _normalize(video.get("title"))
-        if wanted and any(wanted in title or title in wanted for title in normalized_titles):
+        alternatives = [_normalize(item) for item in video.get("alternative_titles") or [] if item]
+        if wanted and any(wanted in text or text in wanted for text in normalized_texts):
             matches.append("title")
-        try:
-            year = int(video.get("year"))
-        except (TypeError, ValueError):
-            year = None
-        if year is not None and any(str(year) in str(title or "") for title in titles):
+        elif any(alt and any(alt in text or text in alt for text in normalized_texts) for alt in alternatives):
+            matches.append("title")
+        year = _int_or_none(video.get("year"))
+        if year is not None and any(str(year) in str(value or "") for value in texts):
             matches.append("year")
         matches.append("movie")
-    if "advanced ssa" in (row.get("format_type") or "").lower():
+
+    if row.get("format") == "ass":
         matches.append("audio_codec")
     return _dedupe(matches)
 
 
 def parse_episode_info(row):
     season = None
-    episode = None
-    for title in (row.get("title_org"), row.get("title_eng"), row.get("title_alt")):
-        if title and episode is None:
-            match = _EPISODE_RE.search(title)
+    episode = _int_or_none(row.get("episode"))
+    for text in (row.get("title"), *(row.get("filenames") or ())):
+        if not text:
+            continue
+        if episode is None:
+            match = _EPISODE_RE.search(text)
             if match:
                 episode = int(match.group(1))
-        if title and season is None:
-            match = _SEASON_RE.search(title)
+        if season is None:
+            match = _SEASON_RE.search(text)
             if match:
                 season = int(match.group(1) or match.group(2))
     return season, episode
 
 
+def _row_matches_video_scope(video, row):
+    kind = (video or {}).get("kind")
+    row_episode = _int_or_none(row.get("episode"))
+    if kind == "movie":
+        return row.get("is_special") or row_episode in (None, 1)
+    if kind != "episode":
+        return False
+    wanted_season = _int_or_none(video.get("season"))
+    if wanted_season == 0:
+        return bool(row.get("is_special")) or row_episode == _int_or_none(video.get("episode"))
+    if row.get("is_special") and row_episode is None:
+        return False
+    row_season, parsed_episode = parse_episode_info(row)
+    effective_episode = row_episode if row_episode is not None else parsed_episode
+    abs_episode = _int_or_none(video.get("absolute_episode"))
+    if (
+        wanted_season is not None
+        and row_season is not None
+        and row_season != wanted_season
+        and (abs_episode is None or effective_episode != abs_episode)
+    ):
+        return False
+    wanted_episodes = {
+        num
+        for num in (abs_episode, _int_or_none(video.get("episode")))
+        if num is not None
+    }
+    if wanted_episodes and effective_episode is not None:
+        return effective_episode in wanted_episodes
+    return True
+
+
 class AnimeSubInfoProvider:
     def __init__(self):
-        self._cookie_jar = CookieJar()
-        self._opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self._cookie_jar))
+        self._opener = urllib.request.build_opener(_AnimeSubRedirectHandler())
 
-    def _http_get(self, url, timeout=HTTP_TIMEOUT_SECONDS, referer=None):
-        request = urllib.request.Request(url, headers=_headers(referer=referer))
-        return self._open_with_retry(request, timeout)
+    def _http_get(self, url, timeout=HTTP_TIMEOUT_SECONDS, accept="application/json", max_bytes=MAX_HTTP_BYTES):
+        url = _validate_animesub_url(url)
+        request = urllib.request.Request(url, headers=_headers(accept=accept))
+        return self._open_with_retry(request, timeout, max_bytes=max_bytes)
 
-    def _http_post(self, url, data, timeout=HTTP_TIMEOUT_SECONDS, referer=None):
-        encoded = urllib.parse.urlencode(data).encode("iso-8859-2", errors="replace")
-        headers = _headers(referer=referer)
-        headers["Content-Type"] = "application/x-www-form-urlencoded"
-        request = urllib.request.Request(url, data=encoded, headers=headers)
-        return self._open_with_retry(request, timeout)
-
-    def _open_with_retry(self, request, timeout):
+    def _open_with_retry(self, request, timeout, max_bytes=MAX_HTTP_BYTES):
         # Bounded transport retry around the raw urllib call only. Retries transient
         # failures (connection errors, timeouts, HTTP 5xx and 429) so a single network
-        # blip does not abort a search or download. Non-transient errors (HTTP 4xx other
-        # than 429, parse errors, etc.) propagate unchanged on the first occurrence.
+        # blip does not abort a search or download.
         for attempt in range(1, HTTP_RETRIES + 2):
             try:
                 with self._opener.open(request, timeout=timeout) as response:
-                    return response.read()
+                    data = response.read(max_bytes + 1)
+                if len(data) > max_bytes:
+                    raise ValueError("animesubinfo response exceeded size limit")
+                return data
             except urllib.error.HTTPError as error:
                 if error.code not in RETRY_STATUS_CODES or attempt > HTTP_RETRIES:
                     raise
-                delay = _retry_after_delay(error) if error.code == 429 else None
+                delay = _retry_after_delay(error) if error.code in (429, 503) else None
+                error.close()
                 if delay is None:
                     delay = _backoff_delay(attempt)
                 time.sleep(delay)
@@ -183,27 +337,34 @@ class AnimeSubInfoProvider:
     def search(self, video, languages, config):
         if (video or {}).get("kind") not in {"movie", "episode"}:
             return []
-        requested = {_alpha3_for_language(language) for language in languages or []}
-        if "pol" not in requested:
+        if not _wants_polish(languages):
             return []
         config = dict(config or {})
         results = []
         seen = set()
-        for title_type, query in build_search_strategies(video):
-            url = search_url_for(query, title_type)
+        for params in build_search_queries(video):
+            url = search_url_for(params)
             _sleep(config)
-            rows = parse_search_results(self._http_get(url))
+            try:
+                body = self._http_get(url)
+            except urllib.error.HTTPError as error:
+                status = error.code
+                error.close()
+                if status == 404:
+                    continue
+                raise
+            rows = parse_search_results(body)
+            added_this_query = False
             for row in rows:
+                if not _row_matches_video_scope(video, row):
+                    continue
                 subtitle_id = row["subtitle_id"]
                 if subtitle_id in seen:
                     continue
                 seen.add(subtitle_id)
-                row = dict(row)
-                row["search_query"] = query
-                row["title_type"] = title_type
-                row["search_url"] = url
                 results.append(self._result(video, row))
-            if rows and (video or {}).get("kind") == "episode" and _contains_episode_marker(query):
+                added_this_query = True
+            if added_this_query:
                 break
         return sorted(results, key=lambda item: item["score"], reverse=True)
 
@@ -211,25 +372,17 @@ class AnimeSubInfoProvider:
         matches = derive_matches(video, row)
         score = _score(matches, row)
         release_info = _release_info(row)
-        filename = f"animesubinfo.{_slug(release_info)}.{row['subtitle_id']}.pl.zip"
+        default_ext = row.get("format") or "zip"
+        filename = row.get("single_filename") or f"animesubinfo.{_slug(release_info)}.{row['subtitle_id']}.pl.{default_ext}"
         payload = {
             "provider": PROVIDER_ID,
             "schema": 1,
             "subtitle_id": row["subtitle_id"],
-            "download_hash": row["download_hash"],
             "download_url": row["download_url"],
-            "search_url": row["search_url"],
-            "search_query": row["search_query"],
-            "title_type": row["title_type"],
             "filename": filename,
-            "title_org": row.get("title_org"),
-            "title_eng": row.get("title_eng"),
-            "title_alt": row.get("title_alt"),
+            "format": row.get("format") or "",
+            "title": row.get("title"),
             "author": row.get("author"),
-            "format_type": row.get("format_type"),
-            "size": row.get("size"),
-            "download_count": row.get("download_count", 0),
-            "description": row.get("description"),
             "release_groups": row.get("release_groups", []),
         }
         season, episode = parse_episode_info(row)
@@ -237,6 +390,10 @@ class AnimeSubInfoProvider:
             payload["season"] = season
         if episode is not None:
             payload["episode"] = episode
+        elif (video or {}).get("kind") == "episode":
+            req_ep = _int_or_none(video.get("episode"))
+            if req_ep is not None:
+                payload["episode"] = req_ep
         return {
             "provider": PROVIDER_ID,
             "id": f"animesubinfo-{row['subtitle_id']}-pol",
@@ -255,14 +412,14 @@ class AnimeSubInfoProvider:
             "hash_verifiable": False,
             "hearing_impaired_verifiable": False,
             "hearing_impaired": False,
-            "page_link": BASE_URL + "/",
+            "ai_translated": bool(row.get("is_ai")),
+            "page_link": row.get("page_url") or f"{BASE_URL}/",
             "display": {
                 "source": "animesubinfo",
-                "title": row.get("title_org") or row.get("title_eng") or row.get("title_alt"),
+                "title": row.get("title") or release_info,
                 "release": release_info,
-                "uploader": row.get("author"),
-                "downloads": row.get("download_count", 0),
-                "format": row.get("format_type"),
+                "uploader": row.get("author") or None,
+                "format": row.get("format") or None,
             },
             "provider_payload": payload,
         }
@@ -270,41 +427,20 @@ class AnimeSubInfoProvider:
     def download(self, provider_payload, language, config):
         del language, config
         payload = dict(provider_payload or {})
-        body = self._download_once(payload)
-        if _looks_like_security_error(body):
-            refreshed = self._refresh_download_hash(payload)
-            body = self._download_once(refreshed)
-            payload = refreshed
-        if _looks_like_security_error(body):
-            raise RuntimeError("AnimeSub.info download token was rejected")
+        download_url = payload.get("download_url")
+        subtitle_id = str(payload.get("subtitle_id") or "").strip()
+        if download_url and str(download_url).startswith(f"{API_BASE_URL}/"):
+            url = _validate_animesub_url(download_url)
+        elif subtitle_id:
+            url = _validate_animesub_url(
+                f"{SUBTITLES_API_URL}/{urllib.parse.quote(subtitle_id, safe='')}/download"
+            )
+        elif download_url:
+            url = _validate_animesub_url(download_url)
+        else:
+            raise ValueError("animesubinfo download requires download_url or subtitle_id")
+        body = self._http_get(url, accept="*/*")
         return _download_payload(body, payload)
-
-    def _download_once(self, payload):
-        url = payload.get("download_url") or DOWNLOAD_URL
-        subtitle_id = payload.get("subtitle_id")
-        download_hash = payload.get("download_hash")
-        if not subtitle_id or not download_hash:
-            raise ValueError("animesubinfo download requires subtitle_id and download_hash")
-        data = {"id": subtitle_id, "sh": download_hash, "single_file": "Pobierz napisy"}
-        return self._http_post(url, data, referer=payload.get("search_url"))
-
-    def _refresh_download_hash(self, payload):
-        query = payload.get("search_query")
-        title_type = payload.get("title_type")
-        search_url = payload.get("search_url")
-        if not search_url:
-            if not query or not title_type:
-                raise RuntimeError("AnimeSub.info download token expired and cannot be refreshed")
-            search_url = search_url_for(query, title_type)
-        rows = parse_search_results(self._http_get(search_url))
-        for row in rows:
-            if row.get("subtitle_id") == payload.get("subtitle_id"):
-                refreshed = dict(payload)
-                refreshed["download_hash"] = row["download_hash"]
-                refreshed["download_url"] = row["download_url"]
-                refreshed["search_url"] = search_url
-                return refreshed
-        raise RuntimeError("AnimeSub.info download token expired and subtitle was not found during refresh")
 
 
 def _download_payload(body, payload=None):
@@ -324,26 +460,38 @@ def _download_payload(body, payload=None):
         }
     if _is_rar_archive(body) or _is_7z_archive(body):
         # rar/7z cannot be listed with stdlib; let the host pick the member by episode.
-        return {
+        archive = {
             "archive_b64": _base64.b64encode(body).decode("ascii"),
             "archive_sha256": _hashlib.sha256(body).hexdigest(),
-            "episode": payload.get("episode"),
         }
-    # Direct, non-archive subtitle body.
-    if _looks_like_html(body):
-        raise ValueError(f"animesubinfo returned an HTML/error page for subtitle {payload.get('subtitle_id')}")
-    subtitle_format = _subtitle_format_from_body(body) or _format_from_filename(payload.get("filename"))
+        episode = _int_or_none(payload.get("episode"))
+        if episode is not None and episode >= 0:
+            archive["episode"] = episode
+        return archive
+    if _looks_like_html(body) or _looks_like_json_error(body):
+        raise ValueError(f"animesubinfo returned an error page for subtitle {payload.get('subtitle_id')}")
+    subtitle_format = (
+        _subtitle_format_from_body(body)
+        or API_FORMAT_MAP.get(str(payload.get("format") or "").strip().lower())
+        or _format_from_filename(payload.get("filename"))
+    )
     return _content_payload(_normalize_line_endings(body), subtitle_format)
 
 
+def _is_usable_zip_member(name):
+    if not name or name.endswith("/"):
+        return False
+    segments = name.replace("\\", "/").split("/")
+    if "__MACOSX" in segments or segments[-1].startswith("."):
+        return False
+    return bool(_subtitle_extension(segments[-1])) and "forced" not in _normalize(name).split()
+
+
 def select_subtitle_file(names, payload):
-    candidates = [name for name in names if _subtitle_extension(name)]
+    candidates = [name for name in names if _is_usable_zip_member(name)]
     if not candidates:
-        raise ValueError("animesubinfo archive contains no supported subtitle files")
-    try:
-        episode = int((payload or {}).get("episode"))
-    except (TypeError, ValueError):
-        episode = None
+        raise ValueError("animesubinfo archive contains no supported non-forced subtitle files")
+    episode = _int_or_none((payload or {}).get("episode"))
 
     if episode is not None:
         explicit_matches = [name for name in candidates if episode in _explicit_episode_numbers(name)]
@@ -397,125 +545,6 @@ def _filename_episode_matches(name, episode):
     return _has_standalone_episode_number(name, episode)
 
 
-class _SubtitleTableParser(HTMLParser):
-    def __init__(self):
-        super().__init__(convert_charrefs=True)
-        self.tables = []
-        self._target_depth = 0
-        self._table = None
-        self._row = None
-        self._cell = None
-
-    def handle_starttag(self, tag, attrs):
-        attrs = dict(attrs)
-        if tag == "table":
-            if self._target_depth:
-                self._target_depth += 1
-                return
-            table_class = attrs.get("class", "")
-            style = attrs.get("style", "").replace(" ", "").lower()
-            if "Napisy" in table_class and "text-align:center" in style:
-                self._target_depth = 1
-                self._table = []
-            return
-        if self._target_depth != 1:
-            return
-        if tag == "tr":
-            self._row = {
-                "class": attrs.get("class", ""),
-                "cells": [],
-                "inputs": {},
-                "form_action": None,
-            }
-        elif tag == "td" and self._row is not None:
-            self._cell = []
-        elif tag == "br" and self._cell is not None:
-            self._cell.append("\n")
-        elif tag == "form" and self._row is not None:
-            self._row["form_action"] = attrs.get("action")
-        elif tag == "input" and self._row is not None:
-            name = attrs.get("name")
-            if name:
-                self._row["inputs"][name] = html.unescape(attrs.get("value", ""))
-
-    def handle_endtag(self, tag):
-        if self._target_depth == 1:
-            if tag == "td" and self._row is not None and self._cell is not None:
-                self._row["cells"].append(_clean_cell_text("".join(self._cell)))
-                self._cell = None
-                return
-            if tag == "tr" and self._table is not None and self._row is not None:
-                self._table.append(self._row)
-                self._row = None
-                return
-            if tag == "table":
-                self.tables.append(self._table or [])
-                self._table = None
-                self._target_depth = 0
-                return
-        if tag == "table" and self._target_depth:
-            self._target_depth -= 1
-
-    def handle_data(self, data):
-        if self._target_depth == 1 and self._cell is not None:
-            self._cell.append(data)
-
-
-def _row_from_table(table):
-    knap_rows = [row for row in table if "KNap" in row.get("class", "")]
-    comment_rows = [row for row in table if "KKom" in row.get("class", "")]
-    if len(knap_rows) < 3 or not comment_rows:
-        return None
-    first = knap_rows[0]["cells"]
-    second = knap_rows[1]["cells"]
-    third = knap_rows[2]["cells"]
-    comment = comment_rows[0]
-    subtitle_id = comment["inputs"].get("id")
-    download_hash = comment["inputs"].get("sh")
-    if not subtitle_id or not download_hash:
-        return None
-    description = comment["cells"][1] if len(comment["cells"]) > 1 else ""
-    row = {
-        "subtitle_id": subtitle_id,
-        "title_org": first[0] if len(first) > 0 else "",
-        "date_added": first[1] if len(first) > 1 else "",
-        "format_type": first[3] if len(first) > 3 else "",
-        "title_eng": second[0] if len(second) > 0 else "",
-        "author": _clean_author(second[1] if len(second) > 1 else ""),
-        "size": second[-1] if second else "",
-        "title_alt": third[0] if len(third) > 0 else "",
-        "download_count": _download_count(third[3] if len(third) > 3 else ""),
-        "download_hash": download_hash,
-        "download_url": _absolute_url(comment.get("form_action") or "sciagnij.php"),
-        "description": description,
-    }
-    row["release_groups"] = parse_release_groups(description)
-    return row
-
-
-def parse_release_groups(description):
-    if not description:
-        return []
-    match = re.search(r"\bSynchro(?:\s+do)?", description, re.I)
-    if not match:
-        return []
-    rest = description[match.end():].lstrip()
-    if rest.startswith(":"):
-        rest = rest[1:].lstrip()
-    text = rest.split("\n", 1)[0].strip()
-    if not text:
-        return []
-    groups = []
-    groups.extend(re.findall(r"\[([^\]]+)\]", text))
-    cleaned = re.sub(r"\[([^\]]+)\]", r"\1", text)
-    cleaned = re.sub(r"\([^)]+\)", "", cleaned)
-    for part in cleaned.split(","):
-        value = part.strip()
-        if value:
-            groups.append(value)
-    return _dedupe([group.strip() for group in groups if group.strip()])
-
-
 def _score(matches, row):
     score = 55
     if "title" in matches or "series" in matches:
@@ -530,73 +559,65 @@ def _score(matches, row):
         score += 5
     if "audio_codec" in matches:
         score += 4
-    try:
-        downloads = int(row.get("download_count") or 0)
-    except (TypeError, ValueError):
-        downloads = 0
-    if downloads:
-        score += min(downloads // 1000, 4)
+    if row.get("is_ai"):
+        score = max(40, score - 5)
     return min(score, 100)
 
 
-def _episode_query(series, video):
-    episode = video.get("absolute_episode")
-    if episode:
-        try:
-            return f"{series} ep{int(episode)}"
-        except (TypeError, ValueError):
-            return None
-    episode = video.get("episode")
-    if episode:
-        try:
-            return f"{series} ep{int(episode):02d}"
-        except (TypeError, ValueError):
-            return None
-    return None
-
-
-def _contains_episode_marker(value):
-    return _EPISODE_RE.search(value or "") is not None
-
-
 def _release_info(row):
-    title_org = row.get("title_org") or ""
-    title_eng = row.get("title_eng") or ""
-    if title_eng and _normalize(title_eng) != _normalize(title_org):
-        return f"{title_org} - {title_eng}".strip(" -")
-    return title_org or title_eng or row.get("title_alt") or f"AnimeSub.info {row['subtitle_id']}"
+    if row.get("single_filename"):
+        return row["single_filename"]
+    parts = [row.get("title")]
+    if row.get("episode") is not None:
+        parts.append(f"ep{int(row['episode']):02d}")
+    if row.get("release_groups"):
+        parts.append(", ".join(row["release_groups"][:3]))
+    elif row.get("author"):
+        parts.append(row["author"])
+    return " - ".join(str(part).strip() for part in parts if str(part or "").strip()) or f"AnimeSub.info {row['subtitle_id']}"
 
 
-def _looks_like_security_error(body):
-    if not body or len(body) > 2048:
-        return False
-    text = _decode_body(body).lower()
-    return "<html" in text and ("zabezpiec" in text or "security" in text or "blad" in text or "błąd" in text)
-
-
-def _headers(referer=None):
-    headers = {
+def _headers(accept="application/json"):
+    return {
         "User-Agent": os.environ.get("SZ_USER_AGENT") or USER_AGENT,
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        "Accept-Charset": "ISO-8859-2,utf-8;q=0.7,*;q=0.3",
+        "Accept": accept,
         "Accept-Language": "pl,en-US;q=0.7,en;q=0.3",
     }
-    if referer:
-        headers["Referer"] = referer
-    return headers
 
 
-def _alpha3_for_language(language):
-    if not isinstance(language, dict):
-        return None
-    alpha3 = (language.get("alpha3") or "").lower()
-    if alpha3:
-        return alpha3
-    return ALPHA2_TO_ALPHA3.get((language.get("alpha2") or "").lower())
+def _wants_polish(languages):
+    for language in languages or []:
+        if not isinstance(language, dict):
+            continue
+        if language.get("forced"):
+            continue
+        alpha3 = (language.get("alpha3") or "").lower()
+        alpha2 = (language.get("alpha2") or "").lower()
+        if alpha3 == "pol" or ALPHA2_TO_ALPHA3.get(alpha2) == "pol":
+            return True
+    return False
+
+
+def parse_release_groups(description):
+    if not description:
+        return []
+    match = re.search(r"\bSynchro(?:\s+do)?", str(description), re.I)
+    if not match:
+        return []
+    rest = str(description)[match.end():].lstrip()
+    if rest.startswith(":"):
+        rest = rest[1:].lstrip()
+    line = rest.split("\n", 1)[0].strip()
+    if not line:
+        return []
+    groups = list(re.findall(r"\[([^\]]+)\]", line))
+    cleaned = re.sub(r"\([^)]+\)", "", re.sub(r"\[([^\]]+)\]", r"\1", line))
+    groups.extend(part.strip() for part in cleaned.split(",") if part.strip())
+    return _dedupe([group.strip() for group in groups if group.strip()])
 
 
 def _sleep(config):
-    delay_ms = (config or {}).get("request_delay_ms", 0) or 0
+    delay_ms = _int_or_zero((config or {}).get("request_delay_ms", 0))
     if delay_ms > 0:
         time.sleep(min(delay_ms, 5000) / 1000.0)
 
@@ -606,7 +627,6 @@ def _backoff_delay(attempt):
 
 
 def _retry_after_delay(error):
-    # Honor a Retry-After header on 429 when it is a small, parseable number of seconds.
     try:
         header = error.headers.get("Retry-After")
     except AttributeError:
@@ -617,29 +637,6 @@ def _retry_after_delay(error):
     if not value.isdigit():
         return None
     return min(float(value), RETRY_BACKOFF_CAP_SECONDS)
-
-
-def _absolute_url(value):
-    joined = urllib.parse.urljoin(f"{BASE_URL}/", html.unescape(str(value or "")))
-    parts = urllib.parse.urlsplit(joined)
-    path = urllib.parse.quote(parts.path, safe="/%:@+")
-    query = urllib.parse.quote(parts.query, safe="=&%:+")
-    return urllib.parse.urlunsplit((parts.scheme, parts.netloc, path, query, parts.fragment))
-
-
-def _download_count(value):
-    match = re.search(r"\d+", value or "")
-    return int(match.group(0)) if match else 0
-
-
-def _clean_author(value):
-    return re.sub(r"^~+", "", _clean_cell_text(value)).strip()
-
-
-def _clean_cell_text(value):
-    value = html.unescape(str(value or "")).replace("\r", "\n").replace("\xa0", " ")
-    lines = [re.sub(r"[ \t\f\v]+", " ", line).strip() for line in value.split("\n")]
-    return "\n".join(line for line in lines if line)
 
 
 def _dedupe(values):
@@ -653,15 +650,23 @@ def _dedupe(values):
     return output
 
 
-def _dedupe_pairs(pairs):
-    seen = set()
-    output = []
-    for pair in pairs:
-        if not pair[1] or pair in seen:
-            continue
-        seen.add(pair)
-        output.append(pair)
-    return output
+def _int_or_none(value):
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _positive_int(value):
+    parsed = _int_or_none(value)
+    return parsed if parsed is not None and parsed > 0 else None
+
+
+def _int_or_zero(value):
+    parsed = _int_or_none(value)
+    return parsed if parsed is not None and parsed >= 0 else 0
 
 
 def _normalize(value):
@@ -683,6 +688,8 @@ def _subtitle_format_from_body(body):
     sample = normalized[:4096].lstrip().lower()
     if not sample or sample.startswith(b"<!doctype") or sample.startswith(b"<html") or b"<html" in sample[:200]:
         return None
+    if sample.startswith(b"webvtt"):
+        return "vtt"
     if b"[v4 styles]" in sample:
         return "ssa"
     if b"[script info]" in sample or b"[events]" in sample or b"dialogue:" in sample:
@@ -705,33 +712,33 @@ def _subtitle_extension(name):
 
 def _extension_rank(name):
     suffix = "." + (name or "").rsplit(".", 1)[-1].lower()
-    return {".srt": 0, ".ass": 1, ".ssa": 2, ".sub": 3}.get(suffix, 9)
+    return {".srt": 0, ".ass": 1, ".ssa": 2, ".vtt": 3, ".sub": 4}.get(suffix, 9)
+
+
+_CONTENT_TYPES = {
+    "ass": "text/x-ssa",
+    "ssa": "text/x-ssa",
+    "vtt": "text/vtt",
+    "sub": "text/plain",
+    "mpl": "text/plain",
+    "txt": "text/plain",
+}
 
 
 def _content_payload(body, subtitle_format):
-    # Do not guess an encoding. The host runs chardet via Subtitle.normalize(); a worker
-    # guess (especially a legacy codepage that never fails to decode) only reintroduces
-    # mojibake. Leave encoding unset and let the host normalize.
-    subtitle_format = subtitle_format or "srt"
+    # Leave encoding unset; the host runs chardet via Subtitle.normalize().
+    fmt = subtitle_format or "srt"
     return {
         "content_b64": _base64.b64encode(body).decode("ascii"),
         "content_sha256": _hashlib.sha256(body).hexdigest(),
-        "content_type": _content_type(subtitle_format),
-        "format": subtitle_format,
+        "content_type": _CONTENT_TYPES.get(fmt, "application/x-subrip"),
+        "format": fmt,
         "empty": False,
     }
 
 
-def _content_type(subtitle_format):
-    if subtitle_format in {"ass", "ssa"}:
-        return "text/x-ssa"
-    if subtitle_format == "sub":
-        return "text/plain"
-    return "application/x-subrip"
-
-
 def _is_rar_archive(body):
-    return bool(body) and (body.startswith(b"Rar!\x1a\x07\x00") or body.startswith(b"Rar!\x1a\x07\x01\x00"))
+    return bool(body) and body.startswith((b"Rar!\x1a\x07\x00", b"Rar!\x1a\x07\x01\x00"))
 
 
 def _is_7z_archive(body):
@@ -739,20 +746,20 @@ def _is_7z_archive(body):
 
 
 def _looks_like_html(body):
-    if not body:
+    head = (body or b"")[:1024].lstrip().lower()
+    return head.startswith((b"<!doctype html", b"<html")) or b"<html" in head[:200]
+
+
+def _looks_like_json_error(body):
+    sample = (body or b"").lstrip()
+    if not sample.startswith(b"{"):
         return False
-    head = body[:1024].lstrip().lower()
-    return head.startswith(b"<!doctype html") or head.startswith(b"<html") or b"<html" in head[:200]
+    try:
+        data = json.loads(sample.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return False
+    return isinstance(data, dict) and ("message" in data or "error" in data)
 
 
 def _normalize_line_endings(body):
     return (body or b"").replace(b"\r\n", b"\n").replace(b"\r", b"\n")
-
-
-def _decode_body(body):
-    if isinstance(body, bytes):
-        try:
-            return body.decode("utf-8")
-        except UnicodeDecodeError:
-            return body.decode("iso-8859-2", errors="replace")
-    return str(body or "")
