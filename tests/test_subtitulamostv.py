@@ -102,7 +102,7 @@ class LanguageMappingTests(unittest.TestCase):
             "Español (Latinoamérica)",
             [requested],
         )
-        self.assertEqual(mapped, requested)
+        self.assertEqual(mapped, {**requested, "hi": False, "forced": False})
 
     def test_spain_spanish_label_matches_generic_spanish_request(self):
         requested = {"alpha3": "spa", "alpha2": "es"}
@@ -110,7 +110,7 @@ class LanguageMappingTests(unittest.TestCase):
             "Español (España)",
             [requested],
         )
-        self.assertEqual(mapped, requested)
+        self.assertEqual(mapped, {**requested, "hi": False, "forced": False})
 
     def test_unrequested_language_returns_none(self):
         requested = [{"alpha3": "eng", "alpha2": "en"}]
@@ -348,8 +348,10 @@ class _FakeResponse:
     def __init__(self, body):
         self._body = body
 
-    def read(self):
-        return self._body
+    def read(self, amt=-1):
+        if amt is None or amt < 0:
+            return self._body
+        return self._body[:amt]
 
     def __enter__(self):
         return self
@@ -518,6 +520,119 @@ class SubtitulamosHtmlEdgeCaseTests(unittest.TestCase):
         self.assertEqual([choice["number"] for choice in choices], [1])
         self.assertEqual([row["title"] for row in rows], ["pilot", "pilot"])
         self.assertEqual([row["release_info"] for row in rows], ["WEB-DL.x264-NTb", "HDTV.x264-LOL"])
+
+
+class SubtitulamosHardeningTests(unittest.TestCase):
+    def setUp(self):
+        self.mod = _load_provider_module()
+
+    def test_skips_forced_requests_and_never_echoes_hi_flag(self):
+        provider = self.mod.SubtitulamosTVProvider()
+        routes = {
+            "https://www.subtitulamos.tv/search/query?q=The+Last+of+Us":
+                _fixture("subtitulamostv_search_the_last_of_us.json"),
+            "https://www.subtitulamos.tv/shows/101":
+                _fixture("subtitulamostv_show_the_last_of_us.html"),
+            "https://www.subtitulamos.tv/shows/101/seasons/1/episodes/1":
+                _fixture("subtitulamostv_episode_the_last_of_us_s01e01.html"),
+        }
+        provider._http_get = lambda url, timeout=None, referer=None: routes[url]
+        video = {"kind": "episode", "series": "The Last of Us", "season": 1, "episode": 1}
+
+        self.assertEqual(
+            provider.search(video, [{"alpha3": "eng", "alpha2": "en", "forced": True}], {}),
+            [],
+        )
+        hi_results = provider.search(
+            video,
+            [{"alpha3": "eng", "alpha2": "en", "hi": True, "forced": False}],
+            {},
+        )
+        self.assertEqual(len(hi_results), 1)
+        self.assertFalse(hi_results[0]["language"]["hi"])
+        self.assertFalse(hi_results[0]["language"]["forced"])
+        self.assertFalse(hi_results[0]["hearing_impaired"])
+
+    def test_selected_episode_with_empty_href_keeps_season_page_url(self):
+        provider = self.mod.SubtitulamosTVProvider()
+        show_html = (
+            b'<nav id="season-choices"><a class="choice selected" href="/shows/101/seasons/1">Season 1</a></nav>'
+            b'<nav id="episode-choices"><a class="choice selected" href="">Episode 1</a></nav>'
+            + _fixture("subtitulamostv_episode_the_last_of_us_s01e01.html")
+        )
+        routes = {
+            "https://www.subtitulamos.tv/search/query?q=The+Last+of+Us":
+                _fixture("subtitulamostv_search_the_last_of_us.json"),
+            "https://www.subtitulamos.tv/shows/101": show_html,
+        }
+        provider._http_get = lambda url, timeout=None, referer=None: routes[url]
+        results = provider.search(
+            {"kind": "episode", "series": "The Last of Us", "season": 1, "episode": 1},
+            [{"alpha3": "eng", "alpha2": "en"}],
+            {},
+        )
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["page_link"], "https://www.subtitulamos.tv/shows/101")
+
+    def test_retry_builds_fresh_request_per_attempt_and_closes_http_error(self):
+        seen_requests = []
+        closed = []
+
+        class _Tracked503(urllib.error.HTTPError):
+            def close(self):
+                closed.append(True)
+                super().close()
+
+        err = _Tracked503("https://www.subtitulamos.tv/x", 503, "Busy", None, None)
+
+        class _Opener:
+            def open(self, req, timeout=None):
+                seen_requests.append(req)
+                if len(seen_requests) == 1:
+                    raise err
+                return _FakeResponse(b"ok")
+
+        orig_sleep = self.mod.time.sleep
+        self.mod.time.sleep = lambda _s: None
+        try:
+            body = self.mod._http_get("https://www.subtitulamos.tv/x", opener=_Opener())
+        finally:
+            self.mod.time.sleep = orig_sleep
+
+        self.assertEqual(body, b"ok")
+        self.assertEqual(len(seen_requests), 2)
+        self.assertIsNot(seen_requests[0], seen_requests[1])
+        self.assertEqual(len(closed), 1)
+
+    def test_download_validates_empty_html_archive_encoding_and_size_cap(self):
+        import io
+        import zipfile
+
+        with self.assertRaises(ValueError):
+            self.mod._content_payload(b"", "srt")
+        with self.assertRaises(ValueError):
+            self.mod._content_payload(b"<!DOCTYPE html><html><title>Err</title></html>", "srt")
+
+        non_utf8 = "Espa\xf1ol".encode("latin-1")
+        payload = self.mod._content_payload(non_utf8, "srt")
+        self.assertNotIn("encoding", payload)
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("ep.srt", b"1\nHola\n")
+        arch = self.mod._content_payload(buf.getvalue(), "srt", video={"season": 1, "episode": 2})
+        self.assertEqual(base64.b64decode(arch["archive_b64"]), buf.getvalue())
+        self.assertEqual(arch["season"], 1)
+        self.assertEqual(arch["episode"], 2)
+
+        big_bytes = b"x" * (self.mod.MAX_RESPONSE_BYTES + 10)
+
+        class _CapOpener:
+            def open(self, req, timeout=None):
+                return _FakeResponse(big_bytes)
+
+        with self.assertRaises(ValueError):
+            self.mod._http_get("https://www.subtitulamos.tv/x", opener=_CapOpener())
 
 
 if __name__ == "__main__":

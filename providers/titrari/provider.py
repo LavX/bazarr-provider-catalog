@@ -20,6 +20,8 @@ PROVIDER_ID = "titrari"
 BASE_URL = "https://www.titrari.ro"
 HOME_URL = f"{BASE_URL}/"
 HTTP_TIMEOUT_SECONDS = 15
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024
+_SEVEN_ZIP_MAGIC = b"7z\xbc\xaf\x27\x1c"
 # Transport-level retry for transient network blips only. Mirrors upstream subliminal's
 # RetryingSession/ProviderRetryMixin (~3 tries + backoff). Retries cover connection
 # resets/DNS failures, timeouts, HTTP 5xx, and HTTP 429; everything else propagates on the
@@ -38,7 +40,7 @@ SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".sub", ".vtt")
 class TooManyRequests(RuntimeError):
     """Raised when titrari.ro rate-limits requests."""
 
-_TAG_RE = re.compile(r"<[^>]+>")
+_TAG_RE = re.compile(r"<[^<>]+>")
 _BR_RE = re.compile(r"<br\s*/?>", re.I)
 _WS_RE = re.compile(r"\s+")
 _TITLE_RE = re.compile(r"<h1>\s*<a\b[^>]*>(?P<title>.*?)</a>\s*</h1>", re.I | re.S)
@@ -199,35 +201,50 @@ def extract_download(body, payload=None):
         if member is not None:
             archive["member"] = member
         else:
-            archive["episode"] = payload.get("episode")
+            ep = _safe_int(payload.get("episode"))
+            archive["episode"] = ep if ep is not None and ep >= 0 else None
         return archive
     # Direct, non-archive subtitle body.
     return _content_payload(body, _format_from_filename(filename))
 
 
 def _is_archive_body(body):
-    return _is_rar_archive(body) or zipfile.is_zipfile(io.BytesIO(body or b""))
+    return bool(body) and (
+        body.startswith((b"Rar!\x1a\x07\x00", b"Rar!\x1a\x07\x01\x00", _SEVEN_ZIP_MAGIC))
+        or zipfile.is_zipfile(io.BytesIO(body))
+    )
 
 
 def _select_zip_member(body, payload):
     # Pin the zip member matching the scored release group / resolution / source. Listing
     # only, no extraction or decoding: the host reads the named member and runs chardet.
-    # Returns None for rar (not stdlib-listable), a single member (nothing to
+    # Returns None for rar/7z (not stdlib-listable), a single member (nothing to
     # disambiguate), or when no field breaks the tie, so the caller falls back to
     # host-side episode selection.
     payload = payload or {}
-    if _is_rar_archive(body) or not zipfile.is_zipfile(io.BytesIO(body)):
+    if not body or body.startswith((b"Rar!\x1a\x07\x00", b"Rar!\x1a\x07\x01\x00", _SEVEN_ZIP_MAGIC)):
+        return None
+    if not zipfile.is_zipfile(io.BytesIO(body)):
         return None
     with zipfile.ZipFile(io.BytesIO(body)) as archive:
-        members = [
-            name
-            for name in archive.namelist()
-            if not name.endswith("/")
-            and _subtitle_extension(name)
-            and not name.rsplit("/", 1)[-1].startswith(".")
+        all_subs = [
+            entry
+            for entry in archive.namelist()
+            if not entry.replace("\\", "/").endswith("/")
+            and "__MACOSX" not in entry.replace("\\", "/").split("/")
+            and not entry.replace("\\", "/").rsplit("/", 1)[-1].startswith(".")
+            and _subtitle_extension(entry)
         ]
-    if len(members) < 2:
-        return None  # a lone member: the host's episode pick already lands here
+    members = [
+        entry
+        for entry in all_subs
+        if not re.search(r"(?:^|[\W_])forced(?:$|[\W_])", entry.rsplit(".", 1)[0].lower())
+    ]
+    had_forced = len(members) < len(all_subs)
+    if all_subs and not members:
+        raise ValueError("titrari archive contains only forced subtitle members")
+    if not members:
+        return None
     # Narrow to the requested episode first; the host can already do this, but a pack with
     # several release groups per episode leaves it guessing among the matches.
     season = _safe_int(payload.get("season"))
@@ -236,12 +253,10 @@ def _select_zip_member(body, payload):
     if episode is not None:
         episode_pool = [name for name in members if _member_has_episode(name, season, episode)]
         if not episode_pool:
-            # Episode requested but absent from every member: pinning a member from another
-            # episode would hard-fail the host download, so defer to host episode selection.
             return None
         pool = episode_pool
-    if len(pool) < 2:
-        return None  # a single episode match: host episode selection already lands here
+    if len(pool) == 1:
+        return pool[0] if had_forced else None
     # Break the tie with the same fields the result was scored on. Pin only a unique winner.
     best, best_score, tied = None, 0, False
     for name in pool:
@@ -251,7 +266,7 @@ def _select_zip_member(body, payload):
         elif score == best_score and best is not None:
             tied = True
     if best is None or best_score == 0 or tied:
-        return None  # cannot confidently disambiguate; let the host pick by episode
+        return None
     return best
 
 
@@ -284,6 +299,32 @@ def _member_match_score(name, payload):
     return score
 
 
+def _require_titrari_url(url):
+    target = str(url or "").strip()
+    parsed = urllib.parse.urlsplit(target)
+    host = (parsed.hostname or "").lower()
+    if (
+        parsed.scheme != "https"
+        or host not in ("titrari.ro", "www.titrari.ro")
+        or parsed.username
+        or parsed.password
+        or parsed.port not in (None, 443)
+    ):
+        raise ValueError("titrari URL must use https://www.titrari.ro")
+    return target
+
+
+class _TitrariRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        dest = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        try:
+            _require_titrari_url(dest)
+        except ValueError:
+            fp.close()
+            raise
+        return super().redirect_request(req, fp, code, msg, headers, dest)
+
+
 class TitrariProvider:
     def __init__(self):
         self._user_agent = ua_generator.generate(
@@ -293,10 +334,14 @@ class TitrariProvider:
             options=Options(latest_versions=True),
         ).text
         self._cookie_jar = CookieJar()
-        self._opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self._cookie_jar))
+        self._opener = urllib.request.build_opener(
+            urllib.request.HTTPCookieProcessor(self._cookie_jar),
+            _TitrariRedirectHandler(),
+        )
         self._advanced_page_param = None
 
     def _http_get(self, url, timeout=HTTP_TIMEOUT_SECONDS, referer=None):
+        safe_url = _require_titrari_url(url)
         headers = {
             "User-Agent": self._user_agent,
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -304,23 +349,29 @@ class TitrariProvider:
         }
         if referer:
             headers["Referer"] = referer
-        request = urllib.request.Request(url, headers=headers)
-        # Only the raw transport call is retried. Header/cookie handling, the opener, and
-        # the returned bytes are untouched; FlareSolverr/throttle logic lives elsewhere.
+        # Only the raw transport call is retried; build a fresh Request each attempt so
+        # proxy handlers cannot carry mutated state into retries.
         attempt = 0
         while True:
             attempt += 1
+            request = urllib.request.Request(safe_url, headers=dict(headers))
             try:
                 with self._opener.open(request, timeout=timeout) as response:
-                    return response.read()
+                    data = response.read(MAX_RESPONSE_BYTES + 1)
+                if len(data) > MAX_RESPONSE_BYTES:
+                    raise ValueError("titrari response exceeded size limit")
+                return data
             except urllib.error.HTTPError as error:
                 if error.code == 404:
                     error_body = _read_http_error_text(error)
                     if "too many requests" in error_body.lower():
+                        error.close()
                         raise TooManyRequests(error_body.strip() or "Too many requests") from error
                 if error.code not in RETRY_STATUS_CODES or attempt >= RETRY_MAX_ATTEMPTS:
                     raise
-                _sleep_retry(attempt, _retry_after_seconds(error))
+                retry_after = _retry_after_seconds(error)
+                error.close()
+                _sleep_retry(attempt, retry_after)
             except (urllib.error.URLError, socket.timeout, TimeoutError) as error:
                 # HTTPError is a URLError subclass but is handled above, so reaching here
                 # means a genuine transport failure (refused/reset/DNS/timeout). A 4xx
@@ -364,6 +415,7 @@ class TitrariProvider:
         download_url = payload.get("download_url")
         if not download_url:
             raise ValueError("titrari download requires download_url")
+        download_url = _require_titrari_url(download_url)
         body = self._http_get(download_url, referer=payload.get("page_url") or HOME_URL)
         return extract_download(body, payload)
 
@@ -375,6 +427,10 @@ class TitrariProvider:
             body = self._http_get(HOME_URL)
         except TooManyRequests:
             raise
+        except urllib.error.HTTPError as error:
+            error.close()
+            self._advanced_page_param = DEFAULT_ADVANCED_SEARCH_PAGE
+            return self._advanced_page_param
         except Exception:
             self._advanced_page_param = DEFAULT_ADVANCED_SEARCH_PAGE
             return self._advanced_page_param
@@ -387,12 +443,18 @@ def _result_from_row(video, row, language):
     score = _score(matches, row)
     alpha3 = language["alpha3"]
     alpha2 = language["alpha2"]
+    normalized_language = {
+        "alpha3": alpha3,
+        "alpha2": alpha2,
+        "hi": False,
+        "forced": False,
+    }
     filename = _filename_from_row(video, row, alpha2)
     release_info = row.get("comments") or row.get("full_title") or row.get("title") or "Titrari subtitle"
     return {
         "provider": PROVIDER_ID,
         "id": f"titrari-{row['subtitle_id']}-{alpha3}",
-        "language": dict(language),
+        "language": normalized_language,
         "release_info": release_info,
         "filename": filename,
         "matches": matches,
@@ -401,7 +463,7 @@ def _result_from_row(video, row, language):
         "score_out_of": 100,
         "hash_verifiable": False,
         "hearing_impaired_verifiable": False,
-        "hearing_impaired": bool(language.get("hi")),
+        "hearing_impaired": False,
         "page_link": row["page_url"],
         "display": {
             "source": "titrari.ro",
@@ -489,19 +551,13 @@ def _requested_languages(languages):
         alpha3 = _alpha3_for_language(item)
         if alpha3 not in SUPPORTED_LANGUAGES:
             continue
-        if isinstance(item, dict):
-            alpha2 = item.get("alpha2") or SUPPORTED_LANGUAGES[alpha3]
-            hi = bool(item.get("hi", False))
-            forced = bool(item.get("forced", False))
-        else:
-            alpha2 = SUPPORTED_LANGUAGES[alpha3]
-            hi = False
-            forced = False
-        key = (alpha3, hi, forced)
-        if key in seen:
+        if isinstance(item, dict) and item.get("forced"):
             continue
-        seen.add(key)
-        rows.append({"alpha3": alpha3, "alpha2": alpha2, "hi": hi, "forced": forced})
+        alpha2 = (item.get("alpha2") if isinstance(item, dict) else None) or SUPPORTED_LANGUAGES[alpha3]
+        if alpha3 in seen:
+            continue
+        seen.add(alpha3)
+        rows.append({"alpha3": alpha3, "alpha2": alpha2, "hi": False, "forced": False})
     return rows
 
 
@@ -721,12 +777,13 @@ def _is_rar_archive(body):
 
 
 def _sleep(config):
+    val = (config or {}).get("request_delay_ms", 0)
     try:
-        delay_ms = int((config or {}).get("request_delay_ms", 0))
+        ms = 0 if isinstance(val, bool) else int(val or 0)
     except (TypeError, ValueError):
-        delay_ms = 0
-    if delay_ms > 0:
-        time.sleep(delay_ms / 1000)
+        return
+    if ms > 0:
+        time.sleep(min(ms, 5000) / 1000)
 
 
 def _sleep_retry(attempt, retry_after):
@@ -757,7 +814,7 @@ def _retry_after_seconds(error):
 
 def _read_http_error_text(error):
     try:
-        raw = error.read()
+        raw = error.read(65536)
     except Exception:
         return ""
     return _decode(raw)
@@ -804,6 +861,8 @@ def _slug(value):
 
 
 def _safe_int(value):
+    if isinstance(value, bool):
+        return None
     try:
         return int(value)
     except (TypeError, ValueError):

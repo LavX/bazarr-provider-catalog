@@ -459,6 +459,63 @@ class SubsynchroProviderTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.mod.extract_download(b"<html><title>blocked</title></html>", {"filename": "subtitle.zip"})
 
+    def test_download_returns_rar_and_7z_as_archive_b64(self):
+        for body in (
+            b"Rar!\x1a\x07\x00rar-bytes",
+            b"Rar!\x1a\x07\x01\x00rar5-bytes",
+            b"7z\xbc\xaf\x27\x1c\x00\x04sevenzip",
+        ):
+            result = self.mod.extract_download(body, {"filename": "Movie.2025.srt"})
+            self.assertEqual(base64.b64decode(result["archive_b64"]), body)
+            self.assertEqual(result["archive_sha256"], hashlib.sha256(body).hexdigest())
+            self.assertNotIn("content_b64", result)
+
+    def test_select_subtitle_file_excludes_forced_and_macosx_members(self):
+        chosen = self.mod.select_subtitle_file(
+            [
+                "__MACOSX/._Movie.fr.srt",
+                "Movie.2025.forced.fr.srt",
+                "forced/Movie.2025.srt",
+                "Movie.2025.fr.srt",
+            ]
+        )
+        self.assertEqual(chosen, "Movie.2025.fr.srt")
+
+        with self.assertRaises(ValueError):
+            self.mod.select_subtitle_file(["Movie.2025.forced.fr.srt"])
+
+    def test_legacy_ajax_guards_non_dict_json_and_http_bounds_read_and_delay(self):
+        from unittest import mock
+
+        self.assertEqual(self.mod.parse_legacy_ajax_results(b'["not", "a", "dict"]'), [])
+        self.assertEqual(self.mod.parse_legacy_ajax_results(b'{"status": 200, "data": "bad"}'), [])
+
+        provider = self.mod.SubsynchroProvider()
+
+        class _BigResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, amt=-1):
+                return b"x" * amt
+
+        class _BigOpener:
+            def open(self, req, timeout=15):
+                return _BigResp()
+
+        provider._opener = _BigOpener()
+        with self.assertRaises(ValueError):
+            provider._http_request("https://www.subsynchro.com/tous-les-films.html")
+
+        with mock.patch.object(self.mod.time, "sleep") as sleep_mock:
+            self.mod._sleep({"request_delay_ms": "300"})
+            self.mod._sleep({"request_delay_ms": "bad"})
+            self.mod._sleep({"request_delay_ms": True})
+        sleep_mock.assert_called_once_with(0.3)
+
 
 if __name__ == "__main__":
     unittest.main()

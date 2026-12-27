@@ -12,6 +12,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+from html.parser import HTMLParser
 from http.cookiejar import CookieJar
 
 import ua_generator
@@ -21,9 +22,11 @@ PROVIDER_ID = "subssabbz"
 BASE_URL = "http://subs.sab.bz"
 SEARCH_URL = f"{BASE_URL}/index.php?"
 HTTP_TIMEOUT_SECONDS = 30
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 SUPPORTED_LANGUAGES = {"bul": "bg", "eng": "en"}
 ALPHA2_TO_ALPHA3 = {"bg": "bul", "en": "eng"}
 SUBTITLE_EXTENSIONS = (".srt", ".sub")
+_SEVEN_ZIP_MAGIC = b"7z\xbc\xaf\x27\x1c"
 TV_NAME_FIXES = {
     "Marvel's Daredevil": "Daredevil",
     "Marvel's Luke Cage": "Luke Cage",
@@ -39,19 +42,59 @@ MOVIE_NAME_FIXES = {
     "Back to the Future Part": "Back to the Future",
 }
 
-_ROW_RE = re.compile(r"<tr\b[^>]*class=['\"][^'\"]*\bsubs-row\b[^'\"]*['\"][^>]*>(?P<body>.*?)</tr>", re.I | re.S)
-_CELL_RE = re.compile(r"<td\b[^>]*>(?P<body>.*?)</td>", re.I | re.S)
-_ANCHOR_RE = re.compile(r"<a\b(?P<attrs>[^>]*)>(?P<body>.*?)</a>", re.I | re.S)
-_HREF_RE = re.compile(r"\bhref=['\"](?P<href>[^'\"]+)['\"]", re.I)
-_MOUSEOVER_RE = re.compile(r"\bonMouseover=['\"](?P<value>[^'\"]+)['\"]", re.I)
+_TR_OPEN_RE = re.compile(r"<tr\b(?P<attrs>[^<>]*)>", re.I)
+_TR_CLOSE_RE = re.compile(r"</tr\s*>", re.I)
+_CLASS_ATTR_RE = re.compile(r"""\bclass\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)')""", re.I)
+_CELL_RE = re.compile(r"<td\b[^<>]*>(?P<body>.*?)</td>", re.I | re.S)
 _YEAR_PAREN_RE = re.compile(r"\((?P<year>\d{4})\)")
 _BRACKET_EPISODE_RE = re.compile(r"^\[(?P<season>\d+)x(?P<episode>\d+)\]", re.I)
 _TITLE_EPISODE_RE = re.compile(r"(?:^|[\s._-])(?P<season>\d{1,2})x(?P<episode>\d{1,3})(?:\b|$)", re.I)
 _IMDB_RE = re.compile(r"imdb\.com/title/(?P<imdb>tt\d+)/?", re.I)
 _RATING_RE = re.compile(r"(?:alt|title)=['\"]Rating:\s*(?P<rating>[\d.]+)", re.I)
-_TAG_RE = re.compile(r"<[^>]+>")
+_TAG_RE = re.compile(r"<[^<>]+>")
 _WS_RE = re.compile(r"\s+")
 _NON_ALNUM_RE = re.compile(r"[\W_]+", re.UNICODE)
+
+
+class _CellParser(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.text_parts = []
+        self.download_href = ""
+        self.download_notes = ""
+
+    def handle_starttag(self, tag, attrs):
+        if tag.lower() != "a" or self.download_href:
+            return
+        attrs_map = {k.lower(): (v or "") for k, v in attrs}
+        href = attrs_map.get("href", "")
+        if "act=download" in href:
+            self.download_href = href
+            self.download_notes = attrs_map.get("onmouseover", "")
+
+    def handle_data(self, data):
+        self.text_parts.append(data)
+
+
+def _iter_subs_rows(text):
+    pos = 0
+    while True:
+        match = _TR_OPEN_RE.search(text, pos)
+        if not match:
+            break
+        class_match = _CLASS_ATTR_RE.search(match.group("attrs"))
+        if not class_match:
+            pos = match.end()
+            continue
+        classes = (class_match.group("dq") if class_match.group("dq") is not None else class_match.group("sq") or "").lower().split()
+        if "subs-row" not in classes:
+            pos = match.end()
+            continue
+        close = _TR_CLOSE_RE.search(text, match.end())
+        if not close:
+            break
+        yield text[match.end():close.start()]
+        pos = close.end()
 
 
 def _parse_title_header(title_text):
@@ -77,14 +120,17 @@ def _parse_title_header(title_text):
 def parse_search_results(body):
     text = _decode_html(body)
     rows = []
-    for match in _ROW_RE.finditer(text):
-        row = match.group("body")
+    for row in _iter_subs_rows(text):
         cells = [cell.group("body") for cell in _CELL_RE.finditer(row)]
         title_cell = next((cell for cell in cells if "c2field" in cell or "act=download" in cell), "")
-        anchor = _download_anchor(title_cell)
-        if not anchor:
+        cell_parser = _CellParser()
+        cell_parser.feed(title_cell)
+        if not cell_parser.download_href:
             continue
-        title_text = _strip_tags(title_cell)
+        download_url = _clean_download_url(cell_parser.download_href)
+        if not download_url:
+            continue
+        title_text = _WS_RE.sub(" ", "".join(cell_parser.text_parts)).strip()
         parsed = _parse_title_header(title_text)
         if not parsed:
             continue
@@ -96,7 +142,7 @@ def parse_search_results(body):
         rating_match = _RATING_RE.search(row)
         rows.append(
             {
-                "download_url": _clean_download_url(anchor["href"]),
+                "download_url": download_url,
                 "title": title,
                 "year": year,
                 "season": season,
@@ -107,25 +153,29 @@ def parse_search_results(body):
                 "uploader": _strip_tags(cells[8] if len(cells) > 8 else "") or None,
                 "imdb_id": imdb_match.group("imdb") if imdb_match else None,
                 "rating": _parse_float(rating_match.group("rating") if rating_match else ""),
-                "notes": _notes_from_anchor(anchor.get("attrs") or ""),
+                "notes": _strip_tags(cell_parser.download_notes.replace("\\'", "'")),
             }
         )
     return rows
 
 
 def extract_archive_files(body):
-    # Enumerate zip members cheaply for search-time scoring and episode filtering. RAR
-    # archives are not opened worker-side anymore: the host extracts them at download time.
+    # List zip members without decompressing their payloads during search. RAR and 7z
+    # archives are not stdlib-listable and stay deferred to host-side extraction.
     if not body:
         return []
     stream = io.BytesIO(body)
     if zipfile.is_zipfile(stream):
         with zipfile.ZipFile(stream) as archive:
-            pairs = []
+            rows = []
             for name in sorted(archive.namelist()):
-                if _subtitle_extension(name):
-                    pairs.append((name, archive.read(name)))
-            return _archive_rows_from_pairs(pairs)
+                norm = _normalize_member_path(name)
+                parts = [part for part in norm.split("/") if part]
+                if norm.endswith("/") or "__MACOSX" in parts or (parts and parts[-1].startswith(".")):
+                    continue
+                if _subtitle_extension(norm):
+                    rows.append({"filename": norm})
+            return rows
     return []
 
 
@@ -163,6 +213,53 @@ def derive_matches(video, item):
     return matches
 
 
+def _require_subssabbz_url(url):
+    raw = str(url or "").strip()
+    split = urllib.parse.urlsplit(raw)
+    scheme = split.scheme.lower()
+    netloc = split.netloc.lower()
+    valid = (
+        {"subs.sab.bz", "www.subs.sab.bz", "subs.sab.bz:80", "www.subs.sab.bz:80"}
+        if scheme == "http"
+        else {"subs.sab.bz", "www.subs.sab.bz", "subs.sab.bz:443", "www.subs.sab.bz:443"}
+        if scheme == "https"
+        else set()
+    )
+    if netloc not in valid:
+        raise ValueError("subssabbz URL must target subs.sab.bz")
+    return raw
+
+
+class _SubsSabBzRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        location = urllib.parse.urljoin(req.full_url, "" if newurl is None else str(newurl))
+        validated = None
+        try:
+            validated = _require_subssabbz_url(location)
+        finally:
+            if validated is None:
+                fp.close()
+        return super().redirect_request(req, fp, code, msg, headers, validated)
+
+
+def _fallback_archive_entry(row, body, video, media_type):
+    if _is_rar_archive(body):
+        ext = "rar"
+    elif (body or b"").startswith(_SEVEN_ZIP_MAGIC):
+        ext = "7z"
+    else:
+        return None
+    base = row.get("title") or "subtitle"
+    if media_type == "episode":
+        season = row.get("season") if row.get("season") is not None else _parse_int_value(video.get("season"))
+        episode = row.get("episode") if row.get("episode") is not None else _parse_int_value(video.get("episode"))
+        if season is not None and episode is not None:
+            return {"filename": f"{base}.S{season:02d}E{episode:02d}.{ext}", "season": season, "episode": episode}
+    year = row.get("year")
+    suffix = f".{year}" if year else ""
+    return {"filename": f"{base}{suffix}.{ext}"}
+
+
 class SubsSabBzProvider:
     def __init__(self):
         self._user_agent = ua_generator.generate(
@@ -172,25 +269,32 @@ class SubsSabBzProvider:
             options=Options(latest_versions=True),
         ).text
         self._cookie_jar = CookieJar()
-        self._opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self._cookie_jar))
+        self._opener = urllib.request.build_opener(
+            urllib.request.HTTPCookieProcessor(self._cookie_jar),
+            _SubsSabBzRedirectHandler(),
+        )
 
     def _http_get(self, url, timeout=HTTP_TIMEOUT_SECONDS, referer=None):
-        request = urllib.request.Request(url, headers=_headers(referer, self._user_agent))
-        return self._open_request(request, timeout)
+        safe_url = _require_subssabbz_url(url)
+        return self._open_request(safe_url, None, _headers(referer, self._user_agent), "GET", timeout)
 
     def _http_post(self, url, data, timeout=HTTP_TIMEOUT_SECONDS, referer=None):
+        safe_url = _require_subssabbz_url(url)
         encoded = urllib.parse.urlencode(data).encode("utf-8")
         headers = _headers(referer, self._user_agent)
         headers["Content-Type"] = "application/x-www-form-urlencoded"
-        request = urllib.request.Request(url, data=encoded, headers=headers, method="POST")
-        return self._open_request(request, timeout)
+        return self._open_request(safe_url, encoded, headers, "POST", timeout)
 
-    def _open_request(self, request, timeout):
+    def _open_request(self, url, data, headers, method, timeout):
         failures = 0
         while True:
+            request = urllib.request.Request(url, data=data, headers=dict(headers), method=method)
             try:
                 with self._opener.open(request, timeout=timeout) as response:
-                    return response.read()
+                    body = response.read(MAX_RESPONSE_BYTES + 1)
+                if len(body) > MAX_RESPONSE_BYTES:
+                    raise ValueError("subssabbz response exceeded size limit")
+                return body
             except urllib.error.HTTPError as error:
                 failures += 1
                 if error.code != 403 or failures >= 3:
@@ -233,13 +337,24 @@ class SubsSabBzProvider:
                     continue
                 _sleep(config)
                 try:
-                    archive_files = extract_archive_files(self._http_get(row["download_url"], referer=SEARCH_URL))
+                    raw_archive = self._http_get(row["download_url"], referer=SEARCH_URL)
+                    archive_files = extract_archive_files(raw_archive)
+                except urllib.error.HTTPError as exc:
+                    exc.close()
+                    continue
                 except Exception:
                     continue
+                if not archive_files:
+                    fallback = _fallback_archive_entry(row, raw_archive, video, media_type)
+                    if fallback is not None:
+                        archive_files = [fallback]
                 for archive_file in archive_files:
                     if not _file_matches_video(archive_file["filename"], video, media_type):
                         continue
+                    member_forced = _member_is_forced(archive_file["filename"])
                     for variant in variants:
+                        if member_forced and not variant["forced"]:
+                            continue
                         item = {
                             **row,
                             **archive_file,
@@ -325,6 +440,7 @@ class SubsSabBzProvider:
         url = payload.get("download_url")
         if not url:
             raise ValueError("subssabbz download requires download_url")
+        url = _require_subssabbz_url(url)
         body = self._http_get(url, timeout=30, referer=SEARCH_URL)
         return _download_payload(body, payload)
 
@@ -351,34 +467,51 @@ def _download_payload(body, payload):
         if member is not None:
             archive["member"] = member
         else:
-            archive["episode"] = payload.get("episode")
+            ep = _parse_int_value(payload.get("episode"))
+            archive["episode"] = ep if ep is not None and ep >= 0 else None
         return archive
     # Direct, non-archive subtitle body.
     return _content_payload(_normalize_line_endings(body), _format_from_filename(payload.get("filename")))
 
 
 def _is_archive_body(body):
-    return _is_rar_archive(body) or zipfile.is_zipfile(io.BytesIO(body or b""))
+    raw = body or b""
+    return (
+        _is_rar_archive(raw)
+        or raw.startswith(_SEVEN_ZIP_MAGIC)
+        or zipfile.is_zipfile(io.BytesIO(raw))
+    )
 
 
 def _select_zip_member(body, payload):
     # Reproduce the pre-migration select_subtitle_file: pin the exact member that search
     # scored (payload["filename"]), else break the tie with release_info token overlap.
-    # Listing only, no extraction or decoding. Returns None for rar (not stdlib-listable),
+    # Listing only, no extraction or decoding. Returns None for rar/7z (not stdlib-listable),
     # a single member, or when nothing breaks the tie, so the caller defers to the host's
     # episode selection (which fails loudly on a true no-match, unlike a wrong member pin).
     payload = payload or {}
-    if _is_rar_archive(body) or not zipfile.is_zipfile(io.BytesIO(body or b"")):
+    raw = body or b""
+    if _is_rar_archive(raw) or raw.startswith(_SEVEN_ZIP_MAGIC) or not zipfile.is_zipfile(io.BytesIO(raw)):
         return None
-    with zipfile.ZipFile(io.BytesIO(body)) as archive:
-        members = [
-            name
-            for name in archive.namelist()
-            if not name.endswith("/")
-            and _subtitle_extension(name)
-            and not name.rsplit("/", 1)[-1].startswith(".")
-        ]
-    if len(members) < 2:
+    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+        all_members = []
+        for name in archive.namelist():
+            norm = _normalize_member_path(name)
+            parts = [part for part in norm.split("/") if part]
+            if (
+                norm.endswith("/")
+                or "__MACOSX" in parts
+                or not _subtitle_extension(norm)
+                or (parts and parts[-1].startswith("."))
+            ):
+                continue
+            all_members.append(name)
+    forced = bool(payload.get("forced"))
+    members = all_members if forced else [name for name in all_members if not _member_is_forced(name)]
+    had_forced = len(members) < len(all_members)
+    if not members:
+        return None
+    if len(all_members) < 2:
         return None  # a lone member: the host's episode pick already lands here
     # Strongest signal: the exact member filename search picked for this result.
     wanted = _normalize_member_path(payload.get("filename"))
@@ -392,30 +525,21 @@ def _select_zip_member(body, payload):
     # not let release tags from another episode win the tie.
     season = _parse_int_value(payload.get("season"))
     episode = _parse_int_value(payload.get("episode"))
-    forced = bool(payload.get("forced"))
     pool = members
     if episode is not None:
         episode_pool = [name for name in members if _member_has_episode(name, season, episode)]
         if not episode_pool:
-            # Episode requested but absent from every member: pinning a member from another
-            # episode would hard-fail the host download, so defer to host episode selection.
+            # Episode requested but absent from every non-forced member: pinning a member
+            # from another episode would hard-fail the host download, so defer to host.
             return None
-        if not forced:
-            # Drop foreign-parts-only members before the single-match shortcut below so a
-            # non-forced request can never be pinned to a forced track. The release scorer
-            # already penalizes them, but the len==1 shortcut returns before scoring runs.
-            non_forced = [name for name in episode_pool if not _member_is_forced(name)]
-            if not non_forced:
-                # Only forced members carry this episode: defer to the host rather than
-                # silently delivering a foreign-parts-only track for a non-forced request.
-                return None
-            episode_pool = non_forced
         if len(episode_pool) == 1:
             # A unique season+episode member. Pin it rather than deferring: the host's
             # episode-only pick could otherwise cross seasons in a pack that repeats the
             # episode number (S01E05 vs S02E05).
             return episode_pool[0]
         pool = episode_pool
+    elif had_forced and len(pool) == 1:
+        return pool[0]
     if len(pool) < 2:
         return None  # nothing left to disambiguate; let the host pick by episode
     # Break the tie with the same release_info tokens the pre-migration scorer used.
@@ -480,13 +604,19 @@ def _member_release_score(name, release_info, forced=False):
 
 
 def _member_is_forced(name):
-    # A delimited "forced" token on the member basename marks a foreign-parts-only track.
-    # Match it as a whole token so "enforced"/"unforced" never trip the penalty.
-    basename = _normalize_member_path(name).rsplit("/", 1)[-1]
+    # A delimited "forced" token on the member basename or parent directory marks a
+    # foreign-parts-only track. Whole-token matching prevents "enforced"/"unforced" hits.
+    norm = _normalize_member_path(name)
+    parts = [part for part in norm.split("/") if part]
+    if any(part.lower() == "forced" for part in parts[:-1]):
+        return True
+    basename = parts[-1] if parts else ""
     return "forced" in _normalize_release(basename).split(".")
 
 
 def _parse_int_value(value):
+    if isinstance(value, bool):
+        return None
     try:
         return int(value)
     except (TypeError, ValueError):
@@ -534,40 +664,27 @@ def _normalize_member_path(filename):
     return str(filename or "").replace("\\", "/").lstrip("/")
 
 
-def _download_anchor(title_cell):
-    for anchor in _ANCHOR_RE.finditer(title_cell or ""):
-        attrs = anchor.group("attrs")
-        href_match = _HREF_RE.search(attrs)
-        if not href_match:
-            continue
-        href = html.unescape(href_match.group("href"))
-        if "act=download" not in href:
-            continue
-        return {"href": href, "attrs": attrs, "text": _strip_tags(anchor.group("body"))}
-    return None
-
-
 def _clean_download_url(url):
-    parsed = urllib.parse.urlparse(html.unescape(url or ""))
+    raw = html.unescape(url or "").strip()
+    if not raw:
+        return ""
+    resolved = urllib.parse.urljoin(BASE_URL + "/", raw)
+    try:
+        safe = _require_subssabbz_url(resolved)
+    except ValueError:
+        return ""
+    parsed = urllib.parse.urlparse(safe)
     query = [(key, value) for key, value in urllib.parse.parse_qsl(parsed.query, keep_blank_values=True) if key != "s"]
     return urllib.parse.urlunparse(
         (
-            parsed.scheme or "http",
-            parsed.netloc or "subs.sab.bz",
+            parsed.scheme,
+            parsed.netloc,
             parsed.path or "/index.php",
             "",
             urllib.parse.urlencode(query),
             "",
         )
     )
-
-
-def _notes_from_anchor(attrs):
-    match = _MOUSEOVER_RE.search(attrs or "")
-    if not match:
-        return ""
-    value = html.unescape(match.group("value"))
-    return _strip_tags(value.replace("\\'", "'"))
 
 
 def _language_from_cell(value):
@@ -785,9 +902,9 @@ def _retry_delay_seconds(error, attempt):
 
 
 def _sleep(config):
-    delay_ms = (config or {}).get("request_delay_ms", 0) or 0
+    delay_ms = _parse_int_value((config or {}).get("request_delay_ms", 0)) or 0
     if delay_ms > 0:
-        time.sleep(min(int(delay_ms), 5000) / 1000.0)
+        time.sleep(min(delay_ms, 5000) / 1000.0)
 
 
 def _title_matches(wanted, candidate):

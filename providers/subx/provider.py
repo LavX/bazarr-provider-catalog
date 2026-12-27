@@ -19,11 +19,14 @@ SEARCH_PATH = "/api/subtitles/search"
 USER_AGENT = "BazarrProviderHub/1.0 (+https://github.com/LavX/bazarr-provider-catalog)"
 HTTP_TIMEOUT_SECONDS = 10
 DOWNLOAD_TIMEOUT_SECONDS = 30
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024
+MAX_ERROR_BYTES = 64 * 1024
 MAX_RETRIES = 3
 SUPPORTED_ALPHA3 = "spa"
 SUPPORTED_ALPHA2 = "es"
 SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".vtt", ".sub")
-ARCHIVE_EXTENSIONS = (".zip", ".rar")
+ARCHIVE_EXTENSIONS = (".zip", ".rar", ".7z")
+_SEVEN_ZIP_MAGIC = b"7z\xbc\xaf\x27\x1c"
 SPAIN_KEYWORDS = ("espana", "iberico", "castellano", "gallego", "castilla", "europea", "europeo")
 _SXXEYY_RE = re.compile(r"\bs0*(?P<season>\d{1,2})[\s._-]*e0*(?P<episode>\d{1,3})(?!\d)", re.I)
 _NXNN_RE = re.compile(r"(?<!\d)(?P<season>\d{1,2})x0*(?P<episode>\d{1,3})(?!\d)", re.I)
@@ -65,7 +68,12 @@ def _requested_spanish_languages(languages):
     for language in languages or []:
         if _alpha3_for_language(language) != SUPPORTED_ALPHA3:
             continue
-        country = (language.get("country") if isinstance(language, dict) else None) or None
+        raw_country = (
+            language.get("country_alpha2")
+            if isinstance(language, dict)
+            else None
+        )
+        country = str(raw_country).strip().upper() if raw_country else None
         requested.append(country)
     return requested
 
@@ -75,7 +83,7 @@ def language_payload_from_description(description):
     return {
         "alpha3": SUPPORTED_ALPHA3,
         "alpha2": SUPPORTED_ALPHA2,
-        "country": country,
+        "country_alpha2": country,
         "hi": False,
         "forced": False,
     }
@@ -92,7 +100,7 @@ def _ascii_lower(value):
 
 
 def _language_matches_request(language_payload, requested_countries):
-    country = language_payload.get("country")
+    country = (language_payload.get("country_alpha2") or "").upper() or None
     return any(requested is None or requested == country for requested in requested_countries)
 
 
@@ -200,9 +208,11 @@ class SubXProvider:
                 continue
             seen_params.add(key)
             data = self._request_json(SEARCH_PATH, params, config)
+            raw_items = data.get("items") if isinstance(data, dict) else []
+            items = raw_items if isinstance(raw_items, list) else []
             results = self._results_from_items(
                 video,
-                data.get("items") or [],
+                items,
                 requested_countries,
                 season=season,
                 episode=episode,
@@ -216,6 +226,8 @@ class SubXProvider:
         exact = []
         season_packs = []
         for item in items:
+            if not isinstance(item, dict):
+                continue
             item_season = _int_or_none(item.get("season"))
             item_episode = _int_or_none(item.get("episode"))
             if season is not None and item_season != season:
@@ -250,7 +262,7 @@ class SubXProvider:
         page_link = item.get("page_url") or f"{BASE_URL}/api/subtitles/{urllib.parse.quote(str(subtitle_id), safe='')}"
         return {
             "provider": PROVIDER_ID,
-            "id": f"subx-{subtitle_id}-{language['country']}",
+            "id": f"subx-{subtitle_id}-{language['country_alpha2']}",
             "language": language,
             "release_info": release_info,
             "filename": filename,
@@ -268,7 +280,7 @@ class SubXProvider:
                 "release": release_info,
                 "uploader": item.get("uploader_name"),
                 "downloads": item.get("downloads"),
-                "variant": "Spain" if language.get("country") == "ES" else "Latin America",
+                "variant": "Spain" if language.get("country_alpha2") == "ES" else "Latin America",
             },
             "provider_payload": {
                 "provider": PROVIDER_ID,
@@ -309,7 +321,7 @@ class SubXProvider:
                 if attempt == MAX_RETRIES - 1:
                     break
                 time.sleep(max(0, error.retry_after))
-            except (RuntimeError, ValueError) as error:
+            except RuntimeError as error:
                 last_error = error
                 if attempt == MAX_RETRIES - 1:
                     break
@@ -340,16 +352,16 @@ class SubXProvider:
 
     def _http_get_json(self, path, params, api_key, timeout=HTTP_TIMEOUT_SECONDS):
         url = _url_with_params(_absolute_url(path), params)
-        body = self._http_request(url, api_key, timeout=timeout)
+        body = self._http_request(url, api_key, timeout=timeout, empty_on_not_found=True)
         try:
             return json.loads(body.decode("utf-8"))
         except json.JSONDecodeError as exc:
             raise ValueError("SubX API returned invalid JSON") from exc
 
     def _http_get_bytes(self, path, api_key, timeout=DOWNLOAD_TIMEOUT_SECONDS):
-        return self._http_request(_absolute_url(path), api_key, timeout=timeout)
+        return self._http_request(_absolute_url(path), api_key, timeout=timeout, empty_on_not_found=False)
 
-    def _http_request(self, url, api_key, timeout=HTTP_TIMEOUT_SECONDS):
+    def _http_request(self, url, api_key, timeout=HTTP_TIMEOUT_SECONDS, empty_on_not_found=False):
         url = _require_subx_url(url)
         headers = auth_headers(api_key) if _is_subx_auth_url(url) else {
             "Accept": "application/json",
@@ -359,10 +371,16 @@ class SubXProvider:
         opener = urllib.request.build_opener(_SubXRedirectHandler())
         try:
             with opener.open(request, timeout=timeout) as response:
-                return response.read()
+                data = response.read(MAX_RESPONSE_BYTES + 1)
+            if len(data) > MAX_RESPONSE_BYTES:
+                raise ValueError("SubX response exceeded size limit")
+            return data
         except urllib.error.HTTPError as exc:
-            body = exc.read()
-            if exc.code in (400, 404):
+            try:
+                body = exc.read(MAX_ERROR_BYTES)
+            finally:
+                exc.close()
+            if exc.code in (400, 404) and empty_on_not_found:
                 return b'{"items":[],"total":0}'
             if exc.code == 401:
                 raise ValueError("SubX api_key is missing or invalid") from exc
@@ -505,23 +523,39 @@ def _sleep(config):
 
 
 def _int_or_none(value):
+    if isinstance(value, bool):
+        return None
     try:
         return int(value)
     except (TypeError, ValueError):
         return None
 
 
+def _looks_like_html_or_json(body):
+    head = (body or b"").lstrip()
+    lower = head[:4096].lower()
+    if lower.startswith((b"<!doctype html", b"<html")) or b"<html" in lower or b"<body" in lower:
+        return True
+    if head.startswith((b"{", b"[")):
+        try:
+            parsed = json.loads(head.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return False
+        return isinstance(parsed, (dict, list))
+    return False
+
+
 def build_download_payload(body, filename="", payload=None):
     payload = payload or {}
     if not body:
         raise ValueError("subx downloaded empty subtitle")
-    if _is_rar_archive(body) or zipfile.is_zipfile(io.BytesIO(body)):
+    if _is_rar_archive(body) or body.startswith(_SEVEN_ZIP_MAGIC) or zipfile.is_zipfile(io.BytesIO(body)):
         # Host-side extraction (Provider Hub v1.1+): hand the raw archive bytes
         # back to the host. SubX serves season packs (multiple episodes in one
         # zip), so when we can cheaply list a zip and find the unique member for
         # the requested season+episode, pin it; the host then reads that exact
-        # member instead of guessing by episode. RAR is not stdlib-listable, and
-        # an ambiguous/missing match defers to host-side episode selection.
+        # member instead of guessing by episode. RAR/7z are not stdlib-listable,
+        # and an ambiguous/missing match defers to host-side episode selection.
         archive = {
             "archive_b64": base64.b64encode(body).decode("ascii"),
             "archive_sha256": hashlib.sha256(body).hexdigest(),
@@ -530,8 +564,11 @@ def build_download_payload(body, filename="", payload=None):
         if member is not None:
             archive["member"] = member
         else:
-            archive["episode"] = _int_or_none(payload.get("episode"))
+            episode = _int_or_none(payload.get("episode"))
+            archive["episode"] = episode if episode is not None and episode >= 0 else None
         return archive
+    if _looks_like_html_or_json(body):
+        raise ValueError("subx download returned an error payload instead of a subtitle")
     return _content_payload(body, _format_from_filename(filename))
 
 
@@ -548,16 +585,26 @@ def _select_zip_member(body, payload):
     # Require both season and episode: SubX season packs reuse episode numbers
     # across seasons, so episode alone is not a confident pin. Movies and
     # season-unaware payloads defer to host-side selection.
-    if season is None or episode is None:
+    if season is None or episode is None or season < 0 or episode < 0:
         return None
+    allow_forced = bool((payload.get("language") or {}).get("forced"))
     with zipfile.ZipFile(io.BytesIO(body)) as archive:
-        names = [
-            name
-            for name in archive.namelist()
-            if not name.endswith("/")
-            and _subtitle_extension(name)
-            and not os.path.basename(name).startswith(".")
-        ]
+        names = []
+        for name in archive.namelist():
+            norm_path = name.replace("\\", "/")
+            parts = [part for part in norm_path.split("/") if part]
+            base = parts[-1] if parts else ""
+            if (
+                norm_path.endswith("/")
+                or not _subtitle_extension(name)
+                or "__MACOSX" in parts
+                or base.startswith(".")
+            ):
+                continue
+            stem_tokens = re.split(r"[\W_]+", os.path.splitext(_normalize_member(base))[0])
+            if not allow_forced and ("forced" in stem_tokens or any(p.lower() == "forced" for p in parts[:-1])):
+                continue
+            names.append(name)
     if not names:
         return None
     matches = [name for name in names if _member_has_episode(name, season, episode)]

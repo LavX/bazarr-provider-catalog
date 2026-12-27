@@ -21,6 +21,7 @@ PROVIDER_ID = "subtitlecat"
 BASE_URL = "https://www.subtitlecat.com"
 HTTP_TIMEOUT_SECONDS = 15
 MAX_CANDIDATES_PER_QUERY = 10
+MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 # A body is read in pieces of up to this size, so a deadline is checked
 # between them.
 READ_PIECE_BYTES = 64 * 1024
@@ -68,7 +69,7 @@ def build_queries(video):
 _ANCHOR_OPEN_RE = re.compile(rb"<a\b(?P<attrs>[^<>]*)>", re.IGNORECASE)
 _HREF_DQ_ATTR_RE = re.compile(rb'\bhref="([^"]*)"', re.IGNORECASE)
 _DETAIL_HREF_RE = re.compile(rb"^/?subs/(?P<id>\d+)/.+\.html$", re.IGNORECASE)
-_TAG_RE = re.compile(rb"<[^>]+>")
+_TAG_RE = re.compile(rb"<[^<>]+>")
 _WHITESPACE_RE = re.compile(rb"\s+")
 
 
@@ -367,9 +368,12 @@ def derive_matches(video, candidate_title):
     return matches
 
 
-_DOWNLOAD_RE = re.compile(
-    rb'<a[^>]+id="download_([a-z]{2,3}(?:-[a-z0-9]{2,4})?)"'
-    rb'[^>]+href="(/?subs/\d+/[^"]+-([a-z]{2,3}(?:-[a-z0-9]{2,4})?)\.srt)"',
+_DOWNLOAD_ID_ATTR_RE = re.compile(
+    rb'\bid="download_([a-z]{2,3}(?:-[a-z0-9]{2,4})?)"',
+    re.IGNORECASE,
+)
+_DOWNLOAD_HREF_RE = re.compile(
+    rb'^(/?subs/\d+/[^"]+-([a-z]{2,3}(?:-[a-z0-9]{2,4})?)\.srt)$',
     re.IGNORECASE,
 )
 _ORIG_FILENAME_RE = re.compile(
@@ -546,9 +550,19 @@ def parse_detail_languages(html_bytes):
         return (None, {})
     downloads = {}
     exact_alpha2 = set()
-    for match in _DOWNLOAD_RE.finditer(html_bytes):
-        code = match.group(1).decode("ascii", errors="replace").lower()
-        url_suffix = match.group(2).decode("utf-8", errors="replace")
+    for match in _ANCHOR_OPEN_RE.finditer(html_bytes):
+        attrs = match.group("attrs")
+        id_match = _DOWNLOAD_ID_ATTR_RE.search(attrs)
+        if not id_match:
+            continue
+        href_match = _HREF_DQ_ATTR_RE.search(attrs)
+        if not href_match:
+            continue
+        dl_match = _DOWNLOAD_HREF_RE.match(href_match.group(1))
+        if not dl_match:
+            continue
+        code = id_match.group(1).decode("ascii", errors="replace").lower()
+        url_suffix = dl_match.group(1).decode("utf-8", errors="replace")
         path = url_suffix.lstrip("/")
         # Canonicalise the anchor id so it lines up with the alpha2 set
         # bazarr produces from ``Language.alpha2``. This collapses regional
@@ -690,13 +704,29 @@ def _alpha3_for(alpha2):
 
 
 def _sleep(config, max_seconds=None):
-    delay_ms = (config or {}).get("request_delay_ms", 0) or 0
-    if delay_ms > 0:
-        delay = min(delay_ms, 5000) / 1000.0
-        if max_seconds is not None:
-            delay = min(delay, max_seconds)
-        if delay > 0:
-            time.sleep(delay)
+    raw = (config or {}).get("request_delay_ms", 0)
+    try:
+        delay_ms = 0 if isinstance(raw, bool) else int(raw or 0)
+    except (TypeError, ValueError):
+        return
+    if delay_ms <= 0:
+        return
+    delay = min(delay_ms, 5000) / 1000.0
+    if max_seconds is not None:
+        delay = min(delay, max_seconds)
+    if delay > 0:
+        time.sleep(delay)
+
+
+def _require_subtitlecat_url(url):
+    cleaned = url.strip() if isinstance(url, str) else str(url or "").strip()
+    parts = urllib.parse.urlsplit(cleaned)
+    host = (parts.hostname or "").lower()
+    if parts.scheme != "https" or host not in ("subtitlecat.com", "www.subtitlecat.com"):
+        raise ValueError("subtitlecat URL must use https://www.subtitlecat.com")
+    if parts.username or parts.password or parts.port not in (None, 443):
+        raise ValueError("subtitlecat URL must not include credentials or non-standard port")
+    return cleaned
 
 
 def _time_left(deadline, clock, step):
@@ -791,7 +821,13 @@ class _DeadlineRedirectHandler(urllib.request.HTTPRedirectHandler):
         self._clock = clock
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        try:
+            _require_subtitlecat_url(resolved)
+        except ValueError:
+            fp.close()
+            raise
+        new = super().redirect_request(req, fp, code, msg, headers, resolved)
         deadline = getattr(req, "deadline", None)
         if new is None or deadline is None:
             return new
@@ -813,7 +849,7 @@ class _DeadlineRedirectHandler(urllib.request.HTTPRedirectHandler):
         return new
 
 
-def _read_by_deadline(response, deadline, clock):
+def _read_by_deadline(response, deadline, clock, max_bytes=MAX_RESPONSE_BYTES):
     """Read a response body, giving up once its deadline passes.
 
     A socket timeout bounds each read, not the whole body, so a server that
@@ -823,16 +859,24 @@ def _read_by_deadline(response, deadline, clock):
     """
     read1 = getattr(response, "read1", None)
     if read1 is None:
-        return response.read()
+        data = response.read(max_bytes + 1)
+        if len(data) > max_bytes:
+            raise ValueError("subtitlecat response exceeded size limit")
+        return data
     pieces = []
+    total = 0
     while True:
         remaining = deadline - clock()
         if remaining <= 0:
             raise TimeoutError("subtitlecat response ran out of its time budget")
         _limit_read_wait(response, remaining)
-        piece = read1(READ_PIECE_BYTES)
+        to_read = min(READ_PIECE_BYTES, max_bytes - total + 1)
+        piece = read1(to_read)
         if not piece:
             return b"".join(pieces)
+        total += len(piece)
+        if total > max_bytes:
+            raise ValueError("subtitlecat response exceeded size limit")
         pieces.append(piece)
 
 
@@ -921,9 +965,10 @@ class SubtitlecatProvider:
         redirect hops and the body included, so a search that sizes it to what
         is left of its budget cannot be held past the budget by a slow step.
         """
+        safe_url = _require_subtitlecat_url(url)
         deadline = self._monotonic() + timeout
         request = urllib.request.Request(
-            url,
+            safe_url,
             headers={
                 "User-Agent": self._user_agent,
                 "Accept-Language": "en-US,en;q=0.9",
@@ -995,6 +1040,9 @@ class SubtitlecatProvider:
                     detail_html = self._http_get(
                         candidate["detail_url"], timeout=timeout
                     )
+                except urllib.error.HTTPError as exc:
+                    exc.close()
+                    continue
                 except Exception:
                     # A transient HTTP/timeout error on one detail page must
                     # not poison the whole search; skip it and try the next
@@ -1062,6 +1110,7 @@ class SubtitlecatProvider:
         url = (provider_payload or {}).get("subtitle_url")
         if not url:
             raise ValueError("subtitlecat download requires subtitle_url")
+        url = _require_subtitlecat_url(url)
         body = self._http_get(url)
         if not body:
             return {
@@ -1072,16 +1121,20 @@ class SubtitlecatProvider:
                 "encoding": "utf-8",
                 "empty": True,
             }
-        try:
-            body.decode("utf-8")
-            encoding = "utf-8"
-        except UnicodeDecodeError:
-            encoding = "latin-1"
-        return {
+        head = body[:4096].lstrip().lower()
+        if head.startswith((b"<!doctype html", b"<html")) or b"<title" in head or b"<body" in head:
+            raise ValueError("subtitlecat download returned an HTML page instead of a subtitle")
+        result = {
             "content_b64": _base64.b64encode(body).decode("ascii"),
             "content_sha256": _hashlib.sha256(body).hexdigest(),
             "content_type": "application/x-subrip",
             "format": "srt",
-            "encoding": encoding,
             "empty": False,
         }
+        try:
+            body.decode("utf-8")
+        except UnicodeDecodeError:
+            pass
+        else:
+            result["encoding"] = "utf-8"
+        return result

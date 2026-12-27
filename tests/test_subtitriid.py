@@ -435,5 +435,125 @@ class SubtitriIdProviderTests(unittest.TestCase):
         self.assertNotIn("archive_b64", result)
 
 
+    def test_search_sends_base_referer_and_guards_detail_failures(self):
+        provider = self.mod.SubtitriIdProvider()
+        referers = []
+        multi_search = (
+            b'<table class="eBlock"><div class="eTitle">'
+            b'<a href="/load/subtitri_2010_gada/broken/4-1-0-405">Broken</a>'
+            b'</div></table>'
+            + SEARCH_HTML
+        )
+
+        def get_stub(url, timeout=15, referer=None):
+            del timeout
+            referers.append((url, referer))
+            if url.startswith("https://subtitri.do.am/search/"):
+                return multi_search
+            if "4-1-0-405" in url:
+                raise TimeoutError("row fetch timed out")
+            if "4-1-0-406" in url:
+                return DETAIL_HTML
+            raise AssertionError(f"unexpected URL: {url}")
+
+        provider._http_get = get_stub
+        results = provider.search(
+            {"kind": "movie", "title": "Inception", "year": 2010, "imdb_id": "tt1375666"},
+            [{"alpha3": "lav", "alpha2": "lv"}],
+            {},
+        )
+
+        self.assertEqual(referers[0], ("https://subtitri.do.am/search/?q=Inception", "https://subtitri.do.am/"))
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["provider_payload"]["entry_id"], "406")
+
+    def test_search_caps_per_query_detail_fetches(self):
+        provider = self.mod.SubtitriIdProvider()
+        rows = "".join(
+            f'<table class="eBlock"><div class="eTitle"><a href="/load/m/item/4-1-0-{i}">Item {i}</a></div></table>'
+            for i in range(25)
+        ).encode("utf-8")
+        detail_calls = []
+
+        def get_stub(url, timeout=15, referer=None):
+            del timeout, referer
+            if "/search/" in url:
+                return rows
+            detail_calls.append(url)
+            return b"<html></html>"
+
+        provider._http_get = get_stub
+        provider.search({"kind": "movie", "title": "Item"}, [{"alpha3": "lav"}], {})
+        self.assertEqual(len(detail_calls), self.mod.MAX_DETAIL_FETCHES)
+
+    def test_download_url_matches_hvr_class_after_other_attributes(self):
+        html_doc = (
+            '<h1 class="main-header">Inception</h1>'
+            '<a href="/load/0-0-0-406-20" class="btn hvr hvr-sweep-to-right">Download</a>'
+        )
+        detail = self.mod.parse_detail_page(html_doc, "https://subtitri.do.am/load/m/inception/4-1-0-406")
+        self.assertIsNotNone(detail)
+        self.assertEqual(detail["download_url"], "https://subtitri.do.am/load/0-0-0-406-20")
+
+    def test_download_returns_7z_archive_unextracted(self):
+        archive = b"7z\xbc\xaf\x27\x1c\x00\x04payload"
+        result = self.mod.extract_download(
+            archive,
+            {"filename": "subtitriid.inception.2010.lv.7z", "episode": None},
+        )
+        self.assertEqual(base64.b64decode(result["archive_b64"]), archive)
+        self.assertEqual(result["archive_sha256"], hashlib.sha256(archive).hexdigest())
+        self.assertNotIn("content_b64", result)
+
+    def test_parsers_stay_linear_on_adversarial_html(self):
+        import time
+
+        bad_search = ('<table class="eBlock"><div class="eTitle">' * 3000).encode("utf-8")
+        t0 = time.perf_counter()
+        self.assertEqual(self.mod.parse_search_results(bad_search), [])
+        self.assertLess(time.perf_counter() - t0, 0.2)
+
+        bad_loads = '<span class="e-loads">' * 3000
+        t1 = time.perf_counter()
+        self.assertIsNone(self.mod._download_count(bad_loads))
+        self.assertLess(time.perf_counter() - t1, 0.2)
+
+    def test_http_get_rejects_oversized_response(self):
+        provider = self.mod.SubtitriIdProvider()
+
+        class _FakeResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, n=-1):
+                return b"x" * n
+
+        class _FakeOpener:
+            def open(self, req, timeout=15):
+                return _FakeResp()
+
+        provider._opener = _FakeOpener()
+        with self.assertRaises(ValueError):
+            provider._http_get("https://subtitri.do.am/search/?q=test")
+
+    def test_multipart_zip_rejects_oversized_uncompressed_member(self):
+        archive = _zip_body(
+            {
+                "Inception.2010.CD1.lv.srt": b"a" * 2048,
+                "Inception.2010.CD2.lv.srt": b"b" * 2048,
+            }
+        )
+        original = self.mod.MAX_MULTIPART_BYTES
+        self.mod.MAX_MULTIPART_BYTES = 1024
+        try:
+            with self.assertRaises(ValueError):
+                self.mod.extract_download(archive, {"filename": "subtitriid.inception.zip"})
+        finally:
+            self.mod.MAX_MULTIPART_BYTES = original
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -6,10 +6,13 @@ import html
 import io
 import os
 import re
+import stat
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+from html.parser import HTMLParser
 
 import ua_generator
 from ua_generator.options import Options
@@ -17,36 +20,76 @@ from ua_generator.options import Options
 PROVIDER_ID = "subtitriid"
 BASE_URL = "https://subtitri.do.am"
 HTTP_TIMEOUT_SECONDS = 15
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024
+MAX_MULTIPART_BYTES = 16 * 1024 * 1024
+MAX_DETAIL_FETCHES = 10
 SUPPORTED_LANGUAGE = {"alpha3": "lav", "alpha2": "lv"}
 SUBTITLE_EXTENSIONS = (".srt", ".sub", ".ssa", ".ass", ".vtt")
+_SEVEN_ZIP_MAGIC = b"7z\xbc\xaf\x27\x1c"
 
 _ATTR_RE = re.compile(r"""(?P<name>[-:\w]+)\s*=\s*(?P<quote>["'])(?P<value>.*?)(?P=quote)""", re.S)
-_DOWNLOAD_LINK_RE = re.compile(
-    r"<a\b(?P<attrs>[^>]class\s*=\s*['\"][^'\"]*\bhvr\b[^'\"]*['\"][^>]*)>",
-    re.I | re.S,
-)
-_EBLOCK_RE = re.compile(
-    r"<table\b(?=[^>]*\bclass\s*=\s*['\"][^'\"]*\beBlock\b)[^>]*>(?P<body>.*?)</table>",
-    re.I | re.S,
-)
+_ANCHOR_OPEN_RE = re.compile(r"<a\b(?P<attrs>[^<>]*)>", re.I)
+_H1_OPEN_RE = re.compile(r"<h1\b(?P<attrs>[^<>]*)>", re.I)
+_H1_CLOSE_RE = re.compile(r"</h1\s*>", re.I)
+_SPAN_OPEN_RE = re.compile(r"<span\b(?P<attrs>[^<>]*)>", re.I)
+_SPAN_CLOSE_RE = re.compile(r"</span\s*>", re.I)
 _ENTRY_ID_RE = re.compile(r"-(?P<id>\d+)(?:[/?#].*)?$")
 _IMDB_RE = re.compile(r"imdb\.com/title/(?P<id>tt\d+)/?", re.I)
 _INT_RE = re.compile(r"\d+")
-_MAIN_HEADER_RE = re.compile(
-    r"<h1\b(?=[^>]*\bclass\s*=\s*['\"][^'\"]*\bmain-header\b)[^>]*>(?P<body>.*?)</h1>",
-    re.I | re.S,
-)
 _NON_ALNUM_RE = re.compile(r"[\W_]+", re.UNICODE)
-_SEARCH_TITLE_RE = re.compile(
-    r"<div\b(?=[^>]*\bclass\s*=\s*['\"][^'\"]*\beTitle\b)[^>]*>.*?"
-    r"<a\b(?P<attrs>[^>]*)>(?P<body>.*?)</a>",
-    re.I | re.S,
-)
 _TAG_RE = re.compile(r"<[^<>]+>")
 _TITLE_RE = re.compile(r"<title>(?P<body>.*?)</title>", re.I | re.S)
 _WS_RE = re.compile(r"\s+")
 _OPEN_TAG_RE = re.compile(r"<[A-Za-z][A-Za-z0-9:-]*\s(?P<attrs>[^<>]*)>")
 _ID_ATTR_RE = re.compile(r"""\bid\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)')""", re.I)
+
+
+class _SearchRowsParser(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.rows = []
+        self._eblock_depth = 0
+        self._etitle_depth = 0
+        self._href = None
+        self._title_parts = []
+
+    def handle_starttag(self, tag, attrs):
+        lower = tag.lower()
+        attrs_map = {k.lower(): (v or "") for k, v in attrs}
+        classes = attrs_map.get("class", "").lower().split()
+        if lower == "table":
+            if self._eblock_depth > 0:
+                self._eblock_depth += 1
+            elif "eblock" in classes:
+                self._eblock_depth = 1
+        elif lower == "div" and self._eblock_depth > 0:
+            if self._etitle_depth > 0:
+                self._etitle_depth += 1
+            elif "etitle" in classes:
+                self._etitle_depth = 1
+        elif lower == "a" and self._etitle_depth > 0 and self._href is None:
+            href = attrs_map.get("href", "").strip()
+            if href:
+                self._href = href
+                self._title_parts = []
+
+    def handle_data(self, data):
+        if self._href is not None:
+            self._title_parts.append(data)
+
+    def handle_endtag(self, tag):
+        lower = tag.lower()
+        if lower == "a" and self._href is not None:
+            title = _WS_RE.sub(" ", "".join(self._title_parts)).strip()
+            self.rows.append((self._href, title))
+            self._href = None
+            self._title_parts = []
+        elif lower == "div" and self._etitle_depth > 0:
+            self._etitle_depth -= 1
+        elif lower == "table" and self._eblock_depth > 0:
+            self._eblock_depth -= 1
+            if self._eblock_depth == 0:
+                self._etitle_depth = 0
 
 
 def build_queries(video):
@@ -62,14 +105,11 @@ def build_queries(video):
 
 
 def parse_search_results(body):
-    text = _decode_html(body)
+    parser = _SearchRowsParser()
+    parser.feed(_decode_html(body))
     rows = []
     seen = set()
-    for block in _EBLOCK_RE.finditer(text):
-        match = _SEARCH_TITLE_RE.search(block.group("body"))
-        if not match:
-            continue
-        href = _attr(match.group("attrs"), "href")
+    for href, title in parser.rows:
         page_url = _absolute_url(href)
         entry_id = _entry_id_from_url(page_url)
         if not page_url or page_url in seen:
@@ -78,7 +118,7 @@ def parse_search_results(body):
         rows.append(
             {
                 "entry_id": entry_id,
-                "title": _strip_tags(match.group("body")),
+                "title": title,
                 "page_url": page_url,
             }
         )
@@ -173,7 +213,10 @@ class SubtitriIdProvider:
             headers["Referer"] = referer
         request = urllib.request.Request(url, headers=headers)
         with self._opener.open(request, timeout=timeout) as response:
-            return response.read()
+            data = response.read(MAX_RESPONSE_BYTES + 1)
+        if len(data) > MAX_RESPONSE_BYTES:
+            raise ValueError("subtitriid response exceeded size limit")
+        return data
 
     def search(self, video, languages, config):
         if (video or {}).get("kind") != "movie":
@@ -183,15 +226,31 @@ class SubtitriIdProvider:
             return []
         results = []
         seen = set()
+        seen_pages = set()
         for query in build_queries(video):
             _sleep(config)
             search_url = _search_url(query)
-            for candidate in parse_search_results(self._http_get(search_url)):
+            candidates = parse_search_results(
+                self._http_get(search_url, referer=f"{BASE_URL}/")
+            )
+            fetched = 0
+            for candidate in candidates:
+                page_url = candidate["page_url"]
+                if page_url in seen_pages:
+                    continue
+                if fetched >= MAX_DETAIL_FETCHES:
+                    break
+                seen_pages.add(page_url)
+                fetched += 1
                 _sleep(config)
-                detail = parse_detail_page(
-                    self._http_get(candidate["page_url"], referer=search_url),
-                    candidate["page_url"],
-                )
+                try:
+                    detail_body = self._http_get(page_url, referer=search_url)
+                except urllib.error.HTTPError as exc:
+                    exc.close()
+                    continue
+                except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+                    continue
+                detail = parse_detail_page(detail_body, page_url)
                 if not detail:
                     continue
                 if not detail.get("title") and candidate.get("title"):
@@ -295,7 +354,12 @@ def extract_download(body, payload=None):
 
 
 def _is_archive_body(body):
-    return _is_rar_archive(body) or zipfile.is_zipfile(io.BytesIO(body or b""))
+    raw = body or b""
+    return (
+        _is_rar_archive(raw)
+        or raw.startswith(_SEVEN_ZIP_MAGIC)
+        or zipfile.is_zipfile(io.BytesIO(raw))
+    )
 
 
 def _multipart_content(body, payload=None):
@@ -303,15 +367,19 @@ def _multipart_content(body, payload=None):
     # Listing only (no host-banned rar/7z libs). Returns None when the archive is not a
     # listable zip, holds no multipart set, or a coexisting full (non-part) subtitle should
     # win, so the caller falls back to the host single-member path.
-    if _is_rar_archive(body) or not zipfile.is_zipfile(io.BytesIO(body or b"")):
+    raw = body or b""
+    if _is_rar_archive(raw) or raw.startswith(_SEVEN_ZIP_MAGIC) or not zipfile.is_zipfile(io.BytesIO(raw)):
         return None
-    with zipfile.ZipFile(io.BytesIO(body)) as archive:
+    allow_forced = bool((payload or {}).get("forced"))
+    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+        all_names = archive.namelist()
         names = [
             name
-            for name in archive.namelist()
+            for name in all_names
             if _subtitle_extension(name)
             and not _is_sidecar(name)
-            and not _is_vobsub_sidecar(name, archive.namelist())
+            and not _is_vobsub_sidecar(name, all_names)
+            and (allow_forced or "forced" not in _tokens(os.path.splitext(os.path.basename(name))[0]))
         ]
         multipart = _multipart_subset(names, payload)
         if not multipart:
@@ -329,7 +397,21 @@ def _multipart_content(body, payload=None):
             )
             if _group_score(multipart, payload) <= best_single_score:
                 return None
-        content = b"\n\n".join(archive.read(name) for name in multipart)
+        chunks = []
+        remaining = MAX_MULTIPART_BYTES
+        for name in multipart:
+            info = archive.getinfo(name)
+            if stat.S_ISLNK(info.external_attr >> 16):
+                raise ValueError("subtitriid archive contains a symlink member")
+            if info.file_size > remaining:
+                raise ValueError("subtitriid archive multipart content exceeded size limit")
+            with archive.open(info) as member_fp:
+                part = member_fp.read(remaining + 1)
+            if len(part) > remaining:
+                raise ValueError("subtitriid archive multipart content exceeded size limit")
+            remaining -= len(part)
+            chunks.append(part)
+        content = b"\n\n".join(chunks)
     return _content_payload(content, _subtitle_extension(multipart[0]) or "srt")
 
 
@@ -409,11 +491,17 @@ def _multipart_key(name):
 
 
 def _parse_titles(text):
-    header_match = _MAIN_HEADER_RE.search(text)
-    if header_match:
-        title_text = _strip_tags(header_match.group("body"))
-    else:
-        title_match = _TITLE_RE.search(text)
+    raw = text or ""
+    title_text = ""
+    for match in _H1_OPEN_RE.finditer(raw):
+        if "main-header" not in _attr(match.group("attrs"), "class").lower().split():
+            continue
+        close = _H1_CLOSE_RE.search(raw, match.end())
+        if close:
+            title_text = _strip_tags(raw[match.end():close.start()])
+        break
+    if not title_text:
+        title_match = _TITLE_RE.search(raw)
         title_text = _strip_tags(title_match.group("body")) if title_match else ""
         title_text = title_text.split(" - ", 1)[0]
     parts = [part.strip() for part in title_text.split(" / ") if part.strip()]
@@ -448,23 +536,31 @@ def _imdb_id(text):
 
 
 def _download_url(text):
-    for match in _DOWNLOAD_LINK_RE.finditer(text or ""):
-        href = _attr(match.group("attrs"), "href")
+    for match in _ANCHOR_OPEN_RE.finditer(text or ""):
+        attrs = match.group("attrs")
+        if "hvr" not in _attr(attrs, "class").lower().split():
+            continue
+        href = _attr(attrs, "href")
         if href:
             return _absolute_url(href)
     return ""
 
 
 def _download_count(text):
-    match = re.search(
-        r"<span\b(?=[^>]*\bclass\s*=\s*['\"][^'\"]*\be-loads\b)[^>]*>.*?"
-        r"<span\b(?=[^>]*\bclass\s*=\s*['\"][^'\"]*\bed-value\b)[^>]*>(?P<body>.*?)</span>",
-        text or "",
-        re.I | re.S,
-    )
-    if not match:
-        return None
-    return _int_from_text(_strip_tags(match.group("body")))
+    raw = text or ""
+    saw_loads = False
+    for match in _SPAN_OPEN_RE.finditer(raw):
+        classes = _attr(match.group("attrs"), "class").lower().split()
+        if not saw_loads:
+            if "e-loads" in classes:
+                saw_loads = True
+            continue
+        if "ed-value" in classes:
+            close = _SPAN_CLOSE_RE.search(raw, match.end())
+            if not close:
+                return None
+            return _int_from_text(_strip_tags(raw[match.end():close.start()]))
+    return None
 
 
 def _requested_variants(languages):

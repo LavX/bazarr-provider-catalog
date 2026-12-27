@@ -9,6 +9,7 @@ import os
 import re
 import time
 import unicodedata
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -21,11 +22,13 @@ BASE_URL = "https://www.subsynchro.com"
 SEARCH_URL = f"{BASE_URL}/tous-les-films.html"
 LEGACY_AJAX_URL = f"{BASE_URL}/include/ajax/subMarin.php"
 HTTP_TIMEOUT_SECONDS = 15
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 MAX_FILM_PAGES = 3
 MAX_RELEASE_PAGES = 8
 SUPPORTED_LANGUAGES = {"fra": "fr"}
 ALPHA2_TO_ALPHA3 = {value: key for key, value in SUPPORTED_LANGUAGES.items()}
 SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".vtt", ".sub")
+_ARCHIVE_MAGICS = (b"Rar!\x1a\x07\x00", b"Rar!\x1a\x07\x01\x00", b"7z\xbc\xaf\x27\x1c")
 SHORT_TITLE_LENGTH = 5
 
 _ANCHOR_RE = re.compile(rb"<a\b(?P<attrs>[^>]*)>(?P<label>.*?)</a>", re.I | re.S)
@@ -136,10 +139,13 @@ def parse_legacy_ajax_results(body, video=None):
         parsed = json.loads(_decode(body or b"{}"))
     except (TypeError, ValueError):
         return []
-    if parsed.get("status") != 200:
+    if not isinstance(parsed, dict) or parsed.get("status") != 200:
+        return []
+    data = parsed.get("data")
+    if not isinstance(data, list):
         return []
     rows = []
-    for item in parsed.get("data", []):
+    for item in data:
         if not isinstance(item, dict):
             continue
         filename = _coerce_text(item.get("filename")) or ""
@@ -253,7 +259,10 @@ class SubsynchroProvider:
             headers["Referer"] = referer
         request = urllib.request.Request(url, data=data, headers=headers)
         with self._opener.open(request, timeout=timeout) as response:
-            return response.read()
+            body = response.read(MAX_RESPONSE_BYTES + 1)
+        if len(body) > MAX_RESPONSE_BYTES:
+            raise ValueError("subsynchro response exceeded size limit")
+        return body
 
     def search(self, video, languages, config):
         if (video or {}).get("kind") != "movie":
@@ -267,6 +276,9 @@ class SubsynchroProvider:
         config = dict(config or {})
         try:
             results = self._search_current_site(video, title, config)
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            results = []
         except Exception:
             results = []
         if not results:
@@ -319,6 +331,9 @@ class SubsynchroProvider:
         url = f"{LEGACY_AJAX_URL}?{urllib.parse.urlencode(params)}"
         try:
             rows = parse_legacy_ajax_results(self._http_request(url), video)
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            rows = []
         except Exception:
             rows = []
         return [self._result(video, row) for row in rows]
@@ -401,6 +416,11 @@ def extract_download(body, payload=None):
     payload = payload or {}
     if not body:
         return _content_payload(b"", "srt", empty=True)
+    if body.startswith(_ARCHIVE_MAGICS):
+        return {
+            "archive_b64": _base64.b64encode(body).decode("ascii"),
+            "archive_sha256": _hashlib.sha256(body).hexdigest(),
+        }
     stream = io.BytesIO(body)
     if zipfile.is_zipfile(stream):
         stream.seek(0)
@@ -422,11 +442,17 @@ def extract_download(body, payload=None):
 
 def select_subtitle_file(names):
     for name in names:
-        basename = os.path.basename(name)
-        if basename.startswith("."):
+        norm = str(name or "").replace("\\", "/")
+        parts = [part for part in norm.split("/") if part]
+        basename = parts[-1] if parts else ""
+        if norm.endswith("/") or "__MACOSX" in parts or basename.startswith("."):
             continue
-        if _subtitle_extension(name):
-            return name
+        if not _subtitle_extension(name):
+            continue
+        stem = os.path.splitext(basename)[0]
+        if "forced" in _tokens(stem) or any(part.lower() == "forced" for part in parts[:-1]):
+            continue
+        return name
     raise ValueError("subsynchro archive contains no supported subtitle files")
 
 
@@ -646,8 +672,9 @@ def _looks_like_html(body):
 
 
 def _sleep(config):
-    delay_ms = (config or {}).get("request_delay_ms", 0) or 0
-    if delay_ms > 0:
+    val = (config or {}).get("request_delay_ms", 0)
+    delay_ms = _safe_int(val) if not isinstance(val, bool) else 0
+    if delay_ms and delay_ms > 0:
         time.sleep(min(delay_ms, 5000) / 1000.0)
 
 
