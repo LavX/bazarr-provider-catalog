@@ -38,6 +38,11 @@ RETRY_BACKOFF_CAP_SECONDS = 8.0
 RETRY_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 DEFAULT_FLARESOLVERR_TIMEOUT_MS = 25000
 MAX_FLARESOLVERR_TIMEOUT_MS = 25000
+MAX_FLARESOLVERR_BYTES = 8 * 1024 * 1024
+ANUBIS_MAX_DIFFICULTY_BITS = 24
+ANUBIS_MAX_POW_ITERATIONS = 5_000_000
+ANUBIS_MAX_DELAY_SECONDS = 30.0
+_HASH_RE = re.compile(r"^[0-9a-fA-F]{32,64}$")
 USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
@@ -155,8 +160,28 @@ def _compute_napiprojekt_hash(path):
     return _hashlib.md5(data).hexdigest()
 
 
+def _safe_int(value):
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            parsed = _safe_int(item)
+            if parsed is not None:
+                return parsed
+        return None
+    if isinstance(value, bool):
+        return None
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed >= 0 else None
+
+
+def _is_valid_hash(value):
+    return isinstance(value, str) and bool(_HASH_RE.fullmatch(value))
+
+
 def get_subhash(video_hash):
-    if not isinstance(video_hash, str) or len(video_hash) < 32:
+    if not _is_valid_hash(video_hash):
         raise ValueError("napiprojekt hash must be a 32 character hex string")
     steps = ((0xE, 2, 0), (0x3, 2, 0xD), (0x6, 5, 0x10), (0x8, 4, 0xB), (0x2, 3, 0x5))
     chars = []
@@ -203,22 +228,20 @@ def select_catalog_title(video, entries):
                 matches.append("series")
         elif _same_title(title, video.get("title")):
             matches.append("title")
-        if video.get("year") and str(video.get("year")) in title:
+        if matches and video.get("year") and str(video.get("year")) in title:
             matches.append("year")
         if matches:
             return {**entry, "matches": matches}
-    if entries:
-        return {**entries[0], "matches": []}
     return None
 
 
 def catalog_subtitles_url(slug, video):
     suffix = ""
     if (video or {}).get("kind") == "episode":
-        try:
-            suffix = f"-s{int(video.get('season')):02d}e{int(video.get('episode')):02d}"
-        except (TypeError, ValueError):
-            suffix = ""
+        season = _safe_int(video.get("season"))
+        episode = _safe_int(video.get("episode"))
+        if season is not None and episode is not None:
+            suffix = f"-s{season:02d}e{episode:02d}"
     return f"{CATALOG_BASE_URL}/napisy1,7,0-dla-{slug}{suffix}"
 
 
@@ -315,10 +338,10 @@ class NapiProjektProvider:
             # here from the file itself (like napisy24's self-computed hash). The
             # compat API flow has no file, so this stays None there.
             video_hash = _compute_napiprojekt_hash(_existing_video_path(video))
-        if not video_hash:
+        if not _is_valid_hash(video_hash):
             return None
         body = self._http_get(hash_download_url(video_hash, "pl"), config=config)
-        if _is_not_found(body):
+        if not body or _is_not_found(body) or _is_html_body(body):
             return None
         self._content_cache[video_hash] = body
         payload = _payload_for_hash(video_hash, "hash")
@@ -353,6 +376,8 @@ class NapiProjektProvider:
         )
         candidates = []
         for row in rows:
+            if not _is_valid_hash(row.get("hash")):
+                continue
             payload = _payload_for_hash(row["hash"], "catalog")
             candidates.append(
                 _candidate(
@@ -376,11 +401,15 @@ class NapiProjektProvider:
         video_hash = payload.get("hash")
         if not video_hash:
             raise ValueError("napiprojekt download requires hash")
+        if not _is_valid_hash(video_hash):
+            raise ValueError("napiprojekt hash must be a 32 character hex string")
         body = self._content_cache.get(video_hash)
         if body is None:
             body = self._http_get(hash_download_url(video_hash, "pl"), config=config or {})
-        if _is_not_found(body):
+        if not body or _is_not_found(body):
             raise ValueError("napiprojekt returned no subtitle for hash")
+        if _is_html_body(body):
+            raise ValueError("napiprojekt returned an HTML page instead of a subtitle")
         return _content_payload(body, payload.get("format") or "txt")
 
 
@@ -582,16 +611,36 @@ def _has_anubis_challenge_body(body):
     return _extract_anubis_challenge(_body_text(body)) is not None
 
 
+def _same_origin_url(target_url, reference_url):
+    target = urllib.parse.urlsplit(target_url or "")
+    ref = urllib.parse.urlsplit(reference_url or "")
+    try:
+        target_port = target.port
+        ref_port = ref.port
+    except ValueError:
+        return False
+    return (
+        target.scheme.lower() in ("http", "https")
+        and target.scheme.lower() == ref.scheme.lower()
+        and (target.hostname or "").lower() == (ref.hostname or "").lower()
+        and target_port == ref_port
+        and target.username is None
+        and target.password is None
+    )
+
+
 def _anubis_challenge_url(response_url, body, status_code):
     if is_anubis_challenge(response_url, status_code):
         return response_url
     challenge = _extract_anubis_challenge(_body_text(body))
     if not challenge:
         return ""
+    origin_ref = response_url or CATALOG_BASE_URL
     redirect_url = html.unescape(str(challenge.get("redirect_url") or "").strip())
     if redirect_url:
-        return urllib.parse.urljoin(response_url or CATALOG_BASE_URL, redirect_url)
-    return response_url or CATALOG_BASE_URL
+        resolved = urllib.parse.urljoin(origin_ref, redirect_url)
+        return resolved if _same_origin_url(resolved, origin_ref) else ""
+    return origin_ref
 
 
 def _extract_anubis_challenge(html_text):
@@ -600,7 +649,7 @@ def _extract_anubis_challenge(html_text):
         return {
             "method": "metarefresh",
             "redirect_url": meta_match.group("url"),
-            "delay": int(meta_match.group("delay")),
+            "delay": min(int(meta_match.group("delay")), int(ANUBIS_MAX_DELAY_SECONDS)),
             "difficulty": 0,
         }
     text = html_text or ""
@@ -614,13 +663,19 @@ def _extract_anubis_challenge(html_text):
         data = json.loads(text[match.end():close_match.start()].strip())
     except json.JSONDecodeError:
         return None
-    challenge = data.get("challenge") or {}
-    if "randomData" not in challenge or "id" not in challenge:
+    if not isinstance(data, dict):
+        return None
+    challenge = data.get("challenge")
+    if not isinstance(challenge, dict) or "randomData" not in challenge or "id" not in challenge:
+        return None
+    try:
+        difficulty = int(challenge.get("difficulty", 4))
+    except (TypeError, ValueError):
         return None
     return {
         "id": challenge["id"],
         "randomData": challenge["randomData"],
-        "difficulty": int(challenge.get("difficulty", 4)),
+        "difficulty": difficulty,
         "method": challenge.get("method", "fast"),
     }
 
@@ -639,28 +694,34 @@ def _leading_zero_bits(digest):
     return count
 
 
-def _solve_pow(random_data, difficulty, deadline=None):
+def _solve_pow(random_data, difficulty, deadline=None, max_iterations=ANUBIS_MAX_POW_ITERATIONS):
+    if isinstance(difficulty, bool):
+        return None, None
     try:
-        target_bits = max(0, min(int(difficulty), 64))
+        target_bits = int(difficulty)
     except (TypeError, ValueError):
         target_bits = 4
-    nonce = 0
-    while True:
+    if target_bits < 0 or target_bits > ANUBIS_MAX_DIFFICULTY_BITS:
+        return None, None
+    for nonce in range(max_iterations):
         digest = _hashlib.sha256(f"{random_data}{nonce}".encode("utf-8")).hexdigest()
         if _leading_zero_bits(digest) >= target_bits:
             return nonce, digest
-        nonce += 1
         if deadline is not None and time.monotonic() >= deadline:
             return None, None
+    return None, None
 
 
 def _solve_preact(random_data, difficulty):
-    return _hashlib.sha256(random_data.encode("utf-8")).hexdigest(), difficulty * 0.125
+    delay = max(0.0, min(float(difficulty) * 0.125, ANUBIS_MAX_DELAY_SECONDS))
+    return _hashlib.sha256(random_data.encode("utf-8")).hexdigest(), delay
 
 
 def solve_anubis_challenge(session, challenge_url, original_url, timeout=HTTP_TIMEOUT_SECONDS):
     del original_url
     parsed = urllib.parse.urlparse(challenge_url)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        return None
     query = urllib.parse.parse_qs(parsed.query)
     redir = query.get("redir", [parsed.path])[0]
     base = f"{parsed.scheme}://{parsed.netloc}"
@@ -674,10 +735,14 @@ def solve_anubis_challenge(session, challenge_url, original_url, timeout=HTTP_TI
 
     method = challenge["method"]
     if method == "metarefresh":
-        redirect_url = challenge["redirect_url"]
-        if not redirect_url.startswith("http"):
-            redirect_url = base + redirect_url
-        time.sleep(challenge.get("delay", 1))
+        raw_redirect = str(challenge.get("redirect_url") or "").strip()
+        if not raw_redirect:
+            return None
+        redirect_url = urllib.parse.urljoin(base + "/", html.unescape(raw_redirect))
+        if not _same_origin_url(redirect_url, base):
+            return None
+        delay = max(0.0, min(float(challenge.get("delay", 1) or 0), ANUBIS_MAX_DELAY_SECONDS))
+        time.sleep(delay)
         solved = session.get(redirect_url, timeout=(10, timeout), allow_redirects=True)
         if getattr(solved, "cookies", None):
             session.cookies.update(solved.cookies)
@@ -726,6 +791,15 @@ def solve_anubis_challenge(session, challenge_url, original_url, timeout=HTTP_TI
 
 
 def _flaresolverr_request(method, url, data=None, config=None, state=None, referer=None):
+    endpoint = _flaresolverr_url(config)
+    parsed_endpoint = urllib.parse.urlsplit(endpoint)
+    if (
+        parsed_endpoint.scheme.lower() not in ("http", "https")
+        or not parsed_endpoint.hostname
+        or parsed_endpoint.username is not None
+        or parsed_endpoint.password is not None
+    ):
+        raise ValueError("napiprojekt FlareSolverr URL must use http or https")
     payload = {
         "cmd": "request.post" if method == "POST" else "request.get",
         "url": url,
@@ -740,23 +814,35 @@ def _flaresolverr_request(method, url, data=None, config=None, state=None, refer
     if headers:
         payload["headers"] = headers
     request = urllib.request.Request(
-        _flaresolverr_url(config),
+        endpoint,
         data=json.dumps(payload).encode("utf-8"),
         headers={"Content-Type": "application/json", "Accept": "application/json"},
         method="POST",
     )
     try:
         with urllib.request.urlopen(request, timeout=max(HTTP_TIMEOUT_SECONDS, payload["maxTimeout"] / 1000.0 + 5)) as response:
-            response_body = response.read()
+            try:
+                response_body = response.read(MAX_FLARESOLVERR_BYTES + 1)
+            except TypeError:
+                response_body = response.read()
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        raise CloudflareBlockedError(f"napiprojekt FlareSolverr request failed: {exc}") from exc
     except urllib.error.URLError as exc:
         raise CloudflareBlockedError(f"napiprojekt FlareSolverr request failed: {exc}") from exc
+    if len(response_body) > MAX_FLARESOLVERR_BYTES:
+        raise CloudflareBlockedError("napiprojekt FlareSolverr response exceeded size limit")
     try:
         parsed = json.loads(response_body.decode("utf-8"))
-    except json.JSONDecodeError as exc:
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise CloudflareBlockedError("napiprojekt FlareSolverr returned invalid JSON") from exc
+    if not isinstance(parsed, dict):
+        raise CloudflareBlockedError("napiprojekt FlareSolverr returned invalid JSON")
     if parsed.get("status") != "ok":
         raise CloudflareBlockedError(f"napiprojekt {parsed.get('message') or 'FlareSolverr request failed'}")
-    solution = parsed.get("solution") or {}
+    solution = parsed.get("solution")
+    if not isinstance(solution, dict):
+        raise CloudflareBlockedError("napiprojekt FlareSolverr response had no solution")
     body = (solution.get("response") or "").encode("utf-8")
     if not body:
         raise CloudflareBlockedError("napiprojekt FlareSolverr response had no page body")
@@ -776,12 +862,18 @@ def _flaresolverr_request(method, url, data=None, config=None, state=None, refer
         if user_agent:
             state["user_agent"] = user_agent
         for cookie in solution.get("cookies") or []:
+            if not isinstance(cookie, dict):
+                continue
             name = cookie.get("name")
             value = cookie.get("value")
+            domain = str(cookie.get("domain") or ".napiprojekt.pl").strip()
+            bare_domain = domain.lstrip(".").lower()
+            if bare_domain != "napiprojekt.pl" and not bare_domain.endswith(".napiprojekt.pl"):
+                continue
             if scraper is not None and name and value is not None:
                 scraper.cookies.set(
                     name, value,
-                    domain=cookie.get("domain") or ".napiprojekt.pl",
+                    domain=domain,
                     path=cookie.get("path") or "/",
                 )
     return body
@@ -869,10 +961,7 @@ def _catalog_page_matches(video, matches):
     match_list = list(matches or [])
     if (video or {}).get("kind") != "episode":
         return match_list
-    try:
-        int(video.get("season"))
-        int(video.get("episode"))
-    except (TypeError, ValueError):
+    if _safe_int(video.get("season")) is None or _safe_int(video.get("episode")) is None:
         return match_list
     for item in ("season", "episode"):
         if item not in match_list:
@@ -913,6 +1002,11 @@ def _alpha3_for_language(language):
 
 def _is_not_found(body):
     return bytes(body or b"")[:4] == b"NPc0"
+
+
+def _is_html_body(body):
+    head = bytes(body or b"")[:512].lstrip().lower()
+    return head.startswith((b"<!doctype", b"<html", b"<head", b"<body", b"<?xml")) or b"<html" in head
 
 
 def _extract_label(value, label):

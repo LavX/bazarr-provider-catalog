@@ -39,7 +39,10 @@ USER_AGENT = (
     "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 BazarrProviderHub"
 )
 HTTP_TIMEOUT_SECONDS = 30
+MAX_JSON_BYTES = 8 * 1024 * 1024
+MAX_DOWNLOAD_BYTES = 32 * 1024 * 1024
 SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".vtt", ".sub")
+_SUBTITLE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 # Transport-level retry for transient network failures only. Upstream subliminal
 # uses a RetryingSession/ProviderRetryMixin with a few tries plus backoff so a
@@ -273,6 +276,7 @@ def _with_transport_retry(do_request):
                     if retry_after > MAX_INLINE_RATE_LIMIT_WAIT_SECONDS or rate_limit_retried:
                         raise
                     rate_limit_retried = True
+                    exc.close()
                     logger.debug(
                         "Rate limit exceeded, waiting %s seconds and trying again",
                         retry_after,
@@ -280,6 +284,7 @@ def _with_transport_retry(do_request):
                     # The next attempt goes through _throttle(), which holds it until the block lifts.
                     continue
                 delay = _retry_delay(attempt, exc)
+                exc.close()
                 if delay > 0:
                     time.sleep(delay)
                 continue
@@ -287,6 +292,8 @@ def _with_transport_retry(do_request):
             if attempt >= RETRY_ATTEMPTS or not _is_retriable_transport_error(exc):
                 raise
             delay = _retry_delay(attempt, exc)
+            if isinstance(exc, urllib.error.HTTPError):
+                exc.close()
             if delay > 0:
                 time.sleep(delay)
 
@@ -412,12 +419,27 @@ def _member_has_episode(name, season, episode):
 
 
 def _coerce_int(value):
-    if value is None or value == "":
+    if value is None or value == "" or isinstance(value, bool):
+        return None
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            parsed = _coerce_int(item)
+            if parsed is not None:
+                return parsed
         return None
     try:
         return int(value)
     except (TypeError, ValueError):
         return None
+
+
+def _valid_subtitle_id(value):
+    if value is None or isinstance(value, bool):
+        return None
+    text = str(value).strip()
+    if not text or not _SUBTITLE_ID_RE.fullmatch(text):
+        return None
+    return text
 
 
 def _coerce_text(value):
@@ -640,7 +662,13 @@ def _title_search_params(video):
 def parse_release_season_episode(release_info):
     season = None
     episode = None
-    for release in release_info or []:
+    if isinstance(release_info, str):
+        releases = (release_info,)
+    elif isinstance(release_info, (list, tuple, set)):
+        releases = release_info
+    else:
+        releases = ()
+    for release in releases:
         text = _coerce_text(release)
         match = _SEASON_EPISODE_RE.search(text) or _ALT_EPISODE_RE.search(text)
         if match:
@@ -682,8 +710,11 @@ def is_forced(item):
 
 def _uploader_name(item):
     uploader_id = item.get("uploaderId")
-    for contributor in item.get("contributors") or []:
-        if contributor.get("id") == uploader_id:
+    contributors = item.get("contributors")
+    if not isinstance(contributors, list):
+        return ""
+    for contributor in contributors:
+        if isinstance(contributor, dict) and contributor.get("id") == uploader_id:
             return _clean_text(contributor.get("displayname"))
     return ""
 
@@ -754,7 +785,9 @@ def _matches_for_item(video, item, season, episode, is_pack, matched_imdb=False)
     return sorted(matches)
 
 
-def _payload_for_item(video, item, season, episode, is_pack):
+def _payload_for_item(video, item, season, episode, is_pack, forced=False):
+    video = video or {}
+    payload_season = season if season is not None else _coerce_int(video.get("season"))
     return {
         "provider": PROVIDER_ID,
         "schema": 1,
@@ -762,14 +795,17 @@ def _payload_for_item(video, item, season, episode, is_pack):
         "page_link": urllib.parse.urljoin(SITE_URL, _clean_text(item.get("link"))),
         "release_info": _release_info(item),
         "format": "zip",
-        "kind": (video or {}).get("kind"),
-        "season": season,
-        "episode": _coerce_int((video or {}).get("episode")) if is_pack else episode,
+        "kind": video.get("kind"),
+        "season": payload_season,
+        "episode": _coerce_int(video.get("episode")) if is_pack else episode,
         "is_pack": bool(is_pack),
+        "forced": bool(forced),
     }
 
 
 def _candidate_from_item(video, requested_languages, item, matched_imdb=False):
+    if _valid_subtitle_id(item.get("subtitleId")) is None:
+        return None
     hi = is_hearing_impaired(item)
     forced = is_forced(item)
     language = _language_dict(item.get("language"), hi=hi, forced=forced)
@@ -795,7 +831,7 @@ def _candidate_from_item(video, requested_languages, item, matched_imdb=False):
         is_pack = episode is None
 
     matches = _matches_for_item(video, item, season, episode, is_pack, matched_imdb)
-    payload = _payload_for_item(video, item, season, episode, is_pack)
+    payload = _payload_for_item(video, item, season, episode, is_pack, forced=forced)
     score = min(100, 40 + len(matches) * 12)
     uploader = _uploader_name(item)
     return {
@@ -826,11 +862,19 @@ def _is_subtitle_member(name):
     # starts with ".". The host does an exact "member in namelist" check and
     # hard-fails on a mismatch, so pinning one of these would silently deliver a
     # garbage resource fork instead of the subtitle.
-    if name.endswith("/"):
+    norm = str(name or "").replace("\\", "/")
+    parts = norm.split("/")
+    base = parts[-1]
+    if norm.endswith("/") or any(part.lower() == "__macosx" for part in parts):
         return False
-    if not name.lower().endswith(SUBTITLE_EXTENSIONS):
+    if not base.lower().endswith(SUBTITLE_EXTENSIONS):
         return False
-    return not os.path.basename(name).startswith(".")
+    return not base.startswith(".")
+
+
+def _is_forced_member(name):
+    stem = os.path.splitext(str(name or "").replace("\\", "/").rsplit("/", 1)[-1])[0].lower()
+    return bool(re.search(r"(?:^|[\W_])forced(?:$|[\W_])", stem))
 
 
 def _select_zip_member(data, payload):
@@ -842,9 +886,13 @@ def _select_zip_member(data, payload):
     # silently delivering the wrong member.
     payload = payload or {}
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
-        names = [name for name in archive.namelist() if _is_subtitle_member(name)]
-    if not names:
+        subtitles = [name for name in archive.namelist() if _is_subtitle_member(name)]
+    if not subtitles:
         return None
+    want_forced = bool(payload.get("forced"))
+    names = subtitles if want_forced else [name for name in subtitles if not _is_forced_member(name)]
+    if not names:
+        raise ValueError("SubSource archive contains only forced subtitles")
     if payload.get("is_pack") and payload.get("kind") == "episode":
         season = _coerce_int(payload.get("season"))
         episode = _coerce_int(payload.get("episode"))
@@ -1039,12 +1087,18 @@ def _archive_payload(body, payload, is_zip=None):
     if member:
         result["member"] = member
     else:
-        result["episode"] = _coerce_int((payload or {}).get("episode"))
+        episode = _coerce_int((payload or {}).get("episode"))
+        result["episode"] = episode if (episode is not None and episode >= 0) else None
+        season = _coerce_int((payload or {}).get("season"))
+        if season is not None and season >= 0:
+            result["season"] = season
     return result
 
 
 def _validate_payload(payload, request):
-    if isinstance(payload, dict) and "success" in payload and not payload["success"]:
+    if not isinstance(payload, dict):
+        raise RuntimeError(f"SubSource returned a non-object JSON payload to {request}")
+    if "success" in payload and not payload["success"]:
         logger.debug("SubSource answered unsuccessfully to %s: %s", request, str(payload)[:300])
         raise RuntimeError(f"SubSource answered unsuccessfully to {request}")
     return payload
@@ -1105,11 +1159,49 @@ def _query_cache_key(title_id, matched_imdb, video, requested_languages, config)
     )
 
 
+_STDLIB_URLOPEN = urllib.request.urlopen
+
+
+class _SubSourceRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Keep redirects on HTTPS subsource.net hosts and never leak X-API-Key off api.subsource.net."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        parts = urllib.parse.urlsplit(resolved)
+        host = (parts.hostname or "").lower()
+        try:
+            port = parts.port
+        except ValueError:
+            port = -1
+        if (
+            parts.scheme.lower() != "https"
+            or port not in (None, 443)
+            or parts.username is not None
+            or parts.password is not None
+            or not (host == "subsource.net" or host.endswith(".subsource.net"))
+        ):
+            if fp is not None:
+                fp.close()
+            raise ValueError("SubSource redirect target is not allowed")
+        redirected = super().redirect_request(req, fp, code, msg, headers, resolved)
+        if redirected is not None and host != "api.subsource.net":
+            for hdr_map in (redirected.headers, redirected.unredirected_hdrs):
+                for key in [k for k in list(hdr_map) if k.lower() in {"x-api-key", "authorization", "cookie"}]:
+                    del hdr_map[key]
+        return redirected
+
+
 class SubSourceProvider:
     def __init__(self):
         self._user_agent = _new_user_agent()
+        self._opener = urllib.request.build_opener(_SubSourceRedirectHandler())
         self._title_cache = _TTLCache(TITLE_CACHE_MAX_ENTRIES)
         self._query_cache = _TTLCache(QUERY_CACHE_MAX_ENTRIES)
+
+    def _open_request(self, request, timeout):
+        if urllib.request.urlopen is not _STDLIB_URLOPEN:
+            return urllib.request.urlopen(request, timeout=timeout)
+        return self._opener.open(request, timeout=timeout)
 
     def _sleep(self, config):
         delay = _request_delay(config)
@@ -1125,54 +1217,70 @@ class SubSourceProvider:
 
     def _http_get_json(self, path, params, config):
         api_key = _require_api_key(config)
-        request = urllib.request.Request(
-            self._url_for_path(path, params),
-            headers=auth_headers(api_key, self._user_agent),
-        )
+        url = self._url_for_path(path, params)
+        headers = auth_headers(api_key, self._user_agent)
 
         def do_request():
             _throttle()
-            with urllib.request.urlopen(request, timeout=HTTP_TIMEOUT_SECONDS) as response:
+            request = urllib.request.Request(url, headers=headers)
+            with self._open_request(request, HTTP_TIMEOUT_SECONDS) as response:
                 _record_rate_limit(getattr(response, "headers", None))
-                return response.read()
+                try:
+                    body = response.read(MAX_JSON_BYTES + 1)
+                except TypeError:
+                    body = response.read()
+                if len(body) > MAX_JSON_BYTES:
+                    raise ValueError("SubSource JSON response exceeded maximum size")
+                return body
 
         try:
             body = _with_transport_retry(do_request)
         except urllib.error.HTTPError as exc:
-            if exc.code == 429:
-                retry_after = getattr(exc, "_subsource_retry_after", None)
-                raise TooManyRequests("SubSource rate limit exceeded", retry_after=retry_after) from exc
-            body = exc.read().decode("utf-8", errors="replace")
-            if exc.code == 400:
-                raise RuntimeError("SubSource request parameters are invalid") from exc
-            if exc.code == 401:
-                raise ValueError("SubSource api_key is invalid or missing") from exc
-            if exc.code == 403:
-                raise RuntimeError("SubSource access denied") from exc
-            raise RuntimeError(f"SubSource API error {exc.code}: {body}") from exc
+            try:
+                if exc.code == 429:
+                    retry_after = getattr(exc, "_subsource_retry_after", None)
+                    raise TooManyRequests("SubSource rate limit exceeded", retry_after=retry_after) from exc
+                body = exc.read(64 * 1024).decode("utf-8", errors="replace")
+                if exc.code == 400:
+                    raise RuntimeError("SubSource request parameters are invalid") from exc
+                if exc.code == 401:
+                    raise ValueError("SubSource api_key is invalid or missing") from exc
+                if exc.code == 403:
+                    raise RuntimeError("SubSource access denied") from exc
+                raise RuntimeError(f"SubSource API error {exc.code}: {body}") from exc
+            finally:
+                exc.close()
         return json.loads(body.decode("utf-8"))
 
     def _http_get_bytes(self, path, config):
         api_key = _require_api_key(config)
-        request = urllib.request.Request(
-            self._url_for_path(path),
-            headers=auth_headers(api_key, self._user_agent),
-        )
+        url = self._url_for_path(path)
+        headers = auth_headers(api_key, self._user_agent)
 
         def do_request():
             _throttle()
-            with urllib.request.urlopen(request, timeout=HTTP_TIMEOUT_SECONDS) as response:
+            request = urllib.request.Request(url, headers=headers)
+            with self._open_request(request, HTTP_TIMEOUT_SECONDS) as response:
                 _record_rate_limit(getattr(response, "headers", None))
-                return response.read()
+                try:
+                    body = response.read(MAX_DOWNLOAD_BYTES + 1)
+                except TypeError:
+                    body = response.read()
+                if len(body) > MAX_DOWNLOAD_BYTES:
+                    raise ValueError("SubSource download exceeded maximum size")
+                return body
 
         try:
             return _with_transport_retry(do_request)
         except urllib.error.HTTPError as exc:
             if exc.code == 401:
+                exc.close()
                 raise ValueError("SubSource api_key is invalid or missing") from exc
             if exc.code == 429:
                 retry_after = getattr(exc, "_subsource_retry_after", None)
+                exc.close()
                 raise TooManyRequests("SubSource rate limit exceeded", retry_after=retry_after) from exc
+            exc.close()
             raise
 
     def _search_title_id(self, video, config):
@@ -1195,7 +1303,9 @@ class SubSourceProvider:
                 self._http_get_json("movies/search", params, config),
                 f"a title search for {title_label or 'unknown title'}",
             )
-            items = data.get("data") or []
+            items = data.get("data")
+            if not isinstance(items, list):
+                items = []
             if params.get("searchType") == "imdb":
                 selected = _select_imdb_title_result(items, params.get("imdb"), video)
                 if selected is not None:
@@ -1204,6 +1314,8 @@ class SubSourceProvider:
                     return found
                 continue
             for result in items:
+                if not isinstance(result, dict):
+                    continue
                 if _result_matches_video_title(result, video):
                     movie_id = result.get("movieId")
                     if movie_id is not None:
@@ -1243,14 +1355,15 @@ class SubSourceProvider:
                 "movieId": title_id,
             }
             if video.get("kind") == "episode":
-                params["seasonNumber"] = video.get("season")
-                params["episodeNumber"] = video.get("episode")
+                params["seasonNumber"] = _coerce_int(video.get("season"))
+                params["episodeNumber"] = _coerce_int(video.get("episode"))
             self._sleep(config)
             data = _validate_payload(
                 self._http_get_json("subtitles", params, config),
                 f"a subtitles search on page {page}",
             )
-            items = data.get("data") or []
+            raw_items = data.get("data")
+            items = raw_items if isinstance(raw_items, list) else []
             logger.debug("Query returned %d subtitles on page %d", len(items), page)
             for item in items:
                 if not isinstance(item, dict):
@@ -1277,9 +1390,9 @@ class SubSourceProvider:
         payload = dict(provider_payload or {})
         if payload.get("provider") not in (None, PROVIDER_ID):
             raise ValueError("SubSource download payload belongs to another provider")
-        subtitle_id = payload.get("subtitle_id")
+        subtitle_id = _valid_subtitle_id(payload.get("subtitle_id"))
         if subtitle_id is None:
-            raise ValueError("SubSource download requires subtitle_id")
+            raise ValueError("SubSource download requires a valid subtitle_id")
         body = self._http_get_bytes(f"subtitles/{subtitle_id}/download", config or {})
         if not body or not body.strip():
             raise ValueError(f"SubSource empty download for subtitle {subtitle_id}")

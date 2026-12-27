@@ -3157,5 +3157,96 @@ class OpenSubtitlesOrgAlternativeTitleTests(unittest.TestCase):
         self.assertEqual(results[0]["provider_payload"]["subtitle_id"], "33856401")
 
 
+class OpenSubtitlesHardeningTests(unittest.TestCase):
+    def setUp(self):
+        self.mod = _load_provider_module()
+
+    def test_slug_suffix_requires_valid_iso639_3_code(self):
+        self.assertIsNone(self.mod._language_from_opensubtitles_code("one"))
+        self.assertIsNone(self.mod._language_from_opensubtitles_code("the"))
+        fallback = self.mod._language_from_subtitle_url(
+            "https://www.opensubtitles.org/en/subtitles/123/dune-part-one",
+            fallback_url="https://www.opensubtitles.org/en/search/sublanguageid-eng",
+        )
+        self.assertIsNotNone(fallback)
+        self.assertEqual(fallback.alpha3, "eng")
+
+    def test_download_validates_numeric_id_second_html_and_zip_magic(self):
+        provider = self.mod.OpenSubtitlesOrgProvider()
+        for bad_id in ("", "../123", "123/extra", "abc", True):
+            with self.assertRaises(ValueError):
+                provider.download({"subtitle_id": bad_id}, {"alpha3": "eng"}, {})
+
+        # HTML on second download fetch must raise ServiceUnavailable
+        calls = [
+            FakeResponse("https://dl.opensubtitles.org/en/download/sub/123", content=b'<html><a href="/en/download/sub/123">dl</a></html>'),
+            FakeResponse("https://www.opensubtitles.org/en/download/sub/123", content=b"<!DOCTYPE html><html><body>blocked</body></html>"),
+        ]
+        provider._http_get = lambda url, config, deadline=None: calls.pop(0)
+        with self.assertRaises(self.mod.ServiceUnavailable):
+            provider.download({"subtitle_id": "123"}, {"alpha3": "eng"}, {})
+
+        # Non-zip body with application/zip content-type must not crash with BadZipFile
+        provider._http_get = lambda url, config, deadline=None: FakeResponse(
+            url, content=b"not actually a zip", headers={"content-type": "application/zip"}
+        )
+        with self.assertRaises(self.mod.ServiceUnavailable):
+            provider.download({"subtitle_id": "123"}, {"alpha3": "eng"}, {})
+
+    def test_select_zip_member_filters_hidden_and_forced_and_rar_includes_season(self):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("__MACOSX/._a.srt", "mac")
+            zf.writestr("sub\\.hidden.srt", "hid")
+            zf.writestr("Movie.Forced.srt", "forced")
+            zf.writestr("Movie.srt", "main")
+        self.assertEqual(self.mod._select_zip_member(buf.getvalue()), "Movie.srt")
+
+        provider = self.mod.OpenSubtitlesOrgProvider()
+        rar_body = b"Rar!\x1a\x07\x00" + b"\x00" * 20
+        provider._http_get = lambda url, config, deadline=None: FakeResponse(url, content=rar_body)
+        res = provider.download({"subtitle_id": "123", "season": 2, "episode": 3}, {"alpha3": "eng"}, {})
+        self.assertEqual(res["season"], 2)
+        self.assertEqual(res["episode"], 3)
+
+    def test_anubis_metarefresh_rejects_cross_origin_and_flaresolverr_scheme(self):
+        challenge_html = '<meta http-equiv="refresh" content="0; url=https://evil.example/.within.website/go">'
+        session = FakeSession([FakeResponse("https://www.opensubtitles.org/.within.website/", text=challenge_html)])
+        result = self.mod.solve_anubis_challenge(
+            session,
+            "https://www.opensubtitles.org/.within.website/",
+            "https://www.opensubtitles.org/",
+            timeout=5,
+        )
+        self.assertIsNone(result)
+
+        provider = self.mod.OpenSubtitlesOrgProvider()
+        with self.assertRaises(self.mod.ServiceUnavailable):
+            provider._post_flaresolverr("file:///etc/passwd", {"cmd": "request.get"}, timeout=5)
+
+    def test_anubis_metarefresh_rejects_malformed_port_and_missing_redirect_url(self):
+        bad_port_html = '<meta http-equiv="refresh" content="0; url=https://www.opensubtitles.org:badport/.within.website/go">'
+        session = FakeSession([FakeResponse("https://www.opensubtitles.org/.within.website/", text=bad_port_html)])
+        self.assertIsNone(
+            self.mod.solve_anubis_challenge(
+                session,
+                "https://www.opensubtitles.org/.within.website/",
+                "https://www.opensubtitles.org/",
+                timeout=5,
+            )
+        )
+
+        missing_url_html = '<script id="anubis_challenge">{"challenge":{"id":"1","randomData":"abc","method":"metarefresh"}}</script>'
+        session2 = FakeSession([FakeResponse("https://www.opensubtitles.org/.within.website/", text=missing_url_html)])
+        self.assertIsNone(
+            self.mod.solve_anubis_challenge(
+                session2,
+                "https://www.opensubtitles.org/.within.website/",
+                "https://www.opensubtitles.org/",
+                timeout=5,
+            )
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

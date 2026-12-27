@@ -1174,8 +1174,10 @@ class _FakeResponse:
         self._body = body
         self.headers = headers or {}
 
-    def read(self):
-        return self._body
+    def read(self, size=-1):
+        if size is None or size < 0:
+            return self._body
+        return self._body[:size]
 
     def __enter__(self):
         return self
@@ -1227,9 +1229,10 @@ class SubSourceTransportRetryTests(unittest.TestCase):
                 self._http_errors.append(outcome)
         calls = []
 
-        def fake_urlopen(request, timeout=None):
+        def fake_urlopen(opener_or_req, request=None, timeout=None):
             del timeout
-            calls.append(request)
+            req = request if request is not None else opener_or_req
+            calls.append(req)
             outcome = outcomes[len(calls) - 1]
             if isinstance(outcome, Exception):
                 raise outcome
@@ -1238,7 +1241,7 @@ class SubSourceTransportRetryTests(unittest.TestCase):
             return _FakeResponse(outcome)
 
         urlopen_patcher = mock.patch.object(
-            self.mod.urllib.request, "urlopen", side_effect=fake_urlopen
+            self.mod.urllib.request.OpenerDirector, "open", autospec=True, side_effect=fake_urlopen
         )
         urlopen_patcher.start()
         self.addCleanup(urlopen_patcher.stop)
@@ -1778,6 +1781,58 @@ class SubSourceAlternativeTitleAndImdbTests(unittest.TestCase):
 
         self.assertEqual(results, [])
         self.assertEqual(len(calls), self.mod.MAX_TITLE_SEARCH_QUERIES)
+
+
+class SubSourceHardeningTests(unittest.TestCase):
+    def setUp(self):
+        self.mod = _load_provider_module()
+
+    def test_empty_or_invalid_subtitle_id_guarded(self):
+        video = {"kind": "movie", "title": "Dune", "year": 2021}
+        langs = [{"alpha3": "eng"}]
+        for bad_id in (None, "", "   ", "../etc", "12/34", True):
+            item = {"subtitleId": bad_id, "language": "English", "releaseInfo": ["Dune.2021"]}
+            self.assertIsNone(self.mod._candidate_from_item(video, langs, item))
+        provider = self.mod.SubSourceProvider()
+        for bad_id in (None, "", "../secret", "123?foo=1", False):
+            with self.assertRaises(ValueError):
+                provider.download(
+                    {"provider": "subsource", "subtitle_id": bad_id},
+                    {"alpha3": "eng"},
+                    {"api_key": "k"},
+                )
+
+    def test_string_release_info_parsed_not_iterated_as_chars(self):
+        self.assertEqual(self.mod.parse_release_season_episode("Show.S02E09.1080p"), (2, 9))
+
+    def test_redirect_handler_blocks_off_domain_and_strips_api_key(self):
+        handler = self.mod._SubSourceRedirectHandler()
+        req = self.mod.urllib.request.Request(
+            "https://api.subsource.net/api/v1/subtitles",
+            headers={"X-API-Key": "secret", "Authorization": "Bearer x"},
+        )
+        with self.assertRaises(ValueError):
+            handler.redirect_request(req, None, 302, "Found", {}, "https://evil.example/leak")
+        same_site = handler.redirect_request(req, None, 302, "Found", {}, "https://subsource.net/other")
+        hdrs = {k.lower() for k in same_site.headers} | {k.lower() for k in same_site.unredirected_hdrs}
+        self.assertNotIn("x-api-key", hdrs)
+        self.assertNotIn("authorization", hdrs)
+
+    def test_zip_filters_backslash_hidden_and_forced_and_defer_includes_season(self):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("__MACOSX\\._Show.S01E01.srt", "mac")
+            zf.writestr("dir\\.hidden.srt", "hid")
+            zf.writestr("Show.S01E01.Forced.srt", "forced")
+            zf.writestr("Show.S01E01.srt", "real")
+        self.assertEqual(
+            self.mod._select_zip_member(buf.getvalue(), {"kind": "episode", "season": 1, "episode": 1, "is_pack": True}),
+            "Show.S01E01.srt",
+        )
+        seven_z = b"7z\xbc\xaf\x27\x1c" + b"\x00" * 16
+        res = self.mod._archive_payload(seven_z, {"season": 3, "episode": [4, 5]}, is_zip=False)
+        self.assertEqual(res["season"], 3)
+        self.assertEqual(res["episode"], 4)
 
 
 if __name__ == "__main__":

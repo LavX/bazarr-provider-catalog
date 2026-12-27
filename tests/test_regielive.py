@@ -406,3 +406,44 @@ class RegieLiveProviderTests(unittest.TestCase):
                 {"alpha3": "ron", "alpha2": "ro"},
                 {},
             )
+
+    def test_release_group_match_does_not_claim_hash_and_extensions_drop_sami(self):
+        matches = self.mod.derive_matches(
+            {"kind": "movie", "title": "Dune", "year": 2021, "release_group": "SPARKS"},
+            "Dune.2021.1080p.BluRay-SPARKS",
+        )
+        self.assertIn("release_group", matches)
+        self.assertNotIn("hash", matches)
+        self.assertIn(".smi", self.mod.SUBTITLE_EXTENSIONS)
+        self.assertNotIn(".sami", self.mod.SUBTITLE_EXTENSIONS)
+
+    def test_select_zip_member_respects_episode_excludes_forced_and_macosx(self):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("__MACOSX/._Show.S01E02.srt", "mac")
+            zf.writestr("Show.S01E02.Forced.srt", "forced")
+            zf.writestr("Show.S01E01.srt", "ep1")
+            zf.writestr("Show.S01E02.srt", "ep2")
+        self.assertEqual(
+            self.mod.select_zip_member(buf.getvalue(), {"season": 1, "episode": 2}),
+            "Show.S01E02.srt",
+        )
+        self.assertIsNone(
+            self.mod.select_zip_member(buf.getvalue(), {"season": 1, "episode": 9})
+        )
+
+    def test_url_and_redirect_guard_rejects_external_hosts(self):
+        with self.assertRaises(ValueError):
+            self.mod._require_regielive_url("https://evil.example/sub.zip")
+        with self.assertRaises(ValueError):
+            self.mod._require_regielive_url("http://subtitrari.regielive.ro/sub.zip")
+        handler = self.mod._RegieLiveRedirectHandler()
+        req = self.mod.urllib.request.Request(
+            "https://api.regielive.ro/bazarr/search.php",
+            headers={"RL-API": "secret"},
+        )
+        redirected = handler.redirect_request(
+            req, None, 302, "Found", {}, "https://subtitrari.regielive.ro/cauta.html"
+        )
+        hdrs = {k.lower() for k in redirected.headers} | {k.lower() for k in redirected.unredirected_hdrs}
+        self.assertNotIn("rl-api", hdrs)

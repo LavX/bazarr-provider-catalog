@@ -399,10 +399,19 @@ def _release_attribute_matches(video, media_title, releases):
 
 
 def _safe_int(value):
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            parsed = _safe_int(item)
+            if parsed is not None:
+                return parsed
+        return None
+    if isinstance(value, bool):
+        return None
     try:
-        return int(value)
+        parsed = int(value)
     except (TypeError, ValueError):
         return None
+    return parsed if parsed >= 0 else None
 
 
 def _base_url(config):
@@ -808,10 +817,10 @@ def _is_rar_archive(body):
 
 
 def _is_archive_body(body):
-    """True when the bytes are a zip or rar archive, by magic alone."""
+    """True when the bytes are a zip, rar, or 7z archive, by magic alone."""
     if not body:
         return False
-    if _is_rar_archive(body):
+    if _is_rar_archive(body) or body.startswith(b"7z\xbc\xaf\x27\x1c"):
         return True
     return body.startswith((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08"))
 

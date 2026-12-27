@@ -23,8 +23,9 @@ DOWNLOAD_ORIGIN = "https://subtitrari.regielive.ro"
 HTML_SEARCH_URL = f"{DOWNLOAD_ORIGIN}/cauta.html"
 API_HEADER_VALUE = "API-BAZARR-YTZ-SL"
 HTTP_TIMEOUT_SECONDS = 15
+MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 MAX_RESULTS = 20
-SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".sub", ".vtt", ".smi", ".sami")
+SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".sub", ".vtt", ".smi")
 
 ROMANIAN = {"alpha3": "ron", "alpha2": "ro", "hi": False, "forced": False}
 
@@ -195,6 +196,41 @@ def parse_html_detail_results(body, detail_url):
     return rows
 
 
+def _require_regielive_url(url):
+    text = str(url or "")
+    parsed = urllib.parse.urlsplit(text)
+    host = (parsed.hostname or "").lower().rstrip(".")
+    try:
+        valid_port = parsed.port in (None, 443)
+    except ValueError as exc:
+        raise ValueError("regielive URL must use https://*.regielive.ro") from exc
+    if parsed.scheme.lower() != "https" or not valid_port or parsed.username is not None or parsed.password is not None:
+        raise ValueError("regielive URL must use https://*.regielive.ro")
+    if host != "regielive.ro" and not host.endswith(".regielive.ro"):
+        raise ValueError("regielive URL must use https://*.regielive.ro")
+    return text
+
+
+class _RegieLiveRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        try:
+            _require_regielive_url(resolved)
+        except Exception:
+            if fp is not None:
+                fp.close()
+            raise
+        redirected = super().redirect_request(req, fp, code, msg, headers, resolved)
+        if redirected is not None:
+            orig_host = (urllib.parse.urlsplit(req.full_url).hostname or "").lower()
+            dest_host = (urllib.parse.urlsplit(resolved).hostname or "").lower()
+            if orig_host != dest_host:
+                for hdr_map in (redirected.headers, redirected.unredirected_hdrs):
+                    for key in [k for k in list(hdr_map) if k.lower() in {"rl-api", "authorization"}]:
+                        del hdr_map[key]
+        return redirected
+
+
 class RegieLiveProvider:
     def __init__(self):
         self._user_agent = ua_generator.generate(
@@ -204,9 +240,13 @@ class RegieLiveProvider:
             options=Options(latest_versions=True),
         ).text
         cookie_jar = CookieJar()
-        self._opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cookie_jar))
+        self._opener = urllib.request.build_opener(
+            _RegieLiveRedirectHandler(),
+            urllib.request.HTTPCookieProcessor(cookie_jar),
+        )
 
     def _http_get(self, url, headers=None, timeout=HTTP_TIMEOUT_SECONDS, referer=None):
+        url = _require_regielive_url(url)
         merged_headers = {
             "User-Agent": self._user_agent,
             "Accept": "application/json,text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -219,13 +259,18 @@ class RegieLiveProvider:
         request = urllib.request.Request(url, headers=merged_headers)
         try:
             with self._opener.open(request, timeout=timeout) as response:
-                return response.read()
+                body = response.read(MAX_RESPONSE_BYTES + 1)
+                if len(body) > MAX_RESPONSE_BYTES:
+                    raise ValueError("regielive response exceeded maximum size")
+                return body
         except urllib.error.HTTPError as exc:
-            if exc.code == 429:
+            code = exc.code
+            exc.close()
+            if code == 429:
                 raise RuntimeError("regielive rate limit reached") from exc
-            if exc.code == 403:
+            if code == 403:
                 raise RuntimeError("regielive rejected the request") from exc
-            raise RuntimeError(f"regielive HTTP {exc.code}") from exc
+            raise RuntimeError(f"regielive HTTP {code}") from exc
         except OSError as exc:
             raise RuntimeError("regielive request failed") from exc
 
@@ -277,6 +322,7 @@ class RegieLiveProvider:
         download_url = _clean_text(payload.get("download_url") or payload.get("url"))
         if not download_url:
             raise ValueError("regielive download requires download_url in provider_payload")
+        _require_regielive_url(download_url)
 
         _sleep(config)
         self._http_get(DOWNLOAD_ORIGIN)
@@ -284,7 +330,7 @@ class RegieLiveProvider:
         archive_body = self._http_get(download_url, referer=DOWNLOAD_ORIGIN)
         if archive_body.strip() == b"500":
             raise ValueError("regielive returned server error 500")
-        return _download_payload(archive_body)
+        return _download_payload(archive_body, payload)
 
     def _result(self, video, row):
         matches = derive_matches(video, row["title"])
@@ -319,6 +365,8 @@ class RegieLiveProvider:
                 "subtitle_id": row["subtitle_id"],
                 "download_url": row["download_url"],
                 "filename": row["title"],
+                "season": _non_negative_int(video.get("season")),
+                "episode": _non_negative_int(_first_episode(video.get("episode"))),
             },
         }
 
@@ -345,27 +393,64 @@ def derive_matches(video, release_info):
     release_group = _clean_text(video.get("release_group")).lower()
     if release_group and release_group in release_text:
         matches.append("release_group")
-        matches.append("hash")
     return matches
 
 
-def select_zip_member(body):
+def select_zip_member(body, payload=None):
+    payload = payload or {}
     try:
-        archive = zipfile.ZipFile(io.BytesIO(body or b""))
+        with zipfile.ZipFile(io.BytesIO(body or b"")) as archive:
+            names = archive.namelist()
     except zipfile.BadZipFile as exc:
         raise ValueError("regielive download is not a ZIP archive") from exc
 
-    candidates = []
-    for name in archive.namelist():
-        basename = os.path.basename(name)
-        lowered = basename.lower()
-        if not basename or basename.startswith("."):
+    subtitles = []
+    for name in names:
+        norm = str(name or "").replace("\\", "/")
+        parts = norm.split("/")
+        base = parts[-1]
+        if (
+            norm.endswith("/")
+            or not base
+            or base.startswith(".")
+            or any(part.lower() == "__macosx" for part in parts)
+        ):
             continue
-        if not lowered.endswith(SUBTITLE_EXTENSIONS):
+        if not base.lower().endswith(SUBTITLE_EXTENSIONS):
             continue
-        candidates.append(name)
-    if not candidates:
+        subtitles.append(name)
+    if not subtitles:
         raise ValueError("regielive archive contained no subtitle files")
+    candidates = [
+        name
+        for name in subtitles
+        if not re.search(
+            r"(?:^|[\W_])forced(?:$|[\W_])",
+            os.path.splitext(name.replace("\\", "/").rsplit("/", 1)[-1])[0].lower(),
+        )
+    ]
+    if not candidates:
+        raise ValueError("regielive archive contained only forced subtitle files")
+    season = _non_negative_int(payload.get("season"))
+    episode = _non_negative_int(_first_episode(payload.get("episode")))
+    if episode is not None:
+        matched = []
+        for name in candidates:
+            base = name.replace("\\", "/").rsplit("/", 1)[-1]
+            for pattern in (_SXXEXX_RE, _X_EPISODE_RE):
+                hit = pattern.search(base)
+                if hit and int(hit.group("episode")) == episode and (
+                    season is None or int(hit.group("season")) == season
+                ):
+                    matched.append(name)
+                    break
+        if matched:
+            candidates = matched
+        elif len(candidates) > 1 or any(
+            _SXXEXX_RE.search(candidates[0]) or _X_EPISODE_RE.search(candidates[0])
+            for _ in (0,)
+        ):
+            return None
     candidates.sort(key=lambda name: (not name.lower().endswith(".srt"), len(name), name.lower()))
     return candidates[0]
 
@@ -457,12 +542,22 @@ def _clean_text(value):
 
 
 def _clean_number(value):
-    if value is None or value == "":
+    if value is None or value == "" or isinstance(value, bool):
         return None
     try:
         return str(int(value))
     except (TypeError, ValueError):
         return None
+
+
+def _non_negative_int(value):
+    if value is None or value == "" or isinstance(value, bool):
+        return None
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed >= 0 else None
 
 
 def _first_episode(value):
@@ -489,7 +584,7 @@ def _decode(body):
     return (body or b"").decode("utf-8", errors="replace")
 
 
-def _download_payload(body):
+def _download_payload(body, payload=None):
     # Reject broken responses up front: the download endpoint can answer with an empty
     # stream or an HTML/error page that would otherwise look like a successful download.
     if not body or not body.strip():
@@ -500,13 +595,21 @@ def _download_payload(body):
         # Host-side extraction (Provider Hub v1.1+): hand the raw archive bytes back to
         # the host, which extracts the selected member and detects encoding. The worker
         # still lists the zip cheaply to pick the member it selected before.
-        payload = {
+        result = {
             "archive_b64": _base64.b64encode(body).decode("ascii"),
             "archive_sha256": _hashlib.sha256(body).hexdigest(),
         }
-        if zipfile.is_zipfile(io.BytesIO(body)):
-            payload["member"] = select_zip_member(body)
-        return payload
+        member = select_zip_member(body, payload) if zipfile.is_zipfile(io.BytesIO(body)) else None
+        if member is not None:
+            result["member"] = member
+        else:
+            season = _non_negative_int((payload or {}).get("season"))
+            if season is not None:
+                result["season"] = season
+            episode = _non_negative_int(_first_episode((payload or {}).get("episode")))
+            if episode is not None:
+                result["episode"] = episode
+        return result
     raise ValueError("regielive download is not a ZIP archive")
 
 

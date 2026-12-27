@@ -953,6 +953,79 @@ class SubHDCrossTitleMergeTests(unittest.TestCase):
         self.assertEqual(results, [])
         self.assertEqual(len(search_calls), self.mod.MAX_FALLBACK_TITLE_SEARCHES)
 
+    def test_turnstile_403_raises_service_unavailable_and_closes_http_error(self):
+        import urllib.error
+        from unittest.mock import patch
+
+        provider = self.mod.SubHDProvider()
+        err_stream = io.BytesIO(b'{"success":false,"turnstileRequired":true,"msg":"verify"}')
+        http_err = urllib.error.HTTPError(
+            "https://subhd.tv/api/sub/down", 403, "Forbidden", {}, err_stream
+        )
+        with patch.object(provider._opener, "open", side_effect=http_err):
+            with self.assertRaisesRegex(self.mod.ServiceUnavailable, "Turnstile"):
+                provider._http_post_json("https://subhd.tv/api/sub/down", {"sid": "uhC1c2"})
+        self.assertTrue(err_stream.closed)
+
+    def test_rar_defer_coerces_episode_includes_season_and_sub_extension_supported(self):
+        self.assertIn(".sub", self.mod.SUBTITLE_EXTENSIONS)
+        self.assertEqual(self.mod._format_from_url("https://dl.subhd.tv/a.sub"), "sub")
+        self.assertEqual(self.mod._content_type("sub"), "text/plain")
+
+        provider = self.mod.SubHDProvider()
+        rar_body = b"Rar!\x1a\x07\x00" + b"\x00" * 32
+
+        def get_stub(url, timeout=15, referer=None):
+            del timeout, referer
+            if url == "https://subhd.tv/a/uhC1c2":
+                return DETAIL_EPISODE
+            if url == "https://subhd.tv/down/uhC1c2":
+                return DOWN_PAGE_EPISODE
+            return rar_body
+
+        def post_stub(url, payload, timeout=15, referer=None):
+            del timeout, referer, payload
+            if url.endswith("prepare-download"):
+                return API_PREPARE
+            return API_DOWN
+
+        provider._http_get = get_stub
+        provider._http_post_json = post_stub
+        result = provider.download(
+            dict(PAYLOAD, season="2", episode=[3, 4]),
+            {"alpha3": "zho"},
+            {},
+        )
+        self.assertEqual(result["season"], 2)
+        self.assertEqual(result["episode"], 3)
+
+    def test_archive_member_excludes_forced_and_backslash_hidden_and_multi_episode_queries(self):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as archive:
+            archive.writestr("__MACOSX\\._show.s01e01.srt", b"junk")
+            archive.writestr("sub\\.hidden.srt", b"junk")
+            archive.writestr("Show.S01E01.forced.srt", b"forced")
+            archive.writestr("Show.S01E01.sub", b"{1}{2}ok")
+        selected = self.mod._select_archive_member(
+            buf.getvalue(),
+            language={"alpha3": "eng", "forced": False},
+            episode=[1, 2],
+            season=1,
+        )
+        self.assertEqual(selected, "Show.S01E01.sub")
+
+        self.assertEqual(
+            self.mod.build_queries({"kind": "episode", "series": "Chernobyl", "season": 1, "episode": [1, 2]}),
+            ["Chernobyl S01E01", "Chernobyl"],
+        )
+        self.mod._sleep({"request_delay_ms": "0"})
+        with self.assertRaisesRegex(ValueError, "origin mismatch"):
+            self.mod.SubHDProvider().download(
+                dict(PAYLOAD, detail_url="https://evil.invalid/a/uhC1c2"),
+                {"alpha3": "zho"},
+                {},
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

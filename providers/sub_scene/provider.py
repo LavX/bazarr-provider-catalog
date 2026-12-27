@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import re
+import stat
 import time
 import urllib.error
 import urllib.parse
@@ -37,6 +38,9 @@ USER_AGENT = (
 )
 DEFAULT_FLARESOLVERR_TIMEOUT_MS = 25000
 MAX_FLARESOLVERR_TIMEOUT_MS = 25000
+MAX_FLARESOLVERR_BYTES = 8 * 1024 * 1024
+MAX_ZIP_MEMBER_BYTES = 16 * 1024 * 1024
+MAX_ZIP_TOTAL_BYTES = 32 * 1024 * 1024
 CLOUDFLARE_STATUS_CODES = {403, 429, 503}
 CLOUDFLARE_BODY_MARKERS = (
     "just a moment",
@@ -318,12 +322,20 @@ class SubsceneDetailParser(HTMLParser):
         elif tag == "a" and self.in_link:
             self.in_link = False
             self.current_row["url"] = self.current_href
-        elif tag == "td" and self.in_hi_cell:
-            self.in_hi_cell = False
-            if "hi" not in self.current_row:
-                self.current_row["hi"] = False
+        elif tag == "td":
+            if self.in_language_cell:
+                self.in_language_cell = False
+            if self.in_hi_cell:
+                self.in_hi_cell = False
+                if "hi" not in self.current_row:
+                    self.current_row["hi"] = False
         elif tag == "tr" and self.in_row:
             self.in_row = False
+            self.in_language_cell = False
+            self.in_language_span = False
+            self.in_release_span = False
+            self.in_link = False
+            self.in_hi_cell = False
             if self.current_row.get("url") and self.current_row.get("language"):
                 self.subtitles.append(self.current_row)
         elif tag == "tbody":
@@ -378,9 +390,18 @@ class SubsceneSubtitleParser(HTMLParser):
             text = data.strip()
             if text and text not in ["Release Info:", ""]:
                 self.release_info.append(text)
-        elif "Hearing Impaired:" in self.current_text:
-            if "Yes" in data:
-                self.hearing_impaired = True
+        else:
+            if "hearing impaired:" in data.lower():
+                self.current_text = data
+                if "yes" in data.lower():
+                    self.hearing_impaired = True
+                    self.current_text = ""
+            elif "hearing impaired:" in self.current_text.lower():
+                text = data.strip()
+                if text:
+                    if "yes" in text.lower():
+                        self.hearing_impaired = True
+                    self.current_text = ""
 
     def handle_endtag(self, tag):
         if tag == "div" and self.in_download_div:
@@ -728,12 +749,56 @@ def _store_flaresolverr_solution(state, solution):
             cookies[name] = value
 
 
+def _require_subscene_url(url):
+    raw = str(url or "")
+    parsed = urllib.parse.urlsplit(raw)
+    if parsed.scheme.lower() != "https" or parsed.username is not None or parsed.password is not None:
+        raise ValueError("sub_scene URL must use https://sub-scene.com")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("sub_scene URL must use https://sub-scene.com") from exc
+    host = (parsed.hostname or "").lower()
+    if port not in (None, 443) or (host != "sub-scene.com" and not host.endswith(".sub-scene.com")):
+        raise ValueError("sub_scene URL must use https://sub-scene.com")
+    return raw
+
+
+def _delay_ms_value(value):
+    if isinstance(value, bool):
+        return 0
+    try:
+        parsed = int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+    return max(0, min(parsed, 5000))
+
+
+def _non_negative_int(value):
+    if value is None or value == "" or isinstance(value, bool):
+        return None
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            parsed = _non_negative_int(item)
+            if parsed is not None:
+                return parsed
+        return None
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed >= 0 else None
+
+
 def _flaresolverr_get(url, timeout=30, config=None, state=None):
     endpoint = _flaresolverr_url(config)
     if not endpoint:
         raise CloudflareBlockedError(
             "sub_scene hit a Cloudflare challenge and no FlareSolverr URL is configured"
         )
+    parsed_ep = urllib.parse.urlsplit(endpoint)
+    if parsed_ep.scheme.lower() not in {"http", "https"} or not parsed_ep.hostname:
+        raise CloudflareBlockedError("sub_scene FlareSolverr URL must use http:// or https://")
 
     timeout_ms = _flaresolverr_timeout_ms(config)
     payload = {
@@ -762,8 +827,14 @@ def _flaresolverr_get(url, timeout=30, config=None, state=None):
             request,
             timeout=_flaresolverr_http_timeout_seconds(timeout, timeout_ms),
         ) as response:
-            response_body = response.read()
+            response_body = response.read(MAX_FLARESOLVERR_BYTES + 1)
+            if len(response_body) > MAX_FLARESOLVERR_BYTES:
+                raise CloudflareBlockedError("sub_scene FlareSolverr response exceeded size limit")
     except Exception as exc:
+        if isinstance(exc, urllib.error.HTTPError):
+            exc.close()
+        if isinstance(exc, CloudflareBlockedError):
+            raise
         raise CloudflareBlockedError(f"sub_scene FlareSolverr request failed: {exc}") from exc
 
     try:
@@ -795,6 +866,7 @@ def _flaresolverr_get(url, timeout=30, config=None, state=None):
 
 def _http_get(url, timeout=30, config=None, state=None, referer=None):
     """Make HTTP GET request with ai-cloudscraper and optional FlareSolverr fallback."""
+    url = _require_subscene_url(url)
     state = state if state is not None else {}
     config = config or {}
     try:
@@ -871,8 +943,9 @@ def _build_search_queries(video):
 
 def _search_subscene(query, delay_ms=0, config=None, state=None):
     """Search subscene.best and return results."""
-    if delay_ms > 0:
-        time.sleep(delay_ms / 1000.0)
+    delay = _delay_ms_value(delay_ms)
+    if delay > 0:
+        time.sleep(delay / 1000.0)
     
     encoded_query = urllib.parse.quote(query)
     url = f"{BASE_URL}/search?query={encoded_query}"
@@ -885,10 +958,11 @@ def _search_subscene(query, delay_ms=0, config=None, state=None):
 
 def _get_detail_page(url, delay_ms=0, config=None, state=None):
     """Fetch and parse detail page."""
-    if delay_ms > 0:
-        time.sleep(delay_ms / 1000.0)
+    delay = _delay_ms_value(delay_ms)
+    if delay > 0:
+        time.sleep(delay / 1000.0)
     
-    full_url = f"{BASE_URL}{url}" if url.startswith("/") else url
+    full_url = _require_subscene_url(f"{BASE_URL}{url}" if str(url).startswith("/") else url)
     
     try:
         html = _http_get(full_url, config=config, state=state)
@@ -904,10 +978,11 @@ def _get_detail_page(url, delay_ms=0, config=None, state=None):
 
 def _get_subtitle_detail(url, delay_ms=0, config=None, state=None):
     """Fetch and parse subtitle detail page."""
-    if delay_ms > 0:
-        time.sleep(delay_ms / 1000.0)
+    delay = _delay_ms_value(delay_ms)
+    if delay > 0:
+        time.sleep(delay / 1000.0)
     
-    full_url = f"{BASE_URL}{url}" if url.startswith("/") else url
+    full_url = _require_subscene_url(f"{BASE_URL}{url}" if str(url).startswith("/") else url)
     
     try:
         html = _http_get(full_url, config=config, state=state)
@@ -946,15 +1021,11 @@ def _select_subtitle_files(srt_files, video):
             return multipart
         return [srt_files[0]]
     
-    try:
-        episode_int = int(episode)
-    except (TypeError, ValueError):
+    episode_int = _non_negative_int(episode)
+    if episode_int is None:
         return [srt_files[0]]
     
-    try:
-        season_int = int(season)
-    except (TypeError, ValueError):
-        season_int = None
+    season_int = _non_negative_int(season)
     
     def score(name):
         base = name.lower()
@@ -1013,7 +1084,14 @@ def _select_subtitle_files(srt_files, video):
 def _is_archive_sidecar(name):
     path = (name or "").replace("\\", "/")
     parts = [part for part in path.split("/") if part]
-    return "__MACOSX" in parts or os.path.basename(path).startswith("._")
+    base = parts[-1] if parts else ""
+    return path.endswith("/") or any(p.lower() == "__macosx" for p in parts) or base.startswith(".")
+
+
+def _is_forced_member(name):
+    base = (name or "").replace("\\", "/").rsplit("/", 1)[-1]
+    stem = os.path.splitext(base)[0].lower()
+    return bool(re.search(r"(?:^|[\W_])forced(?:$|[\W_])", stem))
 
 
 def _is_paired_vobsub_sub(name, names):
@@ -1082,10 +1160,11 @@ def _download_subtitle(download_url, delay_ms=0, video=None, config=None, state=
     extracts or decodes it. Empty/HTML error bodies are rejected; rar/7z bodies (which
     cannot be listed with stdlib) are forwarded with episode so the host picks the member.
     """
-    if delay_ms > 0:
-        time.sleep(delay_ms / 1000.0)
+    delay = _delay_ms_value(delay_ms)
+    if delay > 0:
+        time.sleep(delay / 1000.0)
 
-    full_url = f"{BASE_URL}{download_url}" if download_url.startswith("/") else download_url
+    full_url = _require_subscene_url(f"{BASE_URL}{download_url}" if str(download_url).startswith("/") else download_url)
 
     try:
         body = _http_get(full_url, config=config, state=state)
@@ -1118,12 +1197,16 @@ def _download_subtitle(download_url, delay_ms=0, video=None, config=None, state=
     # also defers to the host here: hand the raw bytes back with episode and let the host
     # pick the member by episode.
     if body.startswith(RAR_SIGNATURE) or body.startswith(SEVEN_ZIP_SIGNATURE):
-        return _archive_payload(body, episode=(video or {}).get("episode"))
+        return _archive_payload(
+            body,
+            episode=_non_negative_int((video or {}).get("episode")),
+            season=_non_negative_int((video or {}).get("season")),
+        )
     return None
 
 
 def _zip_subtitle_members(body):
-    """List the zip with stdlib and return the subtitle members worth selecting."""
+    """List the zip with stdlib and return non-forced subtitle members worth selecting."""
     with zipfile.ZipFile(io.BytesIO(body)) as zf:
         archive_names = zf.namelist()
     return [
@@ -1132,6 +1215,7 @@ def _zip_subtitle_members(body):
         if (
             _subtitle_extension(name)
             and not _is_archive_sidecar(name)
+            and not _is_forced_member(name)
             and not _is_paired_vobsub_sub(name, archive_names)
         )
     ]
@@ -1153,14 +1237,29 @@ def _multipart_zip_content(body, video):
     selected = _select_subtitle_files(subtitle_files, video)
     if len(selected) <= 1:
         return None
+    parts = []
+    total = 0
     with zipfile.ZipFile(io.BytesIO(body)) as zf:
-        content = b"\n\n".join(zf.read(name) for name in selected)
+        for name in selected:
+            info = zf.getinfo(name)
+            if stat.S_ISLNK(info.external_attr >> 16):
+                raise ValueError("sub_scene archive contains a symbolic link")
+            if info.file_size > MAX_ZIP_MEMBER_BYTES or total + info.file_size > MAX_ZIP_TOTAL_BYTES:
+                raise ValueError("sub_scene archive member exceeds size limit")
+            limit = min(MAX_ZIP_MEMBER_BYTES, MAX_ZIP_TOTAL_BYTES - total)
+            with zf.open(info, "r") as handle:
+                chunk = handle.read(limit + 1)
+            if len(chunk) > limit:
+                raise ValueError("sub_scene archive member exceeds size limit")
+            total += len(chunk)
+            parts.append(chunk)
+    content = b"\n\n".join(parts)
     if not content:
         return None
     return _content_payload(content, _subtitle_extension(selected[0]) or "srt")
 
 
-def _archive_payload(body, member=None, episode=None):
+def _archive_payload(body, member=None, episode=None, season=None):
     """Hand the raw archive bytes to the host. No worker-side extraction or encoding."""
     payload = {
         "archive_b64": base64.b64encode(body).decode("ascii"),
@@ -1171,6 +1270,8 @@ def _archive_payload(body, member=None, episode=None):
         payload["member"] = member
     else:
         payload["episode"] = episode
+        if season is not None:
+            payload["season"] = season
     return payload
 
 
@@ -1387,14 +1488,8 @@ def _derive_matches(video, result_title, subtitle):
         if series_tokens and series_tokens.issubset(candidate_tokens):
             matches.append("series")
 
-        try:
-            season = int(video.get("season"))
-        except (TypeError, ValueError):
-            season = None
-        try:
-            episode = int(video.get("episode"))
-        except (TypeError, ValueError):
-            episode = None
+        season = _non_negative_int(video.get("season"))
+        episode = _non_negative_int(video.get("episode"))
 
         release_lower = _coerce_text(release).lower()
         candidate_lower = _coerce_text(candidate_text).lower()
@@ -1470,12 +1565,12 @@ def _calculate_score(video, subtitle):
             score += 10
     
     elif video.get("kind") == "episode":
-        season = video.get("season")
-        episode = video.get("episode")
+        season = _non_negative_int(video.get("season"))
+        episode = _non_negative_int(video.get("episode"))
         
-        if season and episode:
-            s_str = f"s{int(season):02d}"
-            e_str = f"e{int(episode):02d}"
+        if season is not None and episode is not None:
+            s_str = f"s{season:02d}"
+            e_str = f"e{episode:02d}"
             if s_str in release and e_str in release:
                 score += 30
             elif s_str in release:
@@ -1519,7 +1614,7 @@ class SubSceneProvider:
             return []
         
         config = config or {}
-        delay_ms = config.get("request_delay_ms", 0)
+        delay_ms = _delay_ms_value(config.get("request_delay_ms", 0))
         requested_alpha3 = set()
         for lang in languages:
             alpha3 = _alpha3_for(lang)
@@ -1561,13 +1656,14 @@ class SubSceneProvider:
 
                     seen_ids.add(subtitle_id)
 
+                    hi = bool(subtitle.get("hi", False))
                     results.append({
                         "provider": PROVIDER_ID,
                         "id": f"{PROVIDER_ID}_{subtitle_id}",
                         "language": {
                             "alpha3": lang_code,
                             "alpha2": _alpha2_from_alpha3(lang_code),
-                            "hi": False,
+                            "hi": hi,
                             "forced": False,
                         },
                         "release_info": subtitle.get("release", ""),
@@ -1577,8 +1673,8 @@ class SubSceneProvider:
                         "score_without_hash": score,
                         "score_out_of": 100,
                         "hash_verifiable": False,
-                        "hearing_impaired_verifiable": False,
-                        "hearing_impaired": subtitle.get("hi", False),
+                        "hearing_impaired_verifiable": True,
+                        "hearing_impaired": hi,
                         "page_link": f"{BASE_URL}{subtitle_url}" if subtitle_url.startswith("/") else subtitle_url,
                         "display": {
                             "source": "sub-scene.com",
@@ -1606,7 +1702,8 @@ class SubSceneProvider:
             raise ValueError("sub_scene download requires url in provider_payload")
         
         config = config or {}
-        delay_ms = config.get("request_delay_ms", 0)
+        delay_ms = _delay_ms_value(config.get("request_delay_ms", 0))
+        _require_subscene_url(f"{BASE_URL}{subtitle['url']}" if str(subtitle["url"]).startswith("/") else subtitle["url"])
         
         detail = _get_subtitle_detail(subtitle["url"], delay_ms, config, self._http_state)
         if not detail or not detail.get("download_url"):

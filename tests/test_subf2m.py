@@ -1395,5 +1395,75 @@ class SubF2MAlternativeTitleTests(unittest.TestCase):
         )
 
 
+class SubF2MSecurityAndArchiveTests(unittest.TestCase):
+    def setUp(self):
+        self.mod = _load_provider_module()
+
+    def test_redirect_handler_allows_https_isubcdn_and_strips_auth_headers(self):
+        handler = self.mod._SubF2MRedirectHandler()
+        req = self.mod.urllib.request.Request(
+            "https://subf2m.co/subtitles/inception/english/3703203/download",
+            headers={"Cookie": "sid=secret", "Authorization": "Bearer tok", "User-Agent": "ua"},
+        )
+        redirected = handler.redirect_request(
+            req,
+            None,
+            302,
+            "Found",
+            {},
+            "https://isubcdn.com/subtitles/english/2026/inception.zip?md5=abc",
+        )
+        self.assertIsNotNone(redirected)
+        self.assertEqual(redirected.full_url, "https://isubcdn.com/subtitles/english/2026/inception.zip?md5=abc")
+        header_names = {k.lower() for k in redirected.headers} | {k.lower() for k in redirected.unredirected_hdrs}
+        self.assertNotIn("cookie", header_names)
+        self.assertNotIn("authorization", header_names)
+
+        with self.assertRaises(ValueError):
+            handler.redirect_request(req, None, 302, "Found", {}, "http://isubcdn.com/subtitles/inception.zip")
+        with self.assertRaises(ValueError):
+            handler.redirect_request(req, None, 302, "Found", {}, "https://evil.example/subtitles/inception.zip")
+        page_req = self.mod.urllib.request.Request("https://subf2m.co/subtitles/inception/english")
+        with self.assertRaises(ValueError):
+            handler.redirect_request(page_req, None, 302, "Found", {}, "https://isubcdn.com/page")
+
+    def test_select_subtitle_file_filters_sidecars_forced_and_missing_episode(self):
+        names = [
+            "__MACOSX/._Show.S01E01.srt",
+            "sub/.hidden.srt",
+            "Show.S01E01.Forced.srt",
+            "Show.S01E02.srt",
+        ]
+        # Missing episode S01E05 must defer (None), never pin S01E02
+        self.assertIsNone(self.mod.select_subtitle_file(names, {"season": 1, "episode": 5}))
+        # Episode whose only match is forced must raise when forced=False
+        with self.assertRaises(ValueError):
+            self.mod.select_subtitle_file(names, {"season": 1, "episode": 1, "forced": False})
+        # When forced=True it may select the forced member
+        self.assertEqual(
+            self.mod.select_subtitle_file(names, {"season": 1, "episode": 1, "forced": True}),
+            "Show.S01E01.Forced.srt",
+        )
+
+    def test_defer_archive_includes_season(self):
+        rar_body = b"Rar!\x1a\x07\x00" + b"\x00" * 32
+        result = self.mod.build_download_payload(rar_body, {"season": 2, "episode": 7})
+        self.assertEqual(result["season"], 2)
+        self.assertEqual(result["episode"], 7)
+
+    def test_comment_parsing_stays_linear_on_pathological_html(self):
+        blob = b'<div class="comment-col">' * 5000 + b"no paragraph"
+        item = (
+            b'<ul class="scrolllist"><li>Movie.2021.1080p</li></ul>'
+            + blob
+            + b'<a class="download" href="/subtitles/movie/english/123">dl</a>'
+        )
+        t0 = self.mod.time.monotonic()
+        row = self.mod._parse_item(item, "eng", {"kind": "movie"})
+        self.assertLess(self.mod.time.monotonic() - t0, 0.5)
+        self.assertIsNotNone(row)
+        self.assertEqual(row["comment"], "")
+
+
 if __name__ == "__main__":
     unittest.main()
