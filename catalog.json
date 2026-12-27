@@ -137,7 +137,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "49f03965321206389a62c17d277d082c3adb0280f1dec280240d425d235d2857",
+        "bundle_sha256": "32a7da655dfb3a3384f52036865e6444354f7c3eaf988ccf348e6ae63c8bb9b5",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -169,7 +169,7 @@
         "entry_class": "AltyaziDBProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "7aab276e790c13451c72a259844285d51eabc3d80fd2d8d831c81ab6ca791aa9"
+          "provider.py": "33cdd3f3bbfa98e04369b6885b173d6b765a84661bc21816d4cc671fd9d388c5"
         },
         "languages": [
           "eng",
@@ -194,13 +194,13 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.1"
+        "version": "0.1.2"
       }
     },
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "ef581b5cf5ceedb6a0f52543bb51f7f878585446aefdfb9bd56e35415010e40e",
+        "bundle_sha256": "65b316e3435869db8f85603a41a65ba6a4031a6b1cebca71cdba3cdb31490055",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -230,7 +230,7 @@
         "entry_class": "AnimeKalesiProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "571b68b3ceb30071d8527f5b2d187916d6beeca1bb9b4c331e16d77662a9f9e9"
+          "provider.py": "48f30a7becb740f24518b122bd0ac63f544e64010c84c34f29ba862100e16874"
         },
         "languages": [
           "tur"
@@ -251,13 +251,13 @@
         "supported_media": [
           "episode"
         ],
-        "version": "0.1.8"
+        "version": "0.1.9"
       }
     },
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "945a6570b86406f04985f34dcd8a426e911fe5cd46ab23df9b72ba279c935b08",
+        "bundle_sha256": "90b236d4a5d200418633e212f2482966064919f4f8694cc4a609704fed143eeb",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -275,11 +275,11 @@
         "dependencies": {
           "requirements": []
         },
-        "description": "Scrapes AnimeSub.info for Polish anime movie and episode subtitles. Direct subtitle files and ZIP packages are supported.",
+        "description": "Uses the public AnimeSub.info HTTPS JSON API for Polish anime movie and episode subtitles. Direct subtitle files and ZIP packages are supported.",
         "entry_class": "AnimeSubInfoProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "8fade1a79302e9ec2faa9ca3a8a15140827b3a169e4b3525b7673ae3a73f47ae"
+          "provider.py": "d2d23515be04c54c0fd94f5d0a3ee93ee8f53fa8e9f6996178f98952f680aec3"
         },
         "languages": [
           "pol"
@@ -301,13 +301,13 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.5"
+        "version": "0.1.6"
       }
     },
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "764d1ceb71db13f00222253bce18122a037d0cf405673ad7de5dacef8764ddb4",
+        "bundle_sha256": "356903e57e2b2d24fa058049d013ee678178474563206977b51015548136e881",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -345,7 +345,7 @@
         "entry_class": "AnimeToshoProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "0928a4fae3d7230f25c41bb5229864f5d8c386cff45a863a487943534ab27607"
+          "provider.py": "1280bd65743b427d0b29a352410baa52618c28568140cee529d328df78312885"
         },
         "languages": [
           "ara",
@@ -382,13 +382,13 @@
         "supported_media": [
           "episode"
         ],
-        "version": "0.1.8"
+        "version": "0.1.9"
       }
     },
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "cc09a2203d94b5860e069f674b2d0bbb924b047e90552c3f035ed0e42b68582f",
+        "bundle_sha256": "f2e0395f4d4745217feb5fd4812f20981c67988dc2ad58d15e946cb0b027d250",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -418,7 +418,7 @@
         "entry_class": "AnimeToshoXYZProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "48ee3f1fc655b41e25945c76df5987d816f70393ea55fecd5b644a0755ca8e4b"
+          "provider.py": "056e698f36258200cadac37fc9929efbddfde5edd7dfb07b0db29400da39cfdf"
         },
         "languages": [
           "ara",
@@ -467,7 +467,7 @@
         "supported_media": [
           "episode"
         ],
-        "version": "0.1.4"
+        "version": "0.1.5"
       }
     },
     {
@@ -1429,7 +1429,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "37a35bb2de1d00870a203a848473b74e562da219fc2cc86ba7cf4c976bb13042",
+        "bundle_sha256": "b4534963b9364046f6e16f9db7e1734efcabdefbb20f4397277515765581423f",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -1464,7 +1464,7 @@
         "entry_class": "BSPlayerProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "cc274b5a8c161423871fbb46e47b0ae2e1b3684cd9fa1026f6526962a9add22b"
+          "provider.py": "730a2bb5486c4582369b25ebc95ee6408dae39753dc931ed794c258aa25500a1"
         },
         "languages": [
           "ara",
@@ -1508,7 +1508,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.2"
+        "version": "0.1.3"
       }
     },
     {
@@ -1965,7 +1965,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "1cb0ff5adc84875b19bb3652235368a1f82f19671f7f7311b3914dcccc2fe53a",
+        "bundle_sha256": "d03119a96d9660105b355de4e81f5b3126ba731be9632fbf54e755f14287a78a",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -1995,7 +1995,7 @@
         "entry_class": "FansubsProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "627284226c6910a0fceb969a18a4cd55ecb635b5c0304a49214f8eef55906643"
+          "provider.py": "7143e273385b39e9a6f7e94931f4a826c353c1113b409f57ec4bd5c91b544b60"
         },
         "languages": [
           "rus"
@@ -2017,13 +2017,13 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.9"
+        "version": "0.1.10"
       }
     },
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "bc69594eb2ca45da38ea3da1109a86964213fb177018a26ff3eef54b72910c43",
+        "bundle_sha256": "fa13221633570ece0493cf87d9344a8158d3e390f52a49db221e4b8533f5ad3b",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -2053,7 +2053,7 @@
         "entry_class": "SubvaultProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "11c8a7d41dcd9cdfe54c7f796ed419ec57d39147bf8757df28897106619ba8dd"
+          "provider.py": "f852916766b7aeb292ec34b59f491311fe06c46c2cd8aba80ff300bee2fd58df"
         },
         "languages": [
           "ara",
@@ -2119,7 +2119,7 @@
         "supported_media": [
           "episode"
         ],
-        "version": "0.2.1"
+        "version": "0.2.2"
       }
     },
     {
@@ -2352,7 +2352,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "7fb2198c060b83c9cb6545c862ca0346f28928cdc3a782592b3309038280a071",
+        "bundle_sha256": "33257b84783514767e0a6eb4a0685570c6fd9533ec4eac1808b1afcda2de4067",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -2390,7 +2390,7 @@
         "entry_class": "HDBitsProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "2cfe31738b98be429fcece9ccc92820ffb90685eaa9758e0d2dcb436889eb1ca"
+          "provider.py": "b3db860825afaff9a0601cc22274d62c5d88cdc314946dede6fd07bb81780889"
         },
         "languages": [
           "aar",
@@ -2409,7 +2409,6 @@
           "bam",
           "bel",
           "ben",
-          "bih",
           "bis",
           "bod",
           "bos",
@@ -2596,7 +2595,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.8"
+        "version": "0.1.9"
       }
     },
     {
@@ -2731,7 +2730,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "8cf3a8b0060d42c114014d7b5a64b43e3bf4d4f6c1ab43c5de4f4b87a9139aca",
+        "bundle_sha256": "9eaf76cd85f8351963629a842965925460bbed013d146541d90ab860a707529d",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -2816,7 +2815,7 @@
         "entry_class": "JimakuProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "017f852a8fad8d854799dea4ac3b4870f5d8240881bf3103194239f8ffd0d827"
+          "provider.py": "9fe8809d72a2b848678c0899b418d59b96c3c121c092c677cd15904e1a6a69a9"
         },
         "languages": [
           "jpn"
@@ -2840,7 +2839,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.6"
+        "version": "0.1.7"
       }
     },
     {
@@ -2989,7 +2988,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "76bb4d46f997daa93287eb31b5c8b083556f4046be6d821c07619c54553abff6",
+        "bundle_sha256": "911be1e9fe4a45df7a173acc8450a16d0e9430b0b60bf0eaab3ec99bee119116",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -3021,7 +3020,7 @@
         "entry_class": "KtuvitProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "55824c672ce035c7bcbbc28b8947a84a382d0f3d31aeb98375be4a995116a8d9"
+          "provider.py": "c57a9c4bb950783ded5efe90d27ca4f872f917f9dc277b24a95afb2a13038126"
         },
         "languages": [
           "heb"
@@ -3046,7 +3045,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.5"
+        "version": "0.1.6"
       }
     },
     {

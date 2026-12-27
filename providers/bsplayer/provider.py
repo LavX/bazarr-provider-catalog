@@ -4,6 +4,7 @@ import base64
 import gzip
 import hashlib
 import html
+import io
 import os
 import re
 import socket
@@ -18,6 +19,8 @@ SOAP_NAMESPACE = "http://api.bsplayer-subtitles.com/v1.php"
 USER_AGENT = "BSPlayer/2.x (1022.12360)"
 DOWNLOAD_USER_AGENT = "Mozilla/4.0 (compatible; Synapse)"
 DEFAULT_TIMEOUT_SECONDS = 12
+MAX_HTTP_BYTES = 16 * 1024 * 1024
+MAX_DECOMPRESSED_BYTES = 16 * 1024 * 1024
 RETRY_MAX_ATTEMPTS = 3
 RETRY_BACKOFF_SECONDS = 0.5
 RETRY_BACKOFF_CAP_SECONDS = 8
@@ -228,7 +231,7 @@ class _BSPlayerRedirectHandler(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, resolved)
 
 
-def _urlopen_read(request, timeout, allowed_hosts=None):
+def _urlopen_read(request, timeout, allowed_hosts=None, max_bytes=MAX_HTTP_BYTES):
     """Open ``request`` and read the body, retrying transient transport errors.
 
     Wraps urllib with a bounded retry loop (RETRY_MAX_ATTEMPTS total). Only
@@ -242,13 +245,18 @@ def _urlopen_read(request, timeout, allowed_hosts=None):
     for attempt in range(1, RETRY_MAX_ATTEMPTS + 1):
         try:
             with opener.open(request, timeout=timeout) as response:
-                return response.read()
+                data = response.read(max_bytes + 1)
+            if len(data) > max_bytes:
+                raise ValueError("BSPlayer response exceeded size limit")
+            return data
         except Exception as exc:  # noqa: BLE001 - re-raised below if not retryable
             status = _retry_status_for_error(exc)
             if status is None or attempt >= RETRY_MAX_ATTEMPTS:
                 raise
             last_exc = exc
             retry_after = _retry_after_seconds(exc) if status == 429 else None
+            if isinstance(exc, urllib.error.HTTPError):
+                exc.close()
             delay = retry_after if retry_after is not None else _backoff_seconds(attempt)
             if delay > 0:
                 time.sleep(delay)
@@ -277,6 +285,8 @@ class BSPlayerApiClient:
                 body = self._post(url, func_name, params)
             except OSError as exc:
                 errors.append(str(exc))
+                if isinstance(exc, urllib.error.HTTPError):
+                    exc.close()
                 continue
             self.api_url = url
             return body
@@ -435,7 +445,12 @@ def parse_search_response(body):
 def bsplayer_language_code(language):
     payload = _language_payload(language)
     alpha3 = str(payload.get("alpha3") or "").lower()
-    country = str(payload.get("country") or payload.get("region") or "").upper()
+    country = str(
+        payload.get("country_alpha2")
+        or payload.get("country")
+        or payload.get("region")
+        or ""
+    ).upper()
     alpha2 = str(payload.get("alpha2") or "").lower()
     if alpha3 == "por" and (country == "BR" or alpha2 in {"pb", "pt-br", "pt_br"}):
         return "pob"
@@ -452,6 +467,8 @@ def _language_payload(language):
         alpha3 = _alpha2_to_alpha3(str(payload["alpha2"]).lower())
     payload["alpha3"] = alpha3
     payload.setdefault("alpha2", ALPHA3_TO_ALPHA2.get(alpha3))
+    if not payload.get("country_alpha2") and payload.get("country"):
+        payload["country_alpha2"] = str(payload.pop("country")).upper()
     payload.setdefault("hi", False)
     payload.setdefault("forced", False)
     return payload
@@ -518,7 +535,11 @@ def _download_response(content, fmt):
 
 def _decode_download(body):
     if body.startswith(b"\x1f\x8b"):
-        return gzip.decompress(body)
+        with gzip.GzipFile(fileobj=io.BytesIO(body)) as stream:
+            unpacked = stream.read(MAX_DECOMPRESSED_BYTES + 1)
+        if len(unpacked) > MAX_DECOMPRESSED_BYTES:
+            raise ValueError("BSPlayer decompressed subtitle exceeded size limit")
+        return unpacked
     return body
 
 
@@ -588,7 +609,7 @@ class BSPlayerProvider:
         return [
             _candidate(item, video, _language_for_result(item["language_code"], languages))
             for item in items
-            if item["language_code"] in requested
+            if str(item["language_code"]).lower() in requested
         ]
 
     def download(self, provider_payload, language, config):
@@ -626,7 +647,7 @@ def _language_for_result(language_code, requested_languages):
     alpha3 = BSPLAYER_TO_ALPHA3.get(target, target)
     payload = {"alpha3": alpha3, "alpha2": ALPHA3_TO_ALPHA2.get(alpha3), "hi": False, "forced": False}
     if target == "pob":
-        payload["country"] = "BR"
+        payload["country_alpha2"] = "BR"
     return payload
 
 

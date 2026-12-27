@@ -475,6 +475,8 @@ class KtuvitTransportRetryTests(unittest.TestCase):
 
     def _install_urlopen(self, outcomes):
         calls = {"count": 0}
+        self._orig_build_opener = self.mod.urllib.request.build_opener
+        self.addCleanup(setattr, self.mod.urllib.request, "build_opener", self._orig_build_opener)
 
         class _Resp:
             def __init__(self, status, body):
@@ -488,19 +490,22 @@ class KtuvitTransportRetryTests(unittest.TestCase):
             def __exit__(self, *args):
                 return False
 
-            def read(self):
-                return self._body
+            def read(self, size=-1):
+                if size is None or size < 0:
+                    return self._body
+                return self._body[:size]
 
-        def fake_urlopen(request, timeout=None):
-            del request, timeout
-            index = calls["count"]
-            calls["count"] += 1
-            outcome = outcomes[index]
-            if isinstance(outcome, Exception):
-                raise outcome
-            return _Resp(outcome[0], outcome[1])
+        class _Opener:
+            def open(self, request, timeout=None):
+                del request, timeout
+                index = calls["count"]
+                calls["count"] += 1
+                outcome = outcomes[index]
+                if isinstance(outcome, Exception):
+                    raise outcome
+                return _Resp(outcome[0], outcome[1])
 
-        self.mod.urllib.request.urlopen = fake_urlopen
+        self.mod.urllib.request.build_opener = lambda *_handlers: _Opener()
         return calls
 
     def test_url_error_is_retried_then_succeeds(self):
@@ -513,7 +518,7 @@ class KtuvitTransportRetryTests(unittest.TestCase):
             ]
         )
 
-        response = self.mod._http_request("GET", "https://example.test/", {}, {})
+        response = self.mod._http_request("GET", "https://www.ktuvit.me/", {}, {})
 
         self.assertEqual(response.status, 200)
         self.assertEqual(response.body, b"ok")
@@ -529,7 +534,7 @@ class KtuvitTransportRetryTests(unittest.TestCase):
             ]
         )
 
-        response = self.mod._http_request("GET", "https://example.test/", {}, {})
+        response = self.mod._http_request("GET", "https://www.ktuvit.me/", {}, {})
 
         self.assertEqual(response.body, b"recovered")
         self.assertEqual(calls["count"], 3)
@@ -540,12 +545,12 @@ class KtuvitTransportRetryTests(unittest.TestCase):
 
         calls = self._install_urlopen(
             [
-                urllib.error.HTTPError("https://example.test/", 503, "Service Unavailable", {}, None),
+                urllib.error.HTTPError("https://www.ktuvit.me/", 503, "Service Unavailable", {}, None),
                 (200, b"after-503"),
             ]
         )
 
-        response = self.mod._http_request("GET", "https://example.test/", {}, {})
+        response = self.mod._http_request("GET", "https://www.ktuvit.me/", {}, {})
 
         self.assertEqual(response.status, 200)
         self.assertEqual(response.body, b"after-503")
@@ -557,7 +562,7 @@ class KtuvitTransportRetryTests(unittest.TestCase):
         import urllib.error
 
         error = urllib.error.HTTPError(
-            "https://example.test/",
+            "https://www.ktuvit.me/",
             429,
             "Too Many Requests",
             {"Retry-After": "3"},
@@ -565,7 +570,7 @@ class KtuvitTransportRetryTests(unittest.TestCase):
         )
         self._install_urlopen([error, (200, b"after-429")])
 
-        response = self.mod._http_request("GET", "https://example.test/", {}, {})
+        response = self.mod._http_request("GET", "https://www.ktuvit.me/", {}, {})
 
         self.assertEqual(response.body, b"after-429")
         self.assertEqual(self.sleeps, [3.0])
@@ -575,12 +580,12 @@ class KtuvitTransportRetryTests(unittest.TestCase):
 
         calls = self._install_urlopen(
             [
-                urllib.error.HTTPError("https://example.test/", 404, "Not Found", {}, None),
+                urllib.error.HTTPError("https://www.ktuvit.me/", 404, "Not Found", {}, None),
                 (200, b"should-not-reach"),
             ]
         )
 
-        response = self.mod._http_request("GET", "https://example.test/", {}, {})
+        response = self.mod._http_request("GET", "https://www.ktuvit.me/", {}, {})
 
         self.assertEqual(response.status, 404)
         self.assertEqual(calls["count"], 1)
@@ -598,7 +603,7 @@ class KtuvitTransportRetryTests(unittest.TestCase):
         )
 
         with self.assertRaisesRegex(RuntimeError, "Ktuvit request failed"):
-            self.mod._http_request("GET", "https://example.test/", {}, {})
+            self.mod._http_request("GET", "https://www.ktuvit.me/", {}, {})
 
         self.assertEqual(calls["count"], self.mod.RETRY_MAX_ATTEMPTS)
         self.assertEqual(len(self.sleeps), self.mod.RETRY_MAX_ATTEMPTS - 1)
@@ -608,16 +613,68 @@ class KtuvitTransportRetryTests(unittest.TestCase):
 
         def make_503():
             return urllib.error.HTTPError(
-                "https://example.test/", 503, "Service Unavailable", {}, None
+                "https://www.ktuvit.me/", 503, "Service Unavailable", {}, None
             )
 
         calls = self._install_urlopen([make_503(), make_503(), make_503()])
 
-        response = self.mod._http_request("GET", "https://example.test/", {}, {})
+        response = self.mod._http_request("GET", "https://www.ktuvit.me/", {}, {})
 
         self.assertEqual(response.status, 503)
         self.assertEqual(calls["count"], self.mod.RETRY_MAX_ATTEMPTS)
         self.assertEqual(len(self.sleeps), self.mod.RETRY_MAX_ATTEMPTS - 1)
+
+    def test_url_redirect_guard_cookie_scoping_null_json_episode_validation_and_download_checks(self):
+        import io
+        import urllib.request
+        import zipfile
+
+        with self.assertRaises(ValueError):
+            self.mod._http_request("GET", "https://evil.example/steal", {}, {"Login": "secret"})
+        with self.assertRaises(ValueError):
+            self.mod._http_request("GET", "http://www.ktuvit.me/plain", {}, {"Login": "secret"})
+
+        guard = self.mod._KtuvitRedirectGuard("ktuvit")
+        req = urllib.request.Request("https://www.ktuvit.me/Services/DownloadFile.ashx?DownloadIdentifier=1")
+        with self.assertRaises(ValueError):
+            guard.redirect_request(req, None, 302, "Found", {}, "https://evil.example/steal")
+        with self.assertRaises(ValueError):
+            guard.redirect_request(req, None, 302, "Found", {}, "https://api.tmdb.org/3/movie/1")
+
+        self._install_urlopen([(200, b"x" * 100)])
+        with self.assertRaisesRegex(ValueError, "size limit"):
+            self.mod._http_request("GET", "https://www.ktuvit.me/", {}, {}, max_bytes=32)
+
+        # JSON null safety
+        self.assertEqual(self.mod._parse_d_response(self.mod.HttpResponse(200, b'{"d": null}', {}), "Films", []), [])
+        self.assertEqual(self.mod._parse_d_response(self.mod.HttpResponse(200, b'{"d": "null"}', {}), "Films", []), [])
+        self.assertEqual(
+            self.mod._parse_d_response(self.mod.HttpResponse(200, _json_d({"Films": None}), {}), "Films", []),
+            [],
+        )
+
+        # Invalid season/episode returns [] instead of raising TypeError/ValueError
+        provider = self.mod.KtuvitProvider()
+        self.assertEqual(provider._search_episode_subtitles("SER1", None, 2, {}), [])
+        self.assertEqual(provider._search_episode_subtitles("SER1", "bad", 2, {}), [])
+
+        # Download HTML rejection and archive passthrough
+        provider._authenticated = True
+        provider._cookies = {"Login": "tok"}
+        provider._http_post = lambda *_a, **_k: self.mod.HttpResponse(200, _json_d({"DownloadIdentifier": "D1"}), {})
+        provider._http_get = lambda *_a, **_k: self.mod.HttpResponse(200, b"<!DOCTYPE html><html>login</html>", {})
+        with self.assertRaisesRegex(ValueError, "HTML"):
+            provider.download({"ktuvit_id": "M1", "subtitle_id": "S1"}, {"alpha3": "heb"}, {})
+
+        zbuf = io.BytesIO()
+        with zipfile.ZipFile(zbuf, "w") as zf:
+            zf.writestr("sub.srt", b"1\n00:00:01,000 --> 00:00:02,000\nHi\n")
+        zbytes = zbuf.getvalue()
+        provider._http_get = lambda *_a, **_k: self.mod.HttpResponse(200, zbytes, {})
+        dl_zip = provider.download({"ktuvit_id": "M1", "subtitle_id": "S1", "season": 1, "episode": 2}, {"alpha3": "heb"}, {})
+        self.assertEqual(base64.b64decode(dl_zip["archive_b64"]), zbytes)
+        self.assertEqual(dl_zip["season"], 1)
+        self.assertEqual(dl_zip["episode"], 2)
 
 
 class KtuvitHtmlParsingTests(unittest.TestCase):

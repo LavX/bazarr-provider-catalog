@@ -178,8 +178,8 @@ def _language_payload(language):
     payload.setdefault("alpha2", _ALPHA2.get(alpha3, ""))
     payload["country_alpha2"] = str(payload.get("country_alpha2") or "").upper() or None
     payload["script"] = str(payload.get("script") or "").title() or None
-    payload.setdefault("hi", False)
-    payload.setdefault("forced", False)
+    payload["hi"] = bool(payload.get("hi"))
+    payload["forced"] = bool(payload.get("forced"))
     return payload
 
 
@@ -248,9 +248,9 @@ def _season_pack_for(lowered, season_num):
 # "s01-s03", "s01-03", "seasons 1-3", "season 1-season 3". The endpoints are
 # captured so the caller can ask whether the requested season falls between them.
 _SEASON_RANGE = re.compile(
-    r"(?<![a-z0-9])s(\d{1,4})[^a-z0-9]*(?:-|to)[^a-z0-9]*s?(\d{1,4})(?![a-z0-9])"
-    r"|(?<![a-z0-9])seasons?[^a-z0-9]*(\d{1,4})[^a-z0-9]*(?:-|to)[^a-z0-9]*"
-    r"(?:seasons?[^a-z0-9]*)?(\d{1,4})(?![0-9])"
+    r"(?<![a-z0-9])s(\d{1,4})(?:[\s._]*-[\s._]*|[\s._]+to[\s._]+)s?(\d{1,4})(?![a-z0-9])"
+    r"|(?<![a-z0-9])seasons?[\s._-]{0,3}(\d{1,4})(?:[\s._]*-[\s._]*|[\s._]+to[\s._]+)"
+    r"(?:seasons?[\s._-]{0,3})?(\d{1,4})(?![0-9])"
 )
 
 # A pack of the whole show. It covers the requested season whatever that season
@@ -567,10 +567,22 @@ class SubvaultProvider:
         if not tvdb_id or season is None or episode is None:
             return []
 
+        requested_languages = []
+        for language in languages or []:
+            language_payload = _language_payload(language)
+            if language_payload.get("forced"):
+                continue
+            language_name = subvault_language_name(language_payload)
+            if language_name:
+                requested_languages.append((language_payload, language_name))
+        if not requested_languages:
+            return []
+
         try:
             show_body = self._get_with_locked_retry(show_lookup_url(tvdb_id), config or {})
         except urllib.error.HTTPError as exc:
             if exc.code == 404:
+                exc.close()
                 return []
             raise
         shows = parse_show_lookup(show_body)
@@ -579,11 +591,7 @@ class SubvaultProvider:
 
         results = []
         seen = set()
-        for language in languages or []:
-            language_payload = _language_payload(language)
-            language_name = subvault_language_name(language_payload)
-            if not language_name:
-                continue
+        for language_payload, language_name in requested_languages:
             for show in shows:
                 try:
                     body = self._get_with_locked_retry(
@@ -592,6 +600,7 @@ class SubvaultProvider:
                     )
                 except urllib.error.HTTPError as exc:
                     if exc.code == 404:
+                        exc.close()
                         continue
                     raise
                 for entry in parse_subtitle_results(
@@ -611,6 +620,7 @@ class SubvaultProvider:
     def _result(self, video, language, entry):
         language_payload = _language_payload(language)
         language_payload["hi"] = bool(entry.get("hearing_impaired"))
+        language_payload["forced"] = False
         subtitle_id = entry["subtitle_id"]
         score = compute_score(video, entry)
         language_code = _language_id_suffix(language_payload)

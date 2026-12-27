@@ -1012,5 +1012,90 @@ class GestdownReleaseFormattingTests(unittest.TestCase):
 
         self.assertEqual(seen, ["BazarrProviderHub/1.0"])
 
+    def test_search_skips_forced_requests_and_always_emits_forced_false(self):
+        provider = self.mod.SubvaultProvider()
+        calls = []
+
+        def get_json(url, timeout=30):
+            calls.append(url)
+            if url == "https://api.subvault.tv/shows/external/tvdb/81189":
+                return SHOW_LOOKUP
+            if url == (
+                "https://api.subvault.tv/subtitles/get/"
+                "31ffb6ce-c000-4079-8912-b3f72057baed/1/1/English"
+            ):
+                return SUBTITLES_ENGLISH
+            raise AssertionError(f"unexpected URL: {url}")
+
+        provider._http_get = get_json
+        video = {
+            "kind": "episode",
+            "series": "Breaking Bad",
+            "series_tvdb_id": 81189,
+            "season": 1,
+            "episode": 1,
+        }
+        self.assertEqual(
+            provider.search(video, [{"alpha3": "eng", "forced": True}], {"locked_retry_delay_ms": 0}),
+            [],
+        )
+        self.assertEqual(calls, [])
+
+        results = provider.search(
+            video,
+            [{"alpha3": "eng", "forced": True}, {"alpha3": "eng", "forced": False}],
+            {"locked_retry_delay_ms": 0},
+        )
+        self.assertTrue(results)
+        self.assertTrue(all(item["language"]["forced"] is False for item in results))
+
+    def test_search_closes_404_http_errors(self):
+        provider = self.mod.SubvaultProvider()
+        show_404 = urllib.error.HTTPError(
+            "https://api.subvault.tv/shows/external/tvdb/81189",
+            404,
+            "Not Found",
+            hdrs=None,
+            fp=io.BytesIO(b""),
+        )
+        provider._http_get = lambda url, timeout=30: (_ for _ in ()).throw(show_404)
+        video = {
+            "kind": "episode",
+            "series": "Breaking Bad",
+            "series_tvdb_id": 81189,
+            "season": 1,
+            "episode": 1,
+        }
+        self.assertEqual(provider.search(video, [{"alpha3": "eng"}], {"locked_retry_delay_ms": 0}), [])
+        self.assertTrue(show_404.fp.closed)
+
+        sub_404 = urllib.error.HTTPError(
+            "https://api.subvault.tv/subtitles/get/31ffb6ce-c000-4079-8912-b3f72057baed/1/1/English",
+            404,
+            "Not Found",
+            hdrs=None,
+            fp=io.BytesIO(b""),
+        )
+
+        def show_then_404(url, timeout=30):
+            del timeout
+            if url.endswith("/81189"):
+                return SHOW_LOOKUP
+            raise sub_404
+
+        provider._http_get = show_then_404
+        self.assertEqual(provider.search(video, [{"alpha3": "eng"}], {"locked_retry_delay_ms": 0}), [])
+        self.assertTrue(sub_404.fp.closed)
+
+    def test_season_range_regex_stays_linear_on_adversarial_input(self):
+        import time
+
+        for adversarial in ("s1" + ("-" * 50000) + "x", "season 1" + (" " * 50000) + "x"):
+            start = time.perf_counter()
+            self.assertIsNone(self.mod._SEASON_RANGE.search(adversarial))
+            self.assertFalse(self.mod._names_season(adversarial, 2))
+            self.assertLess(time.perf_counter() - start, 0.1)
+
+
 if __name__ == "__main__":
     unittest.main()

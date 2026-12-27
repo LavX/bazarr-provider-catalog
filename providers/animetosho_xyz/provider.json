@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "cc09a2203d94b5860e069f674b2d0bbb924b047e90552c3f035ed0e42b68582f",
+  "bundle_sha256": "f2e0395f4d4745217feb5fd4812f20981c67988dc2ad58d15e946cb0b027d250",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -30,7 +30,7 @@
   "entry_class": "AnimeToshoXYZProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "48ee3f1fc655b41e25945c76df5987d816f70393ea55fecd5b644a0755ca8e4b"
+    "provider.py": "056e698f36258200cadac37fc9929efbddfde5edd7dfb07b0db29400da39cfdf"
   },
   "languages": [
     "ara",
@@ -79,5 +79,5 @@
   "supported_media": [
     "episode"
   ],
-  "version": "0.1.4"
+  "version": "0.1.5"
 }

@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "37a35bb2de1d00870a203a848473b74e562da219fc2cc86ba7cf4c976bb13042",
+  "bundle_sha256": "b4534963b9364046f6e16f9db7e1734efcabdefbb20f4397277515765581423f",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -35,7 +35,7 @@
   "entry_class": "BSPlayerProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "cc274b5a8c161423871fbb46e47b0ae2e1b3684cd9fa1026f6526962a9add22b"
+    "provider.py": "730a2bb5486c4582369b25ebc95ee6408dae39753dc931ed794c258aa25500a1"
   },
   "languages": [
     "ara",
@@ -79,5 +79,5 @@
     "movie",
     "episode"
   ],
-  "version": "0.1.2"
+  "version": "0.1.3"
 }

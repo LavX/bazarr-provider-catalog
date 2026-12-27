@@ -16,10 +16,11 @@ PROVIDER_ID = "jimaku"
 BASE_URL = "https://jimaku.cc/api"
 USER_AGENT = "BazarrProviderHub"
 HTTP_TIMEOUT_SECONDS = 15
+MAX_HTTP_BYTES = 32 * 1024 * 1024
 RATE_LIMIT_RETRIES = 3
 CORRUPT_FILE_SIZE_THRESHOLD = 500
-ACCEPTED_ARCHIVE_EXTENSIONS = (".zip", ".rar")
-UNHANDLED_ARCHIVE_EXTENSIONS = (".7z",)
+ACCEPTED_ARCHIVE_EXTENSIONS = (".zip", ".rar", ".7z")
+UNHANDLED_ARCHIVE_EXTENSIONS = ()
 SUBTITLE_EXTENSIONS = (".ass", ".srt", ".ssa", ".sub", ".vtt")
 SUPPORTED_ALPHA3 = "jpn"
 SUPPORTED_ALPHA2 = "ja"
@@ -86,13 +87,17 @@ def _query_value(value):
 
 def _tmdb_param(video):
     video = video or {}
-    tmdb_id = video.get("tmdb_id")
+    kind = video.get("kind")
+    tmdb_id = (
+        video.get("series_tmdb_id") or video.get("tmdb_id")
+        if kind == "episode"
+        else video.get("tmdb_id")
+    )
     if not tmdb_id:
         return None
     tmdb_value = str(tmdb_id)
     if tmdb_value.startswith(("movie:", "tv:")):
         return tmdb_value
-    kind = video.get("kind")
     prefix = "movie" if kind == "movie" else "tv"
     return f"{prefix}:{tmdb_value}"
 
@@ -151,7 +156,7 @@ def detect_subtitle_languages(filename):
     while index < len(candidates):
         candidate = candidates[index].lower()
         index += 1
-        if candidate in {"ass", "srt", "ssa", "sub", "vtt", "zip", "rar"}:
+        if candidate in {"ass", "srt", "ssa", "sub", "vtt", "zip", "rar", "7z"}:
             continue
         if len(candidate) == 4:
             candidates.append(candidate[:2])
@@ -454,7 +459,7 @@ class JimakuProvider:
             raise RuntimeError(f"jimaku API returned error: {data.get('error')}")
         return data
 
-    def _http_get(self, url, config=None, api=False):
+    def _http_get(self, url, config=None, api=False, max_bytes=MAX_HTTP_BYTES):
         api_key = _require_config(config)
         full_url = urllib.parse.urljoin(f"{BASE_URL}/", url) if api else url
         full_url = _require_jimaku_url(full_url)
@@ -468,13 +473,21 @@ class JimakuProvider:
         for attempt in range(RATE_LIMIT_RETRIES):
             try:
                 with opener.open(request, timeout=HTTP_TIMEOUT_SECONDS) as response:
-                    return response.read()
+                    try:
+                        data = response.read(max_bytes + 1)
+                    except TypeError:
+                        data = response.read()
+                if len(data) > max_bytes:
+                    raise ValueError("jimaku response exceeded size limit")
+                return data
             except urllib.error.HTTPError as error:
                 if error.code == 429 and attempt < RATE_LIMIT_RETRIES - 1:
                     delay = _rate_limit_delay(error)
+                    error.close()
                     time.sleep(delay)
                     continue
                 if error.code == 401:
+                    error.close()
                     raise PermissionError("jimaku API key is unauthorized") from error
                 raise
         raise RuntimeError("jimaku rate limit retry loop exited unexpectedly")
@@ -518,7 +531,12 @@ class _JimakuRedirectHandler(urllib.request.HTTPRedirectHandler):
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
-        _require_jimaku_url(resolved)
+        try:
+            _require_jimaku_url(resolved)
+        except ValueError:
+            if fp is not None:
+                fp.close()
+            raise
         redirected = super().redirect_request(req, fp, code, msg, headers, resolved)
         if redirected is not None and (
             not _is_jimaku_api_url(resolved)
@@ -580,13 +598,18 @@ def _download_payload(body, payload):
         if member is not None:
             archive["member"] = member
         else:
-            archive["episode"] = payload.get("episode")
+            episode = _safe_int(payload.get("episode"))
+            if episode is None or episode < 0:
+                episode = _safe_int((payload.get("video") or {}).get("episode"))
+            archive["episode"] = episode if episode is not None and episode >= 0 else None
         return archive
     # Direct, non-archive subtitle body.
     return _content_payload(body, _format_from_filename(payload.get("filename")))
 
 
 def _safe_int(value):
+    if isinstance(value, bool):
+        return None
     try:
         return int(value)
     except (TypeError, ValueError):
@@ -644,32 +667,45 @@ def _member_carries_episode_markers(names, season):
 def _select_zip_member(body, payload):
     # Pin the lone zip member that matches the requested season+episode. Listing only, no
     # extraction or decoding: the host reads the named member (an exact namelist match that
-    # hard-fails on mismatch) and runs chardet. Returns None for rar (not stdlib-listable),
-    # a single subtitle member (nothing to disambiguate), or when no confident unique match
-    # exists, so the caller falls back to host-side episode selection.
+    # hard-fails on mismatch) and runs chardet. Returns None for rar/7z (not stdlib-listable),
+    # a single non-forced subtitle member (nothing to disambiguate), or when no confident unique
+    # match exists, so the caller falls back to host-side episode selection.
     payload = payload or {}
-    if _is_rar_archive(body) or not zipfile.is_zipfile(io.BytesIO(body or b"")):
+    if _is_rar_archive(body) or _is_7z_archive(body) or not zipfile.is_zipfile(io.BytesIO(body or b"")):
         return None
     with zipfile.ZipFile(io.BytesIO(body)) as archive:
-        members = [
+        all_subs = [
             name
             for name in archive.namelist()
             if not name.endswith("/")
             and _subtitle_extension(name)
-            and not name.rsplit("/", 1)[-1].startswith(".")
+            and "__MACOSX" not in name.replace("\\", "/").split("/")
+            and not name.replace("\\", "/").rsplit("/", 1)[-1].startswith(".")
         ]
-    if len(members) < 2:
-        return None  # a lone member: the host's episode pick already lands here
+    excluded_forced = [name for name in all_subs if "forced" in _tokens(name)]
+    members = [name for name in all_subs if "forced" not in _tokens(name)]
+    if all_subs and not members:
+        raise ValueError("jimaku archive contains only forced subtitle members")
     video = payload.get("video") or {}
     season = _safe_int(video.get("season"))
     episode = _safe_int(payload.get("episode"))
-    if episode is None:
+    if episode is None or episode < 0:
         episode = _safe_int(video.get("episode"))
-    if episode is None:
-        return None  # no episode to disambiguate (movie pack); defer to the host
+    if episode is not None and episode < 0:
+        episode = None
+    if len(members) == 1:
+        if excluded_forced:
+            if episode is None or _member_has_episode(members[0], season, episode) or not _member_carries_episode_markers(members, season):
+                return members[0]
+            raise ValueError("jimaku archive carries no non-forced subtitle for requested episode")
+        return None  # a lone non-forced member: the host's episode pick already lands here
+    if len(members) < 2 or episode is None:
+        return None
     matches = [name for name in members if _member_has_episode(name, season, episode)]
     if len(matches) == 1:
         return matches[0]
+    if not matches and any(_member_has_episode(name, season, episode) for name in excluded_forced):
+        raise ValueError("jimaku archive carries only a forced subtitle for requested episode")
     if not matches and _member_carries_episode_markers(members, season):
         # The pack carries episode markers but not the requested one: pinning a wrong
         # member would hard-fail the host download, so defer to episode selection.
@@ -680,7 +716,11 @@ def _select_zip_member(body, payload):
 
 
 def _is_archive_body(body):
-    return _is_rar_archive(body) or zipfile.is_zipfile(io.BytesIO(body or b""))
+    return _is_rar_archive(body) or _is_7z_archive(body) or zipfile.is_zipfile(io.BytesIO(body or b""))
+
+
+def _is_7z_archive(body):
+    return bool(body) and body.startswith(b"7z\xbc\xaf\x27\x1c")
 
 
 def _is_rar_archive(body):

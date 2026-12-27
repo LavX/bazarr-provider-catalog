@@ -20,9 +20,10 @@ import ua_generator
 from ua_generator.options import Options
 
 PROVIDER_ID = "animekalesi"
-BASE_URL = "https://www.animekalesi.com"
+BASE_URL = "https://animekalesi.com"
 SERIES_INDEX_URL = f"{BASE_URL}/tum-anime-serileri.html"
 HTTP_TIMEOUT_SECONDS = 15
+MAX_HTTP_BYTES = 16 * 1024 * 1024
 HTTP_RETRIES = 2
 RETRY_BACKOFF_SECONDS = 0.5
 RETRY_BACKOFF_CAP_SECONDS = 8.0
@@ -30,7 +31,9 @@ RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 SUPPORTED_LANGUAGES = {"tur": "tr"}
 ALPHA2_TO_ALPHA3 = {value: key for key, value in SUPPORTED_LANGUAGES.items()}
 SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".vtt")
-SUPPORTED_FILE_EXTENSIONS = SUBTITLE_EXTENSIONS + (".zip",)
+SUPPORTED_FILE_EXTENSIONS = SUBTITLE_EXTENSIONS + (".zip", ".rar", ".7z")
+_DOWNLOAD_HREF_RE = re.compile(r"(?:^|/)sa-\d+", re.I)
+_UPLOADER_LABEL_RE = re.compile(r"altyaz[ıi]\s*/\s*[çc]eviri\s*:?", re.I)
 
 _NON_ALNUM_RE = re.compile(r"[\W_]+", re.UNICODE)
 _SEASON_RE = re.compile(r"\b(\d{1,2})\s*sezon\b", re.I)
@@ -79,6 +82,20 @@ def parse_series_index(body):
         if not title:
             continue
         rows.append({"title": title, "url": _absolute_url(href)})
+    if not rows:
+        seen = set()
+        for link in _links_inside(body, "ul", "namelist", attr="class"):
+            href = link.get("href") or ""
+            if "anime_tanitim-" not in href:
+                continue
+            title = _series_title(link)
+            if not title:
+                continue
+            url = _absolute_url(href)
+            if url in seen:
+                continue
+            seen.add(url)
+            rows.append({"title": title, "url": url})
     return rows
 
 
@@ -104,7 +121,11 @@ def subtitle_listing_url(series_url):
     url = _absolute_url(series_url)
     parts = urllib.parse.urlsplit(url)
     path_parts = parts.path.rsplit("/", 1)
-    basename = path_parts[-1].replace("bolumler-", "altyazib-", 1)
+    basename = path_parts[-1]
+    if "anime_tanitim-" in basename:
+        basename = basename.replace("anime_tanitim-", "bolumler-", 1)
+    else:
+        basename = basename.replace("bolumler-", "altyazib-", 1)
     path = f"{path_parts[0]}/{basename}" if len(path_parts) == 2 and path_parts[0] else f"/{basename}"
     return urllib.parse.urlunsplit((parts.scheme, parts.netloc, path, parts.query, parts.fragment))
 
@@ -130,6 +151,23 @@ def parse_subtitle_listing(body):
                 "url": _absolute_url(href),
             }
         )
+    if not rows:
+        for link in _links_inside(body, "div", "elList"):
+            href = link.get("href") or ""
+            if "indir_bolum-" not in href or "#" in href:
+                continue
+            title = _clean_text(link.get("title") or link.get("text") or "")
+            season, episode = parse_season_episode(title)
+            if episode is None:
+                continue
+            rows.append(
+                {
+                    "title": title,
+                    "season": season,
+                    "episode": episode,
+                    "url": _absolute_url(href),
+                }
+            )
     return rows
 
 
@@ -145,10 +183,11 @@ def parse_season_episode(title):
 
 def parse_episode_page(body):
     links = _links_inside(body, "div", "altyazi_indir")
-    if not links:
+    href = links[0]["href"] if links else _find_omega_download_href(body)
+    if not href:
         raise ValueError("animekalesi episode page has no download link")
     return {
-        "download_url": _absolute_url(links[0]["href"]),
+        "download_url": _absolute_url(href),
         "uploader": _extract_uploader(body),
     }
 
@@ -181,6 +220,30 @@ def derive_matches(video, series_title, season, episode, release_info=""):
     return matches
 
 
+def _check_animekalesi_url(url):
+    text = str(url or "")
+    parts = urllib.parse.urlsplit(text)
+    if parts.scheme != "https" or parts.username is not None or parts.password is not None:
+        raise ValueError("animekalesi URL must use https://animekalesi.com without credentials")
+    if parts.port not in (None, 443):
+        raise ValueError("animekalesi URL must use the default HTTPS port")
+    host = (parts.hostname or "").lower()
+    if host != "animekalesi.com" and not host.endswith(".animekalesi.com"):
+        raise ValueError("animekalesi URL must stay on animekalesi.com")
+    return text
+
+
+class _AnimeKalesiRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        try:
+            target = _check_animekalesi_url(urllib.parse.urljoin(req.full_url, str(newurl or "")))
+        except ValueError:
+            if fp is not None:
+                fp.close()
+            raise
+        return super().redirect_request(req, fp, code, msg, headers, target)
+
+
 class AnimeKalesiProvider:
     def __init__(self):
         self._user_agent = ua_generator.generate(
@@ -190,9 +253,13 @@ class AnimeKalesiProvider:
             options=Options(latest_versions=True),
         ).text
         self._cookie_jar = CookieJar()
-        self._opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self._cookie_jar))
+        self._opener = urllib.request.build_opener(
+            urllib.request.HTTPCookieProcessor(self._cookie_jar),
+            _AnimeKalesiRedirectHandler(),
+        )
 
-    def _http_get(self, url, timeout=HTTP_TIMEOUT_SECONDS, referer=None):
+    def _http_get(self, url, timeout=HTTP_TIMEOUT_SECONDS, referer=None, max_bytes=MAX_HTTP_BYTES):
+        url = _check_animekalesi_url(url)
         headers = {
             "User-Agent": self._user_agent,
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -205,14 +272,19 @@ class AnimeKalesiProvider:
         for attempt in range(HTTP_RETRIES + 1):
             try:
                 with self._opener.open(request, timeout=timeout) as response:
-                    return response.read()
+                    data = response.read(max_bytes + 1)
+                if len(data) > max_bytes:
+                    raise ValueError("animekalesi response exceeded size limit")
+                return data
             except urllib.error.HTTPError as error:
                 # Retry only on transient server-side statuses (5xx) and rate limiting
                 # (429). All other 4xx (auth, not found, gone, ...) propagate unchanged
                 # on the first occurrence.
                 if error.code not in RETRYABLE_STATUS_CODES or attempt >= HTTP_RETRIES:
                     raise
-                time.sleep(_retry_delay(attempt, _retry_after_seconds(error)))
+                retry_after = _retry_after_seconds(error)
+                error.close()
+                time.sleep(_retry_delay(attempt, retry_after))
             except (TimeoutError, socket.timeout, urllib.error.URLError):
                 # Raw transport failures: connection refused, DNS, reset, timeout.
                 if attempt >= HTTP_RETRIES:
@@ -351,7 +423,20 @@ class AnimeKalesiProvider:
         url = payload.get("download_url") or payload.get("url")
         if not url:
             raise ValueError("animekalesi download requires download_url")
-        body = self._http_get(url, referer=payload.get("page_url"))
+        url = _canonical_site_url(_check_animekalesi_url(url))
+        referer = payload.get("page_url")
+        if referer:
+            referer = _canonical_site_url(_check_animekalesi_url(referer))
+        body = self._http_get(url, referer=referer)
+        if referer and _looks_like_html_page(body):
+            # Fresh worker processes lack the ASP session cookie required by /sa-*-indir;
+            # visit the episode page once to establish the session and retry once.
+            page_body = self._http_get(referer)
+            try:
+                refreshed_url = _canonical_site_url(_check_animekalesi_url(parse_episode_page(page_body)["download_url"]))
+            except ValueError:
+                refreshed_url = url
+            body = self._http_get(refreshed_url, referer=referer)
         return _download_payload(body, payload)
 
 
@@ -371,6 +456,16 @@ def _download_payload(body, payload=None):
             "archive_sha256": _hashlib.sha256(body).hexdigest(),
             "member": selected,
         }
+    if body.startswith((b"Rar!\x1a\x07\x00", b"Rar!\x1a\x07\x01\x00", b"7z\xbc\xaf\x27\x1c")):
+        archive = {
+            "archive_b64": _base64.b64encode(body).decode("ascii"),
+            "archive_sha256": _hashlib.sha256(body).hexdigest(),
+        }
+        for key in ("season", "episode"):
+            raw = payload.get(key)
+            if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0:
+                archive[key] = raw
+        return archive
     subtitle_format = _subtitle_format_from_body(body) or _format_from_filename(payload.get("filename"))
     if not _is_supported_subtitle_body(body, subtitle_format):
         raise ValueError("animekalesi direct download did not return a supported subtitle")
@@ -378,9 +473,18 @@ def _download_payload(body, payload=None):
 
 
 def select_subtitle_file(names, payload):
-    candidates = [name for name in names if _subtitle_extension(name)]
+    candidates = [
+        name
+        for name in names
+        if name
+        and not name.endswith("/")
+        and "__MACOSX" not in name.replace("\\", "/").split("/")
+        and not os.path.basename(name.replace("\\", "/")).startswith(".")
+        and _subtitle_extension(name)
+        and "forced" not in normalize_series_name(name).split()
+    ]
     if not candidates:
-        raise ValueError("animekalesi archive contains no supported subtitle files")
+        raise ValueError("animekalesi archive contains no supported non-forced subtitle files")
     payload = payload or {}
     try:
         season = int(payload.get("season"))
@@ -477,20 +581,27 @@ def _subtitle_format_from_body(body):
     return None
 
 
-def _links_inside(body, tag, element_id):
-    parser = _LinksInsideIdParser(tag, element_id)
+def _links_inside(body, tag, element_value, attr="id"):
+    parser = _LinksInsideContainerParser(tag, element_value, attr=attr)
     parser.feed(_decode_body(body))
     return parser.links
 
 
-class _LinksInsideIdParser(HTMLParser):
-    def __init__(self, tag, element_id):
+class _LinksInsideContainerParser(HTMLParser):
+    def __init__(self, tag, element_value, attr="id"):
         super().__init__(convert_charrefs=True)
         self._tag = tag.lower()
-        self._element_id = element_id
+        self._element_value = element_value
+        self._attr = attr
         self._depth = 0
         self._current = None
         self.links = []
+
+    def _matches_container(self, attrs):
+        raw = attrs.get(self._attr) or ""
+        if self._attr == "class":
+            return self._element_value in raw.split()
+        return raw == self._element_value
 
     def handle_starttag(self, tag, attrs):
         tag = tag.lower()
@@ -505,7 +616,7 @@ class _LinksInsideIdParser(HTMLParser):
                     "text_parts": [],
                 }
             return
-        if tag == self._tag and attrs.get("id") == self._element_id:
+        if tag == self._tag and self._matches_container(attrs):
             self._depth = 1
 
     def handle_endtag(self, tag):
@@ -522,12 +633,33 @@ class _LinksInsideIdParser(HTMLParser):
             self._current["text_parts"].append(data)
 
 
+class _DownloadLinkFinder(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.href = None
+
+    def handle_starttag(self, tag, attrs):
+        if self.href is not None or tag.lower() != "a":
+            return
+        attr_map = dict(attrs)
+        href = html.unescape(attr_map.get("href") or "")
+        if _DOWNLOAD_HREF_RE.search(href):
+            self.href = href
+
+
+def _find_omega_download_href(body):
+    finder = _DownloadLinkFinder()
+    finder.feed(_decode_body(body))
+    return finder.href
+
+
 def _extract_uploader(body):
     chunks = _text_chunks(body)
     for index, chunk in enumerate(chunks):
-        if "Altyazı/Çeviri:" not in chunk:
+        match = _UPLOADER_LABEL_RE.search(chunk)
+        if not match:
             continue
-        after = chunk.split("Altyazı/Çeviri:", 1)[1].strip()
+        after = chunk[match.end():].strip()
         if after:
             return after
         if index + 1 < len(chunks):
@@ -600,6 +732,18 @@ def _retry_after_seconds(error):
 def _stable_id(url, alpha3):
     digest = _hashlib.sha1(f"{url}:{alpha3}".encode("utf-8")).hexdigest()[:16]
     return f"animekalesi-{digest}"
+
+
+def _canonical_site_url(url):
+    parts = urllib.parse.urlsplit(str(url))
+    if (parts.hostname or "").lower() == "www.animekalesi.com":
+        return urllib.parse.urlunsplit((parts.scheme, "animekalesi.com", parts.path, parts.query, parts.fragment))
+    return str(url)
+
+
+def _looks_like_html_page(body):
+    head = (body or b"")[:512].lstrip(b"\xef\xbb\xbf \t\r\n").lower()
+    return head.startswith((b"<!doctype", b"<html"))
 
 
 def _absolute_url(value):

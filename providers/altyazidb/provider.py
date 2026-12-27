@@ -802,8 +802,9 @@ def _select_zip_member(members, payload, forced=False):
         forced_members = [name for name in members if _is_forced_member(name)]
         pool = forced_members if forced_members else members
     else:
-        non_forced = [name for name in members if not _is_forced_member(name)]
-        pool = non_forced if non_forced else members
+        pool = [name for name in members if not _is_forced_member(name)]
+        if not pool:
+            return None
 
     payload = payload or {}
     if payload.get("kind") == "episode":
@@ -904,7 +905,25 @@ def _archive_download_payload(body, payload, forced=False):
         if not members:
             logger.warning("altyazidb: zip archive contained no subtitle members")
             return {"empty": True}
+        if not forced:
+            non_forced = [name for name in members if not _is_forced_member(name)]
+            if not non_forced:
+                logger.warning("altyazidb: zip archive contained only forced subtitle members")
+                return {"empty": True}
         member = _select_zip_member(members, payload, forced=forced)
+        if (
+            not forced
+            and member is None
+            and (payload or {}).get("kind") == "episode"
+            and episode is not None
+            and not any(_member_has_episode(name, season, episode) for name in non_forced)
+            and any(
+                _is_forced_member(name) and _member_has_episode(name, season, episode)
+                for name in members
+            )
+        ):
+            logger.warning("altyazidb: requested episode exists only as a forced subtitle member")
+            return {"empty": True}
         result = {
             "archive_b64": base64.b64encode(body).decode("ascii"),
             "archive_sha256": hashlib.sha256(body).hexdigest(),

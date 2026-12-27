@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import html
+import io
 import json
 import re
 import socket
@@ -10,6 +11,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 from html.parser import HTMLParser
 from http.cookies import SimpleCookie
 
@@ -24,6 +26,8 @@ DOWNLOAD_URL = f"{BASE_URL}/Services/DownloadFile.ashx?DownloadIdentifier="
 TMDB_API_KEY = "a51ee051bcd762543373903de296e0a3"
 DEFAULT_USER_AGENT = "BazarrProviderHub/1.0"
 HTTP_TIMEOUT_SECONDS = 30
+MAX_HTTP_BYTES = 16 * 1024 * 1024
+MAX_ERROR_BYTES = 64 * 1024
 RETRY_MAX_ATTEMPTS = 3
 RETRY_BACKOFF_SECONDS = 0.5
 RETRY_BACKOFF_CAP_SECONDS = 8.0
@@ -96,9 +100,29 @@ class KtuvitProvider:
             timeout=HTTP_TIMEOUT_SECONDS,
         )
         _raise_for_status(file_response, "Ktuvit download")
-        body = _normalize_line_endings(file_response.body)
-        if not body:
+        raw_body = file_response.body or b""
+        if not raw_body.strip():
             raise ValueError("ktuvit downloaded empty subtitle")
+        if (
+            (
+                raw_body.startswith((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08"))
+                and zipfile.is_zipfile(io.BytesIO(raw_body))
+            )
+            or raw_body.startswith((b"Rar!\x1a\x07\x00", b"Rar!\x1a\x07\x01\x00", b"7z\xbc\xaf\x27\x1c"))
+        ):
+            archive = {
+                "archive_b64": base64.b64encode(raw_body).decode("ascii"),
+                "archive_sha256": hashlib.sha256(raw_body).hexdigest(),
+            }
+            for key in ("season", "episode"):
+                val = _int_or_none(payload.get(key))
+                if val is not None and val >= 0:
+                    archive[key] = val
+            return archive
+        head = raw_body[:512].lstrip(b"\xef\xbb\xbf \t\r\n").lower()
+        if head.startswith((b"<!doctype", b"<html", b"<head", b"<body", b"<?xml")):
+            raise ValueError("ktuvit download returned an HTML page instead of a subtitle")
+        body = _normalize_line_endings(raw_body)
         return _content_payload(body, _format_from_filename(payload.get("filename") or payload.get("release_info") or "ktuvit.srt"))
 
     def _ensure_authenticated(self, config):
@@ -152,10 +176,14 @@ class KtuvitProvider:
         response = self._http_post(SEARCH_URL, {"request": query}, self._headers(), cookies, timeout=10)
         _raise_for_status(response, "Ktuvit search")
         films = _parse_d_response(response, "Films", [])
+        if not isinstance(films, list):
+            return []
         results = []
         seen_film_ids = set()
         seen_subtitle_ids = set()
         for film in films:
+            if not isinstance(film, dict):
+                continue
             result_imdb_id = _imdb_from_link(film.get("IMDB_Link"))
             if result_imdb_id != imdb_id:
                 continue
@@ -201,9 +229,13 @@ class KtuvitProvider:
         return parse_movie_subtitles(response.body)
 
     def _search_episode_subtitles(self, ktuvit_id, season, episode, cookies):
+        season_num = _int_or_none(season)
+        episode_num = _int_or_none(episode)
+        if season_num is None or episode_num is None or season_num < 0 or episode_num < 0:
+            return []
         url = (
             f"{EPISODE_INFO_URL}?moduleName=SubtitlesList&SeriesID={urllib.parse.quote(str(ktuvit_id))}"
-            f"&Season={int(season)}&Episode={int(episode)}"
+            f"&Season={season_num}&Episode={episode_num}"
         )
         response = self._http_get(url, self._headers(), cookies, timeout=10)
         _raise_for_status(response, "Ktuvit episode subtitles")
@@ -223,8 +255,9 @@ class KtuvitProvider:
         search_url = f"https://api.tmdb.org/3/search/{category}?{urllib.parse.urlencode(params)}"
         response = self._http_get(search_url, self._headers(), {}, timeout=10)
         _raise_for_status(response, "TMDB search")
-        results = json.loads(response.body.decode("utf-8", "ignore")).get("results") or []
-        if not results:
+        search_payload = json.loads(response.body.decode("utf-8", "ignore"))
+        results = search_payload.get("results") if isinstance(search_payload, dict) else None
+        if not isinstance(results, list) or not results or not isinstance(results[0], dict):
             return None
         tmdb_id = results[0].get("id")
         if not tmdb_id:
@@ -233,7 +266,8 @@ class KtuvitProvider:
         detail_url = f"https://api.tmdb.org/3/{category}/{tmdb_id}{suffix}?{urllib.parse.urlencode({'api_key': TMDB_API_KEY, 'language': 'en'})}"
         detail_response = self._http_get(detail_url, self._headers(), {}, timeout=10)
         _raise_for_status(detail_response, "TMDB detail")
-        imdb_id = json.loads(detail_response.body.decode("utf-8", "ignore")).get("imdb_id")
+        detail_payload = json.loads(detail_response.body.decode("utf-8", "ignore"))
+        imdb_id = detail_payload.get("imdb_id") if isinstance(detail_payload, dict) else None
         return str(imdb_id) if imdb_id else None
 
     def _headers(self):
@@ -253,15 +287,50 @@ class KtuvitProvider:
         return _http_request("POST", url, headers, cookies, json_data=json_data, timeout=timeout)
 
 
-def _http_request(method, url, headers, cookies, json_data=None, timeout=HTTP_TIMEOUT_SECONDS):
+def _ktuvit_host_group(url):
+    try:
+        parsed = urllib.parse.urlsplit(str(url or ""))
+        port = parsed.port
+    except ValueError:
+        return None
+    if parsed.scheme.lower() != "https" or port not in (None, 443) or parsed.username or parsed.password:
+        return None
+    host = (parsed.hostname or "").lower()
+    if host in {"ktuvit.me", "www.ktuvit.me"}:
+        return "ktuvit"
+    if host == "api.tmdb.org":
+        return "tmdb"
+    return None
+
+
+class _KtuvitRedirectGuard(urllib.request.HTTPRedirectHandler):
+    """Keep redirects on the same HTTPS service group so Login cookies never leak."""
+
+    def __init__(self, expected_group):
+        self._group = expected_group
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        if _ktuvit_host_group(resolved) != self._group:
+            if fp is not None:
+                fp.close()
+            raise ValueError("Ktuvit redirect target is not allowed")
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
+def _http_request(method, url, headers, cookies, json_data=None, timeout=HTTP_TIMEOUT_SECONDS, max_bytes=MAX_HTTP_BYTES):
+    group = _ktuvit_host_group(url)
+    if group is None:
+        raise ValueError("Ktuvit URL must use HTTPS on ktuvit.me or api.tmdb.org")
     request_headers = dict(headers or {})
-    if cookies:
+    if cookies and group == "ktuvit":
         request_headers["Cookie"] = "; ".join(f"{key}={value}" for key, value in cookies.items())
     body = None
     if json_data is not None:
         body = json.dumps(json_data).encode("utf-8")
         request_headers["Content-Type"] = "application/json"
     request = urllib.request.Request(url, data=body, headers=request_headers, method=method)
+    opener = urllib.request.build_opener(_KtuvitRedirectGuard(group))
     # Bounded retry for raw transport blips only: transient connection errors,
     # timeouts, and HTTP 5xx/429 are retried with exponential backoff. Every
     # other outcome (4xx, parse errors, anything else) keeps the existing
@@ -269,8 +338,11 @@ def _http_request(method, url, headers, cookies, json_data=None, timeout=HTTP_TI
     for attempt in range(1, RETRY_MAX_ATTEMPTS + 1):
         last_attempt = attempt == RETRY_MAX_ATTEMPTS
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
-                return HttpResponse(response.status, response.read(), response.headers)
+            with opener.open(request, timeout=timeout) as response:
+                data = response.read(max_bytes + 1)
+                if len(data) > max_bytes:
+                    raise ValueError("Ktuvit response exceeded size limit")
+                return HttpResponse(response.status, data, response.headers)
         except urllib.error.HTTPError as exc:
             if exc.code in RETRY_STATUS_CODES and not last_attempt:
                 retry_after = _header(exc.headers, "Retry-After")
@@ -279,7 +351,7 @@ def _http_request(method, url, headers, cookies, json_data=None, timeout=HTTP_TI
                 continue
             # 4xx (other than 429) and the final 5xx/429 attempt keep the
             # existing error-to-response conversion unchanged.
-            error_response = HttpResponse(exc.code, exc.read(), exc.headers)
+            error_response = HttpResponse(exc.code, exc.read(MAX_ERROR_BYTES), exc.headers)
             exc.close()
             return error_response
         except (socket.timeout, TimeoutError) as exc:
@@ -319,10 +391,16 @@ def _raise_for_status(response, context):
 
 def _parse_d_response(response, field, default_value=None):
     outer = json.loads((response.body or b"{}").decode("utf-8", "ignore"))
-    if "d" not in outer:
+    if not isinstance(outer, dict) or "d" not in outer:
         raise ValueError("Ktuvit response did not include d payload")
-    inner = json.loads(outer["d"])
-    return inner.get(field, default_value)
+    raw_d = outer["d"]
+    if raw_d is None:
+        return default_value
+    inner = json.loads(raw_d) if isinstance(raw_d, str) else raw_d
+    if not isinstance(inner, dict):
+        return default_value
+    value = inner.get(field)
+    return default_value if value is None else value
 
 
 def parse_movie_subtitles(body):
@@ -576,6 +654,8 @@ def _imdb_from_link(value):
 
 
 def _int_or_none(value):
+    if isinstance(value, bool):
+        return None
     try:
         return int(value)
     except (TypeError, ValueError):

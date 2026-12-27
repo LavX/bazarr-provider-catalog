@@ -45,7 +45,7 @@ class AnimeKalesiParserTests(unittest.TestCase):
             rows[1],
             {
                 "title": "Jujutsu Kaisen 2",
-                "url": "https://www.animekalesi.com/bolumler-347-jujutsu-kaisen-2.html",
+                "url": "https://animekalesi.com/bolumler-347-jujutsu-kaisen-2.html",
             },
         )
 
@@ -77,7 +77,7 @@ class AnimeKalesiParserTests(unittest.TestCase):
         self.assertEqual(rows[0]["episode"], 1)
         self.assertEqual(
             rows[0]["url"],
-            "https://www.animekalesi.com/indir_bolum-8993-jujutsu-kaisen-2-1-bolum.html",
+            "https://animekalesi.com/indir_bolum-8993-jujutsu-kaisen-2-1-bolum.html",
         )
         self.assertEqual(rows[2]["season"], 2)
         self.assertEqual(rows[2]["episode"], 12)
@@ -97,7 +97,7 @@ class AnimeKalesiParserTests(unittest.TestCase):
 
         self.assertEqual(
             data["download_url"],
-            "https://www.animekalesi.com/sa-8993-test-token",
+            "https://animekalesi.com/sa-8993-test-token",
         )
         self.assertEqual(data["uploader"], "AnimeKalesi Ekibi")
 
@@ -109,9 +109,9 @@ class AnimeKalesiProviderSearchTests(unittest.TestCase):
     def test_search_returns_matching_turkish_episode(self):
         provider = self.mod.AnimeKalesiProvider()
         responses = {
-            "https://www.animekalesi.com/tum-anime-serileri.html": SERIES_HTML,
-            "https://www.animekalesi.com/altyazib-347-jujutsu-kaisen-2.html": LISTING_HTML,
-            "https://www.animekalesi.com/indir_bolum-8993-jujutsu-kaisen-2-1-bolum.html": EPISODE_HTML,
+            "https://animekalesi.com/tum-anime-serileri.html": SERIES_HTML,
+            "https://animekalesi.com/altyazib-347-jujutsu-kaisen-2.html": LISTING_HTML,
+            "https://animekalesi.com/indir_bolum-8993-jujutsu-kaisen-2-1-bolum.html": EPISODE_HTML,
         }
         called = []
 
@@ -141,7 +141,7 @@ class AnimeKalesiProviderSearchTests(unittest.TestCase):
         self.assertEqual(first["provider_payload"]["episode"], 1)
         self.assertEqual(
             first["provider_payload"]["download_url"],
-            "https://www.animekalesi.com/sa-8993-test-token",
+            "https://animekalesi.com/sa-8993-test-token",
         )
 
     def test_search_matches_seasonless_entry_by_absolute_episode_and_preserves_metadata(self):
@@ -159,9 +159,9 @@ class AnimeKalesiProviderSearchTests(unittest.TestCase):
         </table></body></html>
         """
         responses = {
-            "https://www.animekalesi.com/tum-anime-serileri.html": SERIES_HTML,
-            "https://www.animekalesi.com/altyazib-347-jujutsu-kaisen-2.html": listing_html,
-            "https://www.animekalesi.com/indir_bolum-9062-jujutsu-kaisen-2-62-bolum.html": EPISODE_HTML,
+            "https://animekalesi.com/tum-anime-serileri.html": SERIES_HTML,
+            "https://animekalesi.com/altyazib-347-jujutsu-kaisen-2.html": listing_html,
+            "https://animekalesi.com/indir_bolum-9062-jujutsu-kaisen-2-62-bolum.html": EPISODE_HTML,
         }
         provider._http_get = lambda url, timeout=15, referer=None: responses[url]
 
@@ -190,8 +190,8 @@ class AnimeKalesiProviderSearchTests(unittest.TestCase):
     def test_search_does_not_match_seasonless_entry_for_later_season_without_absolute_episode(self):
         provider = self.mod.AnimeKalesiProvider()
         responses = {
-            "https://www.animekalesi.com/tum-anime-serileri.html": SERIES_HTML,
-            "https://www.animekalesi.com/altyazib-347-jujutsu-kaisen-2.html": LISTING_HTML,
+            "https://animekalesi.com/tum-anime-serileri.html": SERIES_HTML,
+            "https://animekalesi.com/altyazib-347-jujutsu-kaisen-2.html": LISTING_HTML,
         }
         provider._http_get = lambda url, timeout=15, referer=None: responses[url]
 
@@ -207,9 +207,9 @@ class AnimeKalesiProviderSearchTests(unittest.TestCase):
     def test_search_matches_explicit_season_entry_when_absolute_episode_is_present(self):
         provider = self.mod.AnimeKalesiProvider()
         responses = {
-            "https://www.animekalesi.com/tum-anime-serileri.html": SERIES_HTML,
-            "https://www.animekalesi.com/altyazib-347-jujutsu-kaisen-2.html": LISTING_HTML,
-            "https://www.animekalesi.com/indir_bolum-7777-jujutsu-kaisen-2-s2e12.html": EPISODE_HTML,
+            "https://animekalesi.com/tum-anime-serileri.html": SERIES_HTML,
+            "https://animekalesi.com/altyazib-347-jujutsu-kaisen-2.html": LISTING_HTML,
+            "https://animekalesi.com/indir_bolum-7777-jujutsu-kaisen-2-s2e12.html": EPISODE_HTML,
         }
         provider._http_get = lambda url, timeout=15, referer=None: responses[url]
 
@@ -358,10 +358,10 @@ class AnimeKalesiProviderDownloadTests(unittest.TestCase):
         </table></body></html>
         """
         responses = {
-            "https://www.animekalesi.com/tum-anime-serileri.html": SERIES_HTML,
-            "https://www.animekalesi.com/altyazib-347-jujutsu-kaisen-2.html": listing_html,
-            "https://www.animekalesi.com/indir_bolum-9062-jujutsu-kaisen-2-62-bolum.html": EPISODE_HTML,
-            "https://www.animekalesi.com/sa-8993-test-token": body,
+            "https://animekalesi.com/tum-anime-serileri.html": SERIES_HTML,
+            "https://animekalesi.com/altyazib-347-jujutsu-kaisen-2.html": listing_html,
+            "https://animekalesi.com/indir_bolum-9062-jujutsu-kaisen-2-62-bolum.html": EPISODE_HTML,
+            "https://animekalesi.com/sa-8993-test-token": body,
         }
         provider._http_get = lambda url, timeout=15, referer=None: responses[url]
 
@@ -483,8 +483,10 @@ class _FakeResponse:
     def __exit__(self, *exc):
         return False
 
-    def read(self):
-        return self._body
+    def read(self, size=-1):
+        if size is None or size < 0:
+            return self._body
+        return self._body[:size]
 
 
 class _FakeOpener:
@@ -634,8 +636,109 @@ class AnimeKalesiHtmlEdgeCaseTests(unittest.TestCase):
             [
                 {
                     "title": "Jujutsu Kaisen 2",
-                    "url": "https://www.animekalesi.com/bolumler-347-jujutsu-kaisen-2.html",
+                    "url": "https://animekalesi.com/bolumler-347-jujutsu-kaisen-2.html",
                 }
+            ],
+        )
+
+    def test_omega_layout_series_index_listing_and_episode_page(self):
+        omega_index = b"""<!DOCTYPE html><html lang="tr" data-design="omega"><body>
+          <ul class="namelist">
+            <li><a href="/anime_tanitim-312-91-days.html">91 Days</a><span class="cnt">12 bolum</span></li>
+            <li><a href="/anime_tanitim-347-jujutsu-kaisen-2.html">Jujutsu Kaisen 2</a></li>
+          </ul>
+          <aside><a href="/anime_tanitim-999-sidebar.html">Sidebar</a></aside>
+        </body></html>"""
+        rows = self.mod.parse_series_index(omega_index)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["title"], "91 Days")
+        self.assertEqual(
+            self.mod.subtitle_listing_url(rows[0]["url"]),
+            "https://animekalesi.com/bolumler-312-91-days.html",
+        )
+
+        omega_listing = b"""<div id="elList"><ul class="rows">
+          <li><span class="grow"><a href="/indir_bolum-8202-91-days-1-bolum.html"><span class="ept">91 Days</span> <span class="epb">1. B\xc3\xb6l\xc3\xbcm</span></a></span></li>
+          <li><a href="/indir_bolum-8202-91-days-1-bolum.html#yorum-1">comment</a></li>
+        </ul></div>"""
+        episodes = self.mod.parse_subtitle_listing(omega_listing)
+        self.assertEqual(len(episodes), 1)
+        self.assertEqual(episodes[0]["episode"], 1)
+        self.assertEqual(
+            episodes[0]["url"],
+            "https://animekalesi.com/indir_bolum-8202-91-days-1-bolum.html",
+        )
+
+        omega_ep = b"""<dl class="facts">
+          <dt>Altyaz\xc4\xb1 / \xc3\xa7eviri</dt><dd><a href="/cevirmen-animehon.html">animehon</a></dd>
+        </dl>
+        <div class="btnrow dl"><a class="btn green lg" href="/sa-8202-indir">T\xc3\xbcrk\xc3\xa7e Altyaz\xc4\xb1y\xc4\xb1 \xc4\xb0ndir</a></div>"""
+        ep_data = self.mod.parse_episode_page(omega_ep)
+        self.assertEqual(ep_data["download_url"], "https://animekalesi.com/sa-8202-indir")
+        self.assertEqual(ep_data["uploader"], "animehon")
+
+    def test_url_allowlist_redirect_guard_bounded_read_rar_7z_and_forced_zip(self):
+        provider = self.mod.AnimeKalesiProvider()
+        with self.assertRaises(ValueError):
+            provider._http_get("https://evil.example/sub.srt")
+        with self.assertRaises(ValueError):
+            provider.download({"download_url": "http://www.animekalesi.com/sa-1-indir"}, {}, {})
+
+        handler = self.mod._AnimeKalesiRedirectHandler()
+        req = self.mod.urllib.request.Request("https://www.animekalesi.com/tum-anime-serileri.html")
+        allowed = handler.redirect_request(req, None, 301, "Moved", {}, "https://animekalesi.com/tum-anime-serileri.html")
+        self.assertEqual(allowed.full_url, "https://animekalesi.com/tum-anime-serileri.html")
+        with self.assertRaises(ValueError):
+            handler.redirect_request(req, None, 302, "Found", {}, "https://evil.example/steal")
+
+        provider._opener = _FakeOpener([b"x" * 100])
+        with self.assertRaisesRegex(ValueError, "size limit"):
+            provider._http_get("https://animekalesi.com/page", max_bytes=32)
+
+        for magic in (b"Rar!\x1a\x07\x00data", b"7z\xbc\xaf\x27\x1cdata"):
+            res = self.mod._download_payload(magic, {"season": 1, "episode": 2})
+            self.assertEqual(base64.b64decode(res["archive_b64"]), magic)
+            self.assertEqual(res["episode"], 2)
+
+        selected = self.mod.select_subtitle_file(
+            ["__MACOSX/._ep1.srt", "Show.S01E01.forced.srt", "Show.S01E01.srt"],
+            {"season": 1, "episode": 1},
+        )
+        self.assertEqual(selected, "Show.S01E01.srt")
+        with self.assertRaises(ValueError):
+            self.mod.select_subtitle_file(["Show.S01E01.forced.srt"], {"season": 1, "episode": 1})
+
+    def test_download_warms_session_from_page_url_when_first_attempt_returns_html(self):
+        provider = self.mod.AnimeKalesiProvider()
+        calls = []
+
+        def stub(url, timeout=15, referer=None):
+            del timeout
+            calls.append((url, referer))
+            if len(calls) == 1:
+                return b"<!DOCTYPE html><html><body>session required</body></html>"
+            if len(calls) == 2:
+                return b'<a href="/sa-8202-indir">download</a>'
+            return b"[Script Info]\r\nTitle: Fresh\r\n"
+
+        provider._http_get = stub
+        result = provider.download(
+            {
+                "provider": "animekalesi",
+                "download_url": "https://www.animekalesi.com/sa-8202-indir",
+                "page_url": "https://www.animekalesi.com/indir_bolum-8202-91-days-1-bolum.html",
+                "filename": "91.days.s01e01.srt",
+            },
+            {"alpha3": "tur"},
+            {},
+        )
+        self.assertEqual(result["format"], "ass")
+        self.assertEqual(
+            calls,
+            [
+                ("https://animekalesi.com/sa-8202-indir", "https://animekalesi.com/indir_bolum-8202-91-days-1-bolum.html"),
+                ("https://animekalesi.com/indir_bolum-8202-91-days-1-bolum.html", None),
+                ("https://animekalesi.com/sa-8202-indir", "https://animekalesi.com/indir_bolum-8202-91-days-1-bolum.html"),
             ],
         )
 
