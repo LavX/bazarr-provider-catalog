@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import stat
 import time
 import unittest
 import urllib.error
@@ -438,6 +439,190 @@ class DownloadTests(BayflixTestCase):
         self.assertNotIn("member", deferred)
         self.assertEqual(deferred["season"], 1)
         self.assertEqual(deferred["episode"], 3)
+
+    def test_zip_episode_download_rejects_when_requested_episode_is_only_forced(self):
+        archive = _zip_bytes(
+            {
+                "Show.S01E01.srt": b"1\n00:00:01,000 --> 00:00:02,000\nEp1\n",
+                "Show.S01E02.forced.srt": b"1\n00:00:01,000 --> 00:00:02,000\nEp2 forced\n",
+            }
+        )
+        nested_archive = _zip_bytes(
+            {
+                "Subs/Show.S01E01.srt": b"1\n00:00:01,000 --> 00:00:02,000\nEp1\n",
+                "Subs/Show.S01E02.forced.srt": b"1\n00:00:01,000 --> 00:00:02,000\nEp2 forced\n",
+            }
+        )
+        url = "https://bayflix.sb/api/subtitles/download/forced-ep2"
+        nested_url = "https://bayflix.sb/api/subtitles/download/forced-ep2-nested"
+        provider, _ = self._provider_with_stub({url: archive, nested_url: nested_archive})
+
+        with self.assertRaisesRegex(ValueError, "S01E02"):
+            provider.download(
+                {"provider": "bayflix", "file_id": "forced-ep2", "kind": "episode", "season": 1, "episode": 2},
+                {"alpha3": "bul"},
+                {},
+            )
+
+        with self.assertRaisesRegex(ValueError, "S01E02"):
+            provider.download(
+                {"provider": "bayflix", "file_id": "forced-ep2-nested", "kind": "episode", "season": 1, "episode": 2},
+                {"alpha3": "bul"},
+                {},
+            )
+
+        ep1 = provider.download(
+            {"provider": "bayflix", "file_id": "forced-ep2", "kind": "episode", "season": 1, "episode": 1},
+            {"alpha3": "bul"},
+            {},
+        )
+        self.assertEqual(ep1["member"], "Show.S01E01.srt")
+        self.assertEqual(ep1["archive_sha256"], hashlib.sha256(archive).hexdigest())
+
+    def test_zip_episode_download_pins_best_eligible_member_when_forced_also_present(self):
+        archive = _zip_bytes(
+            {
+                "Show.S01E02.1080p.BluRay.x264-BGG.srt": b"1\n00:00:01,000 --> 00:00:02,000\nBluray\n",
+                "Show.S01E02.1080p.WEBRip.x264-NTb.srt": b"1\n00:00:01,000 --> 00:00:02,000\nWeb\n",
+                "Show.S01E02.forced.srt": b"1\n00:00:01,000 --> 00:00:02,000\nForced\n",
+            }
+        )
+        url = "https://bayflix.sb/api/subtitles/download/multi-ep2"
+        provider, _ = self._provider_with_stub({url: archive})
+        result = provider.download(
+            {
+                "provider": "bayflix",
+                "file_id": "multi-ep2",
+                "kind": "episode",
+                "season": 1,
+                "episode": 2,
+                "title": "Show",
+                "video": {"source": "WEBRip", "release_group": "NTb"},
+            },
+            {"alpha3": "bul"},
+            {},
+        )
+        self.assertEqual(result["member"], "Show.S01E02.1080p.WEBRip.x264-NTb.srt")
+        self.assertEqual(result["archive_sha256"], hashlib.sha256(archive).hexdigest())
+
+    def test_zip_episode_download_strips_forced_members_when_deferring_to_host(self):
+        ep1_body = b"1\n00:00:01,000 --> 00:00:02,000\nEp1\n"
+        ep2_body = b"1\n00:00:01,000 --> 00:00:02,000\nEp2\n"
+        non_sxe_archive = _zip_bytes(
+            {
+                "Show.Episode.01.srt": ep1_body,
+                "Show.Episode.02.srt": ep2_body,
+                "Show.Episode.02.forced.srt": b"1\n00:00:01,000 --> 00:00:02,000\nEp2 forced\n",
+            }
+        )
+        sxe_mixed_archive = _zip_bytes(
+            {
+                "Show.S01E01.srt": ep1_body,
+                "Show.S01E02.forced.srt": b"1\n00:00:01,000 --> 00:00:02,000\nEp2 forced\n",
+            }
+        )
+        url_non_sxe = "https://bayflix.sb/api/subtitles/download/defer-non-sxe"
+        url_mixed = "https://bayflix.sb/api/subtitles/download/defer-mixed"
+        provider, _ = self._provider_with_stub(
+            {url_non_sxe: non_sxe_archive, url_mixed: sxe_mixed_archive}
+        )
+
+        deferred = provider.download(
+            {"provider": "bayflix", "file_id": "defer-non-sxe", "kind": "episode", "season": 1, "episode": 2},
+            {"alpha3": "bul"},
+            {},
+        )
+        self.assertNotIn("member", deferred)
+        self.assertEqual(deferred["season"], 1)
+        self.assertEqual(deferred["episode"], 2)
+        repacked_bytes = base64.b64decode(deferred["archive_b64"])
+        self.assertEqual(deferred["archive_sha256"], hashlib.sha256(repacked_bytes).hexdigest())
+        with zipfile.ZipFile(io.BytesIO(repacked_bytes)) as bundle:
+            self.assertEqual(bundle.namelist(), ["Show.Episode.01.srt", "Show.Episode.02.srt"])
+            self.assertEqual(bundle.read("Show.Episode.01.srt"), ep1_body)
+            self.assertEqual(bundle.read("Show.Episode.02.srt"), ep2_body)
+
+        # Missing season or unmatched episode still drops excluded forced members before deferring.
+        seasonless = provider.download(
+            {"provider": "bayflix", "file_id": "defer-mixed", "kind": "episode", "episode": 2},
+            {"alpha3": "bul"},
+            {},
+        )
+        self.assertNotIn("member", seasonless)
+        self.assertNotIn("season", seasonless)
+        self.assertEqual(seasonless["episode"], 2)
+        seasonless_bytes = base64.b64decode(seasonless["archive_b64"])
+        self.assertEqual(seasonless["archive_sha256"], hashlib.sha256(seasonless_bytes).hexdigest())
+        with zipfile.ZipFile(io.BytesIO(seasonless_bytes)) as bundle:
+            self.assertEqual(bundle.namelist(), ["Show.S01E01.srt"])
+
+        ep3 = provider.download(
+            {"provider": "bayflix", "file_id": "defer-mixed", "kind": "episode", "season": 1, "episode": 3},
+            {"alpha3": "bul"},
+            {},
+        )
+        self.assertNotIn("member", ep3)
+        self.assertEqual(ep3["season"], 1)
+        self.assertEqual(ep3["episode"], 3)
+        ep3_bytes = base64.b64decode(ep3["archive_b64"])
+        self.assertEqual(ep3["archive_sha256"], hashlib.sha256(ep3_bytes).hexdigest())
+        with zipfile.ZipFile(io.BytesIO(ep3_bytes)) as bundle:
+            self.assertEqual(bundle.namelist(), ["Show.S01E01.srt"])
+
+    def test_zip_repack_rejects_symlinks_unsafe_paths_and_size_bombs(self):
+        symlink_buf = io.BytesIO()
+        with zipfile.ZipFile(symlink_buf, "w") as zf:
+            info = zipfile.ZipInfo("Show.Episode.01.srt")
+            info.external_attr = (stat.S_IFLNK | 0o777) << 16
+            zf.writestr(info, b"/etc/passwd")
+            zf.writestr("Show.Episode.02.forced.srt", b"1\n00:00:01,000 --> 00:00:02,000\nForced\n")
+        symlink_zip = symlink_buf.getvalue()
+
+        unsafe_path_zip = _zip_bytes(
+            {
+                "../escape.srt": b"1\n00:00:01,000 --> 00:00:02,000\nBad\n",
+                "Show.Episode.02.forced.srt": b"1\n00:00:01,000 --> 00:00:02,000\nForced\n",
+            }
+        )
+        big_member_zip = _zip_bytes(
+            {
+                "Show.Episode.01.srt": b"1\n00:00:01,000 --> 00:00:02,000\n" + (b"A" * 64) + b"\n",
+                "Show.Episode.02.forced.srt": b"1\n00:00:01,000 --> 00:00:02,000\nForced\n",
+            }
+        )
+        provider, _ = self._provider_with_stub(
+            {
+                "https://bayflix.sb/api/subtitles/download/symlink": symlink_zip,
+                "https://bayflix.sb/api/subtitles/download/unsafe": unsafe_path_zip,
+                "https://bayflix.sb/api/subtitles/download/big": big_member_zip,
+            }
+        )
+        with self.assertRaisesRegex(ValueError, "symbolic link"):
+            provider.download(
+                {"provider": "bayflix", "file_id": "symlink", "kind": "episode", "season": 1, "episode": 2},
+                {"alpha3": "bul"},
+                {},
+            )
+        with self.assertRaisesRegex(ValueError, "unsafe archive member path"):
+            provider.download(
+                {"provider": "bayflix", "file_id": "unsafe", "kind": "episode", "season": 1, "episode": 2},
+                {"alpha3": "bul"},
+                {},
+            )
+        with patch.object(self.mod, "MAX_ARCHIVE_MEMBER_BYTES", 32):
+            with self.assertRaisesRegex(ValueError, "size limit"):
+                provider.download(
+                    {"provider": "bayflix", "file_id": "big", "kind": "episode", "season": 1, "episode": 2},
+                    {"alpha3": "bul"},
+                    {},
+                )
+        with patch.object(self.mod, "MAX_ARCHIVE_TOTAL_BYTES", 32):
+            with self.assertRaisesRegex(ValueError, "size limit"):
+                provider.download(
+                    {"provider": "bayflix", "file_id": "big", "kind": "episode", "season": 1, "episode": 2},
+                    {"alpha3": "bul"},
+                    {},
+                )
 
     def test_rar_and_7z_downloads_hand_archive_bytes_to_host(self):
         rar = b"Rar!\x1a\x07\x01\x00" + b"\x00" * 32

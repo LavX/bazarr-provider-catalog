@@ -26,7 +26,7 @@ If you run **Bazarr+ alongside Sonarr / Radarr / Plex / Jellyfin / Emby**, insta
 | [`assrt`](providers/assrt/) | 0.1.11 | Searches the [Assrt](https://assrt.net) API for Chinese and English movie and episode subtitles. Requires an API token. |
 | [`autotranslate`](providers/autotranslate/) | 0.1.0 | Translates an available local subtitle file or embedded subtitle track using Bazarr+'s active Translation engine over the host translation bridge. |
 | [`avistaz`](providers/avistaz/) | 0.1.7 | Uses [AvistaZ](https://avistaz.to) release pages from Sonarr or Radarr history to download attached subtitles. Requires session cookies. |
-| [`bayflix`](providers/bayflix/) | 0.1.0 | Searches the [Bayflix](https://bayflix.sb) Bulgarian subtitle JSON API for movie and episode subtitles and hands ZIP, RAR, and 7z downloads to Bazarr for extraction. No login or API key. |
+| [`bayflix`](providers/bayflix/) | 0.1.1 | Searches the [Bayflix](https://bayflix.sb) Bulgarian subtitle JSON API for movie and episode subtitles and hands ZIP, RAR, and 7z downloads to Bazarr for extraction. No login or API key. |
 | [`bazarr_peer`](providers/bazarr_peer/) | 0.1.5 | Searches other Bazarr+ instances through their Distribution Hub compat API, with each instance's own API key. Requires the endpoint address and API key for each instance ([notes](docs/provider-notes/bazarr_peer.md)). |
 | [`betaseries`](providers/betaseries/) | 0.1.8 | Searches the [BetaSeries](https://www.betaseries.com) API for French and English episode subtitles. Requires an API key. |
 | [`bollynook`](providers/bollynook/) | 0.1.6 | Scrapes [BollyNook](https://www.bollynook.com) for movie subtitles across Indian and international languages. No login or API key. |
