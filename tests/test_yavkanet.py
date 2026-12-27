@@ -1276,6 +1276,32 @@ class YavkaNetCodexFixTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.mod.extract_download(forced_only, {"filename": "Example.zip"})
 
+        # Forced filtering must validate the requested episode before pinning a sole
+        # remaining normal member: Show.S01E01.srt must never be pinned for S01E02.
+        mismatched = _zip_with(
+            {
+                "Show.S01E01.srt": b"wrong episode",
+                "Show.S01E02.forced.srt": b"forced s01e02",
+            }
+        )
+        with self.assertRaisesRegex(ValueError, "no non-forced subtitle for requested episode"):
+            self.mod.extract_download(mismatched, {"filename": "Show.zip", "season": 1, "episode": 2})
+
+        # Unnumbered single-episode or movie archive with a forced sidecar still pins
+        # the non-forced subtitle.
+        movie_forced = _zip_with(
+            {
+                "Dune.2021.srt": SRT_BODY,
+                "Dune.2021.forced.bg.srt": b"forced",
+            }
+        )
+        movie_res = self.mod.extract_download(movie_forced, {"filename": "Dune.zip"})
+        self.assertEqual(movie_res["member"], "Dune.2021.srt")
+
+        unnumbered_ep = _zip_with({"Show.srt": SRT_BODY, "Show.forced.srt": b"forced"})
+        ep_res = self.mod.extract_download(unnumbered_ep, {"filename": "Show.zip", "season": 1, "episode": 2})
+        self.assertEqual(ep_res["member"], "Show.srt")
+
     def test_parse_imdb_results_skips_foreign_urls_and_handles_unclosed_tr(self):
         unclosed = b"<tr>" * 5000 + b'<tr><td><a class="balon" href="https://evil.invalid/x">Evil</a></td></tr>'
         rows = self.mod.parse_imdb_results(unclosed)

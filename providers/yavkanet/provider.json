@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "e555d3d015e43433801651467da74ad2b977deb3f54c9d85ca5836e048e2a3d1",
+  "bundle_sha256": "10d61fa63d775cecb21f9c42465470936470724b5ca4874f6f0a7a49d205b965",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -315,7 +315,7 @@
   "entry_class": "YavkaNetProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "6d2f3a29896a3e612df997ff9b5823c438d5d3098ca98128482f997988faf1d1"
+    "provider.py": "8c1c21ec1a9bf87bc768d8b5314c14799b1262566860f541364e127c115ab302"
   },
   "flaresolverr": true,
   "languages": [

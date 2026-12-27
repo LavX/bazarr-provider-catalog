@@ -380,21 +380,23 @@ def _select_zip_member(body, payload):
     if members and not normal:
         raise ValueError("yavkanet archive contains only forced subtitles")
     had_forced = len(normal) < len(members)
-    members = normal
-    if len(members) < 2:
-        return members[0] if had_forced and members else None
-    # Narrow to the requested episode first; the host can already do this, but a pack with
-    # several release groups per episode leaves it guessing among the matches.
+    if not normal:
+        return None
+    # Narrow to the requested episode before pinning so forced-filtered archives
+    # never pin a subtitle belonging to a different episode.
     season = _safe_int(payload.get("season"))
     episode = _safe_int(payload.get("episode"))
-    pool = members
+    pool = normal
     if season is not None and episode is not None:
-        episode_pool = [name for name in members if _member_has_episode(name, season, episode)]
-        if not episode_pool:
+        episode_pool = [name for name in normal if _member_has_episode(name, season, episode)]
+        if episode_pool:
+            pool = episode_pool
+        elif had_forced and any(_member_has_any_episode(name) for name in members):
+            raise ValueError("yavkanet archive contains no non-forced subtitle for requested episode")
+        elif not had_forced:
             # Episode requested but absent from every member: pinning a member from another
             # episode would hard-fail the host download, so defer to host episode selection.
             return None
-        pool = episode_pool
     if len(pool) < 2:
         return pool[0] if had_forced else None
     # Break the tie with the same fields the result was scored on. Pin only a unique winner.
@@ -411,13 +413,22 @@ def _select_zip_member(body, payload):
     return best
 
 
+def _member_has_any_episode(name):
+    text = (name or "").lower()
+    return bool(
+        re.search(r"s\d{1,2}[\s._-]*e\d{1,3}(?!\d)", text)
+        or re.search(r"(?<!\d)\d{1,2}x\d{1,3}(?!\d)", text)
+    )
+
+
 def _member_has_episode(name, season, episode):
     # Tolerate separated SxxExx tokens (S01.E02, S01 E02, S01-E02) as well as contiguous
     # S01E02, while keeping the (?!\d) guard so "e02" never matches "e020".
-    text = name.lower()
+    base = (name or "").replace("\\", "/").rsplit("/", 1)[-1]
+    target = base.lower() if _member_has_any_episode(base) else (name or "").lower()
     return bool(
-        re.search(rf"s0*{season}[\s._-]*e0*{episode}(?!\d)", text)
-        or re.search(rf"(?<!\d){season}x0*{episode}(?!\d)", text)
+        re.search(rf"s0*{season}[\s._-]*e0*{episode}(?!\d)", target)
+        or re.search(rf"(?<!\d){season}x0*{episode}(?!\d)", target)
     )
 
 
