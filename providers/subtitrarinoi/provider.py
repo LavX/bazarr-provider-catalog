@@ -19,6 +19,8 @@ PROVIDER_ID = "subtitrarinoi"
 BASE_URL = "https://www.subtitrari-noi.ro"
 API_URL = f"{BASE_URL}/paginare_filme.php"
 HTTP_TIMEOUT_SECONDS = 15
+MAX_SEARCH_BYTES = 8 * 1024 * 1024
+MAX_DOWNLOAD_BYTES = 32 * 1024 * 1024
 SUPPORTED_LANGUAGES = {"ron": "ro"}
 ALPHA2_TO_ALPHA3 = {"ro": "ron"}
 SUBTITLE_EXTENSIONS = (".srt", ".sub", ".ssa", ".ass", ".vtt")
@@ -34,10 +36,10 @@ _ID_ATTR_RE = re.compile(r"""\bid\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)')""", 
 _STYLE_ATTR_RE = re.compile(r"""\bstyle\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)')""", re.I)
 _FONT_BOLD_RE = re.compile(r"font-weight\s*:\s*bold", re.I)
 _FONT_ITALIC_RE = re.compile(r"font-style\s*:\s*italic", re.I)
-_DOWNLOAD_RE = re.compile(
-    r"<p\b[^>]*class=['\"][^'\"]*\bbuton\b[^'\"]*['\"][^>]*>.*?<a\b(?P<attrs>[^>]*)>",
-    re.I | re.S,
-)
+_P_OPEN_RE = re.compile(r"<p\b(?P<attrs>[^<>]*)>", re.I)
+_P_CLOSE_RE = re.compile(r"</p>", re.I | re.ASCII)
+_CLASS_ATTR_RE = re.compile(r"""\bclass\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)')""", re.I)
+_ANCHOR_OPEN_RE = re.compile(r"<a\b(?P<attrs>[^<>]*)>", re.I)
 _FIELD_RE = re.compile(r"<p\b[^>]*>(?P<body>.*?)</p>", re.I | re.S)
 _IMDB_RE = re.compile(r"imdb\.com/title/(?P<id>tt\d+)/?", re.I)
 _NON_ALNUM_RE = re.compile(r"[\W_]+", re.UNICODE)
@@ -90,6 +92,8 @@ def parse_search_results(body):
             continue
         title, year = _split_title_year(title_link["label"])
         download_url = _download_url(download_href)
+        if not download_url:
+            continue
         subtitle_id = _subtitle_id_from_download(download_href) or _subtitle_id_from_page(title_link["href"])
         rows.append(
             {
@@ -133,6 +137,15 @@ def derive_matches(video, row):
     return list(dict.fromkeys(matches))
 
 
+def _assert_subtitrarinoi_url(url):
+    raw = str(url or "").strip()
+    parsed = urllib.parse.urlsplit(raw)
+    host = parsed.netloc.lower().removesuffix(":443")
+    if parsed.scheme.lower() != "https" or (host != "subtitrari-noi.ro" and not host.endswith(".subtitrari-noi.ro")) or not all(ch.isalnum() or ch in ".-" for ch in host):
+        raise ValueError("subtitrarinoi URL must use https://www.subtitrari-noi.ro")
+    return raw
+
+
 class SubtitrariNoiProvider:
     def __init__(self):
         self._user_agent = ua_generator.generate(
@@ -142,7 +155,20 @@ class SubtitrariNoiProvider:
             options=Options(latest_versions=True),
         ).text
 
+        class _RedirectCheck(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                try:
+                    dest = _assert_subtitrarinoi_url(urllib.parse.urljoin(req.full_url, str(newurl or "")))
+                except ValueError:
+                    if fp is not None:
+                        fp.close()
+                    raise
+                return super().redirect_request(req, fp, code, msg, headers, dest)
+
+        self._opener = urllib.request.build_opener(_RedirectCheck())
+
     def _http_post(self, url, data, timeout=HTTP_TIMEOUT_SECONDS, referer=None):
+        safe_url = _assert_subtitrarinoi_url(url)
         headers = {
             "User-Agent": self._user_agent,
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -154,15 +180,19 @@ class SubtitrariNoiProvider:
         if referer:
             headers["Referer"] = referer
         request = urllib.request.Request(
-            url,
+            safe_url,
             data=urllib.parse.urlencode(data).encode("utf-8"),
             headers=headers,
             method="POST",
         )
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            return response.read()
+        with self._opener.open(request, timeout=timeout) as response:
+            body = response.read(MAX_SEARCH_BYTES + 1)
+            if len(body) > MAX_SEARCH_BYTES:
+                raise ValueError("subtitrarinoi search response exceeded size limit")
+            return body
 
     def _http_get(self, url, timeout=30, referer=None):
+        safe_url = _assert_subtitrarinoi_url(url)
         headers = {
             "User-Agent": self._user_agent,
             "Accept": "application/zip,application/octet-stream,text/plain,text/html;q=0.8,*/*;q=0.5",
@@ -170,9 +200,12 @@ class SubtitrariNoiProvider:
         }
         if referer:
             headers["Referer"] = referer
-        request = urllib.request.Request(url, headers=headers)
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            return response.read()
+        request = urllib.request.Request(safe_url, headers=headers)
+        with self._opener.open(request, timeout=timeout) as response:
+            body = response.read(MAX_DOWNLOAD_BYTES + 1)
+            if len(body) > MAX_DOWNLOAD_BYTES:
+                raise ValueError("subtitrarinoi download exceeded size limit")
+            return body
 
     def search(self, video, languages, config):
         if (video or {}).get("kind") not in {"movie", "episode"}:
@@ -249,12 +282,15 @@ class SubtitrariNoiProvider:
         }
 
     def download(self, provider_payload, language, config):
-        del language, config
+        del config
         payload = dict(provider_payload or {})
+        if isinstance(language, dict) and "forced" in language:
+            payload["forced"] = bool(language["forced"])
         url = payload.get("url")
         if not url:
             raise ValueError("subtitrarinoi download requires url")
-        body = self._http_get(url, timeout=30, referer=API_URL)
+        safe_url = _assert_subtitrarinoi_url(url)
+        body = self._http_get(safe_url, timeout=30, referer=API_URL)
         return extract_download(body, payload)
 
 
@@ -293,7 +329,13 @@ def extract_download(body, payload=None):
 
 
 def _is_archive_body(body):
-    return _is_rar_archive(body) or zipfile.is_zipfile(io.BytesIO(body or b""))
+    raw = body or b""
+    return _is_rar_archive(raw) or raw.startswith(b"7z\xbc\xaf\x27\x1c") or zipfile.is_zipfile(io.BytesIO(raw))
+
+
+def _is_forced_member(name):
+    stem = name.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+    return "forced" in _tokens(stem)
 
 
 def _select_zip_member(body, payload):
@@ -301,13 +343,14 @@ def _select_zip_member(body, payload):
     # reproducing the old select_subtitle_file() intent: narrow a season pack to the right
     # episode, then break any remaining tie by the filename whose tokens overlap the
     # provider's release_info. Listing only, no extraction or decoding: the host reads the
-    # named member and runs chardet. Returns None for rar (not stdlib-listable), a single
+    # named member and runs chardet. Returns None for rar/7z (not stdlib-listable), a single
     # member (nothing to disambiguate), the requested episode being absent, or no unique
     # overlap winner, so the caller falls back to host-side episode selection.
     payload = payload or {}
-    if _is_rar_archive(body) or not zipfile.is_zipfile(io.BytesIO(body)):
+    raw = body or b""
+    if _is_rar_archive(raw) or raw.startswith(b"7z\xbc\xaf\x27\x1c") or not zipfile.is_zipfile(io.BytesIO(raw)):
         return None
-    with zipfile.ZipFile(io.BytesIO(body)) as archive:
+    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
         members = [
             name
             for name in archive.namelist()
@@ -331,6 +374,14 @@ def _select_zip_member(body, payload):
             # Episode markers present but none matches the requested one: pinning a member
             # from another episode would hard-fail the host download, so defer.
             return None
+    if not payload.get("forced"):
+        non_forced = [name for name in pool if not _is_forced_member(name)]
+        dropped_forced = len(non_forced) < len(pool)
+        pool = non_forced
+        if not pool:
+            return None
+        if len(pool) == 1 and dropped_forced:
+            return pool[0]
     if len(pool) < 2:
         return None  # a single candidate: host episode selection already lands here
     # Break the remaining tie by release_info token overlap. Pin only a unique winner with a
@@ -351,18 +402,12 @@ def _select_zip_member(body, payload):
 
 
 def _member_release_score(name, release_tokens):
-    # Overlap count between the release_info tokens and the member filename tokens, with a
-    # heavy penalty for forced tracks so a forced sidecar never outranks the main subtitle.
-    # Only count tokens longer than two characters (as providers/subssabbz does): a stray
-    # short/common token such as "1", "2", or a part marker that appears in just one of two
-    # same-episode members must never become the sole differentiator that pins a wrong
-    # release. Bare short tokens are dropped so a real tie defers instead of guessing.
+    # Overlap count between the release_info tokens and the member filename tokens.
+    # Only count tokens longer than two characters: a stray short/common token such as "1",
+    # "2", or a part marker that appears in just one of two same-episode members must never
+    # become the sole differentiator that pins a wrong release.
     name_tokens = set(_tokens(name))
-    overlap = [token for token in release_tokens.intersection(name_tokens) if len(token) > 2]
-    score = len(overlap)
-    if "forced" in name_tokens:
-        score -= 5
-    return score
+    return sum(1 for token in release_tokens.intersection(name_tokens) if len(token) > 2)
 
 
 def _member_matches_episode(name, season, episode):
@@ -409,10 +454,17 @@ def _first_content_main_link(chunk):
 
 
 def _download_href(chunk):
-    match = _DOWNLOAD_RE.search(chunk or "")
-    if not match:
-        return ""
-    return _attr(match.group("attrs"), "href")
+    text = chunk or ""
+    for match in _P_OPEN_RE.finditer(text):
+        classes = _attr_val(_CLASS_ATTR_RE, match.group("attrs")).lower().split()
+        if "buton" not in classes:
+            continue
+        close = _P_CLOSE_RE.search(text, match.end())
+        segment = text[match.end():close.start()] if close else text[match.end():]
+        anchor = _ANCHOR_OPEN_RE.search(segment)
+        if anchor:
+            return _attr(anchor.group("attrs"), "href")
+    return ""
 
 
 def _split_title_year(value):
@@ -457,9 +509,14 @@ def _imdb_id(chunk):
 
 
 def _download_url(href):
-    if href.startswith("http://") or href.startswith("https://"):
-        return href
-    return f"{BASE_URL}/{html.unescape(href).lstrip('/')}"
+    cleaned = html.unescape(href or "").strip()
+    if not cleaned:
+        return ""
+    candidate = cleaned if cleaned.startswith(("http://", "https://")) else f"{BASE_URL}/{cleaned.lstrip('/')}"
+    try:
+        return _assert_subtitrarinoi_url(candidate)
+    except ValueError:
+        return ""
 
 
 def _absolute_url(href):
@@ -467,7 +524,9 @@ def _absolute_url(href):
 
 
 def _subtitle_id_from_download(href):
-    match = re.match(r"(?P<id>\d+)[-_]", href or "")
+    raw = str(href or "").strip()
+    target = urllib.parse.urlsplit(raw).path.lstrip("/") if raw.startswith(("http://", "https://")) else raw.lstrip("/")
+    match = re.match(r"(?P<id>\d+)[-_]", target)
     return match.group("id") if match else ""
 
 
@@ -670,7 +729,7 @@ def _looks_like_unavailable_text(body):
 
 
 def _sleep(config):
-    delay_ms = (config or {}).get("request_delay_ms", 0) or 0
+    delay_ms = _safe_int((config or {}).get("request_delay_ms")) or 0
     if delay_ms > 0:
         time.sleep(min(delay_ms, 5000) / 1000.0)
 

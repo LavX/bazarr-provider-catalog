@@ -664,6 +664,76 @@ class SubsUnacsProviderTests(unittest.TestCase):
         self.assertNotIn("content_b64", content)
         self.assertNotIn("encoding", content)
 
+    def test_download_zip_excludes_forced_members_for_normal_request(self):
+        provider = self.mod.SubsUnacsProvider()
+        only_forced = _zip_body(
+            {
+                "Some.Show.S01E05.HDTV.forced.srt": "forced",
+                "Some.Show.S01E06.HDTV.srt": "ep6",
+            }
+        )
+        provider._http_get = lambda url, timeout=10, referer=None: only_forced
+        deferred = provider.download(
+            {"download_url": "https://subsunacs.net/subtitles/Some_Show_01x05-80808/!", "season": 1, "episode": 5},
+            {"alpha3": "bul", "alpha2": "bg", "forced": False},
+            {},
+        )
+        self.assertNotIn("member", deferred)
+        self.assertEqual(deferred["episode"], 5)
+
+        mixed = _zip_body(
+            {
+                "Some.Show.S01E05.HDTV.forced.bg.srt": "forced",
+                "Some.Show.S01E05.HDTV.srt": "normal",
+            }
+        )
+        provider._http_get = lambda url, timeout=10, referer=None: mixed
+        pinned = provider.download(
+            {"download_url": "https://subsunacs.net/subtitles/Some_Show_01x05-80808/!", "season": 1, "episode": 5},
+            {"alpha3": "bul", "alpha2": "bg", "forced": False},
+            {},
+        )
+        self.assertEqual(pinned["member"], "Some.Show.S01E05.HDTV.srt")
+
+    def test_url_allowlist_redirect_guard_read_cap_delay_and_linear_row_parse(self):
+        import time
+        import urllib.request
+        from unittest.mock import patch
+
+        provider = self.mod.SubsUnacsProvider()
+        for bad in ("file:///etc/passwd", "http://subsunacs.net/search.php", "https://evil.example/x"):
+            with self.assertRaises(ValueError):
+                provider._http_get(bad)
+            with self.assertRaises(ValueError):
+                provider.download({"download_url": bad}, {"alpha3": "bul"}, {})
+
+        handler = next(h for h in provider._opener.handlers if isinstance(h, urllib.request.HTTPRedirectHandler))
+        req = urllib.request.Request("https://subsunacs.net/search.php")
+        with self.assertRaises(ValueError):
+            handler.redirect_request(req, None, 302, "Found", {}, "https://evil.example/steal")
+
+        class BigResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, n=-1):
+                return b"A" * (n if n > 0 else 100)
+
+        with patch.object(self.mod, "MAX_ARCHIVE_BYTES", 16), patch.object(provider._opener, "open", return_value=BigResponse()):
+            with self.assertRaisesRegex(ValueError, "size limit"):
+                provider._http_get("https://subsunacs.net/subtitles/Dune-144478/!")
+
+        with patch.object(self.mod.time, "sleep") as mock_sleep:
+            self.mod._sleep({"request_delay_ms": "250"})
+            mock_sleep.assert_called_once_with(0.25)
+
+        start = time.monotonic()
+        self.assertEqual(self.mod.parse_search_results(b"<tr " * 5000), [])
+        self.assertLess(time.monotonic() - start, 0.5)
+
 
 if __name__ == "__main__":
     unittest.main()

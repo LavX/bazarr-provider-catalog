@@ -1035,6 +1035,93 @@ class TurkceAltyaziDownloadTests(unittest.TestCase):
         self.assertEqual(results[0]["provider_payload"]["season"], 1)
         self.assertEqual(results[0]["provider_payload"]["episode"], 2)
 
+    def test_security_allowlist_flaresolverr_7z_forced_empty_link_and_session_close(self):
+        import urllib.error
+        from unittest.mock import patch
+
+        provider = self.mod.TurkceAltyaziOrgProvider()
+        for bad in ("file:///etc/passwd", "http://turkcealtyazi.org/mov/1", "https://evil.example/steal"):
+            with self.assertRaises(ValueError):
+                provider.download({"page_url": bad}, {"alpha3": "tur"}, {"cookies": "cf_clearance=secret"})
+
+        # Empty href in search row must be dropped instead of resolving to BASE_URL.
+        empty_link_html = b"""
+        <div class="altsonsez2">
+          <div class="alisim"><a href="">Empty</a></div>
+          <div class="aldil"><span class="flagtr"></span></div>
+          <div class="ripdiv"><span class="rps r12"></span></div>
+        </div>
+        """
+        self.assertEqual(self.mod.parse_search_page(empty_link_html, {"kind": "movie"}), [])
+
+        # Replaced session is closed when user_agent changes.
+        closed = []
+        provider._session = type("S", (), {"close": lambda self: closed.append(True)})()
+        provider._headers({"user_agent": "NewUA/2.0"})
+        self.assertEqual(closed, [True])
+
+        # FlareSolverr rejects file:// scheme, closes HTTPError, rejects non-dict JSON, and caps reads.
+        with self.assertRaises(PermissionError):
+            provider._post_flaresolverr("file:///etc/passwd", {}, 5)
+
+        fs_closed = []
+
+        class FakeFP(io.BytesIO):
+            def close(self):
+                fs_closed.append(True)
+                super().close()
+
+        fs_err = urllib.error.HTTPError("http://127.0.0.1:8191/v1", 502, "Bad Gateway", {}, FakeFP(b""))
+
+        class ErrOpener:
+            def open(self, req, timeout=5):
+                del req, timeout
+                raise fs_err
+
+        with patch.object(self.mod.urllib.request, "build_opener", return_value=ErrOpener()):
+            with self.assertRaises(PermissionError):
+                provider._post_flaresolverr("http://127.0.0.1:8191/v1", {}, 5)
+        self.assertTrue(fs_closed)
+
+        class ListJsonOpener:
+            def open(self, req, timeout=5):
+                del req, timeout
+                return io.BytesIO(b"[]")
+
+        with patch.object(self.mod.urllib.request, "build_opener", return_value=ListJsonOpener()):
+            with self.assertRaises(PermissionError):
+                provider._post_flaresolverr("http://127.0.0.1:8191/v1", {}, 5)
+
+        # Redirect off turkcealtyazi.org is blocked before following.
+        redir_session = FakeSession(
+            [FakeResponse(302, b"", {"Location": "https://evil.example/leak"}, "https://turkcealtyazi.org/mov/1")]
+        )
+        provider._session = redir_session
+        with self.assertRaises(ValueError):
+            provider._send("GET", "https://turkcealtyazi.org/mov/1", {}, {"cf_clearance": "s"}, None, 5, True)
+
+        # 7z archive passthrough.
+        seven_z = b"7z\xbc\xaf\x27\x1c" + b"\x00" * 32
+        p7 = self._provider_with_archive(seven_z)
+        res7 = p7.download(
+            {"page_url": "https://turkcealtyazi.org/serie/201/pack.html", "season": 1, "episode": 4},
+            {"alpha3": "tur"},
+            {},
+        )
+        self.assertEqual(base64.b64decode(res7["archive_b64"]), seven_z)
+        self.assertEqual(res7["episode"], 4)
+
+        # Forced member is excluded before pinning.
+        forced_pack = _zip_with(["Show.S01E02.forced.tr.srt", "Show.S01E03.srt"])
+        pf = self._provider_with_archive(forced_pack)
+        resf = pf.download(
+            {"page_url": "https://turkcealtyazi.org/serie/201/pack.html", "season": 1, "episode": 2},
+            {"alpha3": "tur"},
+            {},
+        )
+        self.assertNotIn("member", resf)
+        self.assertEqual(resf["episode"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

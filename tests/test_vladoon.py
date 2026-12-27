@@ -1352,8 +1352,9 @@ class SearchTests(VladoonTestCase):
             urllib.error.HTTPError(url, 500, "server error", None, None)
         )
 
-        with self.assertRaises(urllib.error.HTTPError):
+        with self.assertRaises(urllib.error.HTTPError) as raised:
             provider.search(_movie_video(), [{"alpha3": "bul"}], {})
+        raised.exception.close()
 
     def test_episode_search_downloads_the_requested_member(self):
         provider = self._provider_with_responses(
@@ -2722,8 +2723,9 @@ class DownloadTests(VladoonTestCase):
             _ for _ in ()
         ).throw(urllib.error.HTTPError(url, 503, "unavailable", None, None))
 
-        with self.assertRaises(urllib.error.HTTPError):
+        with self.assertRaises(urllib.error.HTTPError) as raised:
             provider.download(self._episode_payload(), {"alpha3": "bul"}, {})
+        raised.exception.close()
 
 
 class ResponseBoundsTests(VladoonTestCase):
@@ -2745,7 +2747,7 @@ class ResponseBoundsTests(VladoonTestCase):
     def _provider_with_body(self, body):
         provider = self.mod.VladoonProvider()
         patcher = patch.object(
-            self.mod.urllib.request, "urlopen", return_value=self._Response(body)
+            provider._opener, "open", return_value=self._Response(body)
         )
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -2803,6 +2805,36 @@ class SleepTests(VladoonTestCase):
         with patch.object(self.mod.time, "sleep") as sleep:
             self.mod._sleep({"request_delay_ms": 60000})
             sleep.assert_called_once_with(5.0)
+
+    def test_trailing_language_forced_rar_7z_and_redirect_allowlist(self):
+        self.assertTrue(self.mod._is_forced_member("Movie.forced.bg.srt"))
+        self.assertTrue(self.mod._is_forced_member("Movie.forced.bul.srt"))
+        self.assertFalse(self.mod._is_forced_member("show.s01e01.forced.1080p.srt"))
+
+        provider = self.mod.VladoonProvider()
+        for bad in ("file:///etc/passwd", "http://vladoon.com/subs/download/1", "https://evil.example/x"):
+            with self.assertRaises(ValueError):
+                provider._http_get(bad)
+        handler = next(
+            h for h in provider._opener.handlers if isinstance(h, self.mod.urllib.request.HTTPRedirectHandler)
+        )
+        req = self.mod.urllib.request.Request("https://vladoon.com/subs/download/1")
+        with self.assertRaises(ValueError):
+            handler.redirect_request(req, None, 302, "Found", {}, "http://vladoon.com/subs/download/1")
+        with self.assertRaises(ValueError):
+            handler.redirect_request(req, None, 302, "Found", {}, "https://evil.example/a.zip")
+
+        for archive in (b"Rar!\x1a\x07\x00" + b"\x00" * 24, b"7z\xbc\xaf\x27\x1c" + b"\x00" * 24):
+            provider._http_get = lambda url, timeout=30, max_bytes=None, b=archive: b
+            res = provider.download(
+                {"provider": "vladoon", "item_id": "20554", "kind": "episode", "season": 1, "episode": 3},
+                {"alpha3": "bul"},
+                {},
+            )
+            self.assertEqual(base64.b64decode(res["archive_b64"]), archive)
+            self.assertEqual(res["season"], 1)
+            self.assertEqual(res["episode"], 3)
+            self.assertNotIn("member", res)
 
 
 if __name__ == "__main__":

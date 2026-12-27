@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "1dd684366708c5573cfeed82df8555f70ab2916da7b4ba1b6cc6555c235eb3b4",
+  "bundle_sha256": "e65dc143d7a0e16cacad8bc6f8c8e8d79e87ef514b848e85465a10976a16b679",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -30,7 +30,7 @@
   "entry_class": "YifySubtitlesProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "c4615d77079b0462212c3615db59b07e523ae342e7b5a0ad8cc6ef429632f719"
+    "provider.py": "310a14b422bc4e7f9f74d0cf66180faffdf904e150cb98ba5bf3546fa986f822"
   },
   "languages": [
     "abk",
@@ -123,5 +123,5 @@
   "supported_media": [
     "movie"
   ],
-  "version": "0.2.0"
+  "version": "0.2.1"
 }

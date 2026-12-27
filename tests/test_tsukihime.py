@@ -870,6 +870,45 @@ class TsukiHimeProviderTests(unittest.TestCase):
             with self.subTest(language=language):
                 self.assertIn(language, manifest["languages"])
 
+    def test_get_json_closes_http_error_on_404_and_500(self):
+        for code in (404, 500):
+            closed = []
+
+            class FakeFP(io.BytesIO):
+                def close(self):
+                    closed.append(True)
+                    super().close()
+
+            err = urllib.error.HTTPError(f"{API}/animes/anilist/1", code, "err", {}, FakeFP(b""))
+            provider, _ = self._provider({f"{API}/animes/anilist/1": err})
+            if code == 404:
+                self.assertIsNone(provider._get_json("/animes/anilist/1"))
+            else:
+                with self.assertRaises(RuntimeError):
+                    provider._get_json("/animes/anilist/1")
+            self.assertTrue(closed)
+
+    def test_download_leaves_non_utf8_encoding_unset_for_host_chardet(self):
+        provider, _ = self._provider({})
+        shift_jis_bytes = "日本語字幕".encode("shift_jis")
+        compressed = lzma.compress(shift_jis_bytes)
+        provider._http_get = lambda url, timeout=15, max_bytes=None: compressed
+
+        result = provider.download(
+            {
+                "provider": "tsukihime",
+                "schema": 1,
+                "attachment_id": 2,
+                "release_id": 302,
+                "animetosho": False,
+                "format": "srt",
+            },
+            {"alpha3": "jpn"},
+            {},
+        )
+        self.assertEqual(base64.b64decode(result["content_b64"]), shift_jis_bytes)
+        self.assertIsNone(result["encoding"])
+
 
 if __name__ == "__main__":
     unittest.main()

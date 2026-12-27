@@ -23,6 +23,8 @@ API_BASE_URL = "https://kodi.titlovi.com/api/subtitles"
 TOKEN_URL = f"{API_BASE_URL}/gettoken"
 SEARCH_URL = f"{API_BASE_URL}/search"
 HTTP_TIMEOUT_SECONDS = 15
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024
+MAX_ERROR_BYTES = 64 * 1024
 # Transport-level retry for transient network blips (mirrors upstream subliminal's
 # RetryingSession/ProviderRetryMixin: a few attempts with exponential backoff). Only
 # raw transport errors and 5xx/429 are retried; every other failure propagates as-is.
@@ -129,7 +131,11 @@ class TitloviProvider:
         try:
             _sleep(config)
             response, token_refreshed = self._search_page_with_refresh(base_params, config, token_refreshed)
-            results.extend(response.get("SubtitleResults") or [])
+            if not isinstance(response, dict):
+                return results, True, token_refreshed
+            first_items = response.get("SubtitleResults")
+            if isinstance(first_items, list):
+                results.extend(first_items)
             pages_available = _safe_int(response.get("PagesAvailable")) or 1
             base_pages = min(pages_available, MAX_SEARCH_PAGES)
             max_pages = min(pages_available, MAX_EPISODE_SCAN_PAGES) if is_episode else base_pages
@@ -148,8 +154,8 @@ class TitloviProvider:
                 page_params["pg"] = page
                 _sleep(config)
                 response, token_refreshed = self._search_page_with_refresh(page_params, config, token_refreshed)
-                page_results = response.get("SubtitleResults") or []
-                if not page_results:
+                page_results = response.get("SubtitleResults") if isinstance(response, dict) else None
+                if not isinstance(page_results, list) or not page_results:
                     break
                 results.extend(page_results)
                 page += 1
@@ -230,6 +236,8 @@ class TitloviProvider:
             raise PermissionError("Titlovi login failed")
         _raise_for_status(response, TOKEN_URL)
         payload = _json_body(response.body, "titlovi login did not return JSON")
+        if not isinstance(payload, dict):
+            raise ValueError("titlovi login did not return a JSON object")
         self._login_token = _coerce_text(payload.get("Token"))
         self._user_id = _coerce_text(payload.get("UserId"))
         self._token_expires_at = _parse_expiration(payload.get("ExpirationDate"))
@@ -399,22 +407,26 @@ def extract_download(body, payload=None):
 
 
 def _is_archive_body(body):
-    return _is_rar_archive(body) or zipfile.is_zipfile(io.BytesIO(body or b""))
+    raw = body or b""
+    return _is_rar_archive(raw) or raw.startswith(b"7z\xbc\xaf\x27\x1c") or zipfile.is_zipfile(io.BytesIO(raw))
 
 
 def _select_script_member(body, payload):
     # Pin the Serbian script the user requested (Cyrl vs Latin). The host cannot tell the
     # two alphabets apart, so we only step in for Serbian zips that actually mix scripts;
-    # rar (not stdlib-listable), single-script, or non-Serbian archives return None and the
-    # caller falls back to host-side episode selection.
+    # rar/7z (not stdlib-listable), single-script, or non-Serbian archives return None and
+    # the caller falls back to host-side episode selection.
     payload = payload or {}
-    if payload.get("language") != "srp" or _is_rar_archive(body) or not zipfile.is_zipfile(io.BytesIO(body)):
+    raw = body or b""
+    if payload.get("language") != "srp" or _is_rar_archive(raw) or raw.startswith(b"7z\xbc\xaf\x27\x1c") or not zipfile.is_zipfile(io.BytesIO(raw)):
         return None
-    with zipfile.ZipFile(io.BytesIO(body)) as archive:
+    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
         candidates = [
             name
             for name in archive.namelist()
-            if _subtitle_extension(name) and not name.rsplit("/", 1)[-1].startswith(".")
+            if _subtitle_extension(name)
+            and not name.rsplit("/", 1)[-1].startswith(".")
+            and "forced" not in re.split(r"[^a-z0-9]+", name.rsplit("/", 1)[-1].rsplit(".", 1)[0].lower())
         ]
     if len(candidates) < 2:
         return None
@@ -736,7 +748,7 @@ def _http_error_headers(error):
 
 def _http_error_response(error):
     try:
-        body = error.read()
+        body = error.read(MAX_ERROR_BYTES)
     finally:
         error.close()
     return HttpResponse(error.code, body, _http_error_headers(error))
@@ -771,17 +783,24 @@ class _TitloviRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 def _urlopen_with_retry(request, timeout):
     # Perform the raw urllib call with a bounded retry on transient transport failures.
-    # The retry wraps the existing behaviour: a successful response and a non-retriable
-    # HTTPError (4xx other than 429) return exactly what the helper returned before, and
-    # 5xx/429 are still converted to an HttpResponse so callers keep their 429 -> error
-    # mapping and _raise_for_status handling. Only genuine network blips are retried.
-    _require_titlovi_url(request.full_url)
+    # Construct a fresh Request per attempt so ProxyHandler mutations do not corrupt
+    # retries through an HTTPS proxy.
+    req_url = _require_titlovi_url(request.full_url)
+    req_data = request.data
+    req_headers = dict(request.header_items())
+    req_method = request.get_method()
     opener = urllib.request.build_opener(_TitloviRedirectHandler())
     last_error = None
     for attempt in range(1, HTTP_MAX_ATTEMPTS + 1):
+        attempt_req = urllib.request.Request(
+            req_url, data=req_data, headers=dict(req_headers), method=req_method
+        )
         try:
-            with opener.open(request, timeout=timeout) as response:
-                return HttpResponse(response.getcode(), response.read(), dict(response.headers.items()))
+            with opener.open(attempt_req, timeout=timeout) as response:
+                data = response.read(MAX_RESPONSE_BYTES + 1)
+                if len(data) > MAX_RESPONSE_BYTES:
+                    raise ValueError("titlovi response exceeded size limit")
+                return HttpResponse(response.getcode(), data, dict(response.headers.items()))
         except urllib.error.HTTPError as error:
             response = _http_error_response(error)
             if response.status_code in RETRY_STATUS_CODES and attempt < HTTP_MAX_ATTEMPTS:
@@ -820,9 +839,12 @@ def _retry_after_seconds(response):
 
 def _json_body(body, message):
     try:
-        return json.loads(_decode(body))
+        parsed = json.loads(_decode(body))
     except json.JSONDecodeError as exc:
         raise ValueError(message) from exc
+    if not isinstance(parsed, dict):
+        raise ValueError(message)
+    return parsed
 
 
 def _raise_for_status(response, url):
@@ -835,7 +857,7 @@ def _sort_results(results):
 
 
 def _sleep(config):
-    delay_ms = (config or {}).get("request_delay_ms", 0) or 0
+    delay_ms = _safe_int((config or {}).get("request_delay_ms")) or 0
     if delay_ms > 0:
         time.sleep(min(delay_ms, 5000) / 1000.0)
 

@@ -6,7 +6,6 @@ import json
 import lzma
 import os
 import re
-import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -150,9 +149,11 @@ class TsukiHimeProvider:
         try:
             body = self._http_get(url, max_bytes=MAX_API_RESPONSE_BYTES)
         except urllib.error.HTTPError as error:
-            if error.code == 404:
+            code = error.code
+            error.close()
+            if code == 404:
                 return None
-            raise RuntimeError(f"TsukiHime API returned HTTP {error.code}") from error
+            raise RuntimeError(f"TsukiHime API returned HTTP {code}") from error
         if len(body) > MAX_API_RESPONSE_BYTES:
             raise ValueError("TsukiHime API response exceeded the size limit")
         try:
@@ -265,7 +266,7 @@ class TsukiHimeProvider:
             content.decode("utf-8")
             encoding = "utf-8"
         except UnicodeDecodeError:
-            encoding = "latin-1"
+            encoding = None
         return {
             "content_b64": base64.b64encode(content).decode("ascii"),
             "content_sha256": hashlib.sha256(content).hexdigest(),

@@ -209,6 +209,82 @@ class SubtisProviderTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "provider"):
             provider.download({"provider": "other", "schema": 1, "download_url": "https://example.test/a.srt"}, {}, {})
 
+    def test_download_rejects_html_and_returns_archives_as_archive_b64(self):
+        import io
+        import zipfile
+
+        url = "https://api.subt.is/v1/subtitle/download/man-of-steel-es.srt"
+        html_provider = self.make_provider(bytes_by_url={url: b"<!doctype html><html><body>err</body></html>"})
+        with self.assertRaisesRegex(ValueError, "HTML"):
+            html_provider.download({"provider": "subtis", "schema": 1, "download_url": url}, {}, {})
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("movie.srt", b"1\n00:00:01,000 --> 00:00:02,000\nHola\n")
+        for archive in (buf.getvalue(), b"Rar!\x1a\x07\x00rarbody", b"7z\xbc\xaf\x27\x1c7zbody"):
+            p = self.make_provider(bytes_by_url={url: archive})
+            res = p.download({"provider": "subtis", "schema": 1, "download_url": url}, {}, {})
+            self.assertEqual(base64.b64decode(res["archive_b64"]), archive)
+            self.assertEqual(res["archive_sha256"], hashlib.sha256(archive).hexdigest())
+            self.assertNotIn("content_b64", res)
+
+    def test_http_client_closes_http_error_enforces_allowlist_and_read_cap(self):
+        import io
+        import urllib.error
+        import urllib.request
+        from unittest.mock import patch
+
+        client = self.module.SubtisHttpClient()
+        for bad in ("file:///etc/passwd", "http://api.subt.is/v1/x", "https://evil.example/sub.srt"):
+            with self.assertRaises(ValueError):
+                client.get_bytes(bad)
+            with self.assertRaises(ValueError):
+                client.get_json(bad)
+
+        # Supabase storage HTTPS URLs are allowed for downloads/redirects, not for API JSON.
+        with self.assertRaises(ValueError):
+            client.get_json("https://proj.supabase.co/storage/v1/object/public/subtitles/a.srt")
+
+        dl_handler = next(
+            h for h in client._download_opener.handlers if isinstance(h, urllib.request.HTTPRedirectHandler)
+        )
+        req = urllib.request.Request("https://api.subt.is/v1/subtitle/link/1")
+        redirected = dl_handler.redirect_request(
+            req, None, 302, "Found", {}, "https://proj.supabase.co/storage/v1/object/public/subtitles/a.srt"
+        )
+        self.assertIsNotNone(redirected)
+        with self.assertRaises(ValueError):
+            dl_handler.redirect_request(req, None, 302, "Found", {}, "https://evil.example/a.srt")
+
+        closed = []
+
+        class FakeFP(io.BytesIO):
+            def close(self):
+                closed.append(True)
+                super().close()
+
+        err = urllib.error.HTTPError("https://api.subt.is/v1/x", 404, "Not Found", {}, FakeFP(b""))
+        with patch.object(client._json_opener, "open", side_effect=err):
+            with self.assertRaises(self.module.SubtisNotFound):
+                client.get_json("https://api.subt.is/v1/subtitle/find/file/name/a.mkv")
+        self.assertTrue(closed)
+
+        class BigResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, n=-1):
+                return b"z" * (n if n > 0 else 100)
+
+        with patch.object(self.module, "_MAX_DOWNLOAD_BYTES", 16), patch.object(
+            client._download_opener, "open", return_value=BigResp()
+        ):
+            with self.assertRaisesRegex(ValueError, "size limit"):
+                client.get_bytes("https://api.subt.is/v1/subtitle/link/1")
+
 
 if __name__ == "__main__":
     unittest.main()

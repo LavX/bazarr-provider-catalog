@@ -26,6 +26,8 @@ TRANSIENT_HTTP_STATUSES = frozenset({500, 502, 503, 504})
 RETRY_DELAY_SECONDS = 1
 SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".sub", ".vtt")
 ARCHIVE_SIGNATURES = (b"PK\x03\x04", b"Rar!\x1a\x07", b"7z\xbc\xaf\x27\x1c")
+PASSTHROUGH_ARCHIVE_SIGNATURES = (b"Rar!\x1a\x07\x00", b"Rar!\x1a\x07\x01\x00", b"7z\xbc\xaf\x27\x1c")
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 
 logger = logging.getLogger(__name__)
 
@@ -274,6 +276,11 @@ def extract_download(body, payload=None):
             "archive_sha256": hashlib.sha256(body).hexdigest(),
             "member": selected,
         }
+    if body.startswith(PASSTHROUGH_ARCHIVE_SIGNATURES):
+        return {
+            "archive_b64": base64.b64encode(body).decode("ascii"),
+            "archive_sha256": hashlib.sha256(body).hexdigest(),
+        }
     if _looks_like_html(body):
         raise ValueError("yifysubtitles download returned HTML instead of a ZIP archive")
     if body.startswith(ARCHIVE_SIGNATURES):
@@ -281,12 +288,20 @@ def extract_download(body, payload=None):
     return _content_payload(body, _format_from_filename(filename))
 
 
+def _is_forced_subtitle_name(name):
+    stem = os.path.splitext((name or "").replace("\\", "/").rsplit("/", 1)[-1])[0]
+    return "forced" in re.split(r"[^a-z0-9]+", stem.lower())
+
+
 def select_subtitle_file(names, payload=None):
     payload = payload or {}
     release = payload.get("release") or ""
-    candidates = [name for name in names if _is_supported_subtitle_name(name)]
-    if not candidates:
+    supported = [name for name in names if _is_supported_subtitle_name(name)]
+    if not supported:
         raise ValueError("yifysubtitles archive contains no supported subtitle files")
+    candidates = [name for name in supported if not _is_forced_subtitle_name(name)]
+    if not candidates:
+        raise ValueError("yifysubtitles archive contains only forced subtitle files")
 
     def score(name):
         value = 0
@@ -359,11 +374,14 @@ class YifySubtitlesProvider:
             error.close()
             logger.debug("YIFY answered HTTP %s for %s, retrying once", error.code, url)
         time.sleep(RETRY_DELAY_SECONDS)
-        return self._read(request, timeout)
+        return self._read(urllib.request.Request(url, headers=headers), timeout)
 
     def _read(self, request, timeout):
         with self._opener.open(request, timeout=timeout) as response:
-            return response.read()
+            body = response.read(MAX_RESPONSE_BYTES + 1)
+        if len(body) > MAX_RESPONSE_BYTES:
+            raise ValueError("yifysubtitles response exceeded size limit")
+        return body
 
     def search(self, video, languages, config):
         config = dict(config or {})

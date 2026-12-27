@@ -1,8 +1,10 @@
 import base64
 import hashlib
+import io
 import json
 import os
 import struct
+import zipfile
 from urllib import error, parse, request
 
 
@@ -11,10 +13,22 @@ API_BASE_URL = "https://api.subt.is/v1"
 _SUPPORTED_MEDIA = {"movie"}
 _DEFAULT_TIMEOUT = 10
 _DOWNLOAD_TIMEOUT = 30
+_MAX_JSON_BYTES = 2 * 1024 * 1024
+_MAX_DOWNLOAD_BYTES = 32 * 1024 * 1024
+_ARCHIVE_SIGNATURES = (b"Rar!\x1a\x07\x00", b"Rar!\x1a\x07\x01\x00", b"7z\xbc\xaf\x27\x1c")
 
 
 class SubtisNotFound(ValueError):
     pass
+
+
+def _validate_subtis_url(url, *, allow_storage=False):
+    p = parse.urlsplit(str(url or ""))
+    h = (p.hostname or "").lower()
+    ok = h == "subt.is" or h.endswith(".subt.is") or (allow_storage and h.endswith(".supabase.co"))
+    if p.scheme.lower() != "https" or p.port not in (None, 443) or "@" in p.netloc or not ok:
+        raise ValueError("Subtis URL must use an allowed HTTPS host")
+    return str(url)
 
 
 class SubtisHttpClient:
@@ -22,19 +36,39 @@ class SubtisHttpClient:
         self.timeout = int(timeout)
         self.download_timeout = int(download_timeout)
 
+        def _make_opener(allow_storage):
+            class _Handler(request.HTTPRedirectHandler):
+                def redirect_request(self, req, fp, code, msg, headers, newurl):
+                    try:
+                        nxt = _validate_subtis_url(parse.urljoin(req.full_url, str(newurl or "")), allow_storage=allow_storage)
+                    except ValueError:
+                        if fp is not None:
+                            fp.close()
+                        raise
+                    return super().redirect_request(req, fp, code, msg, headers, nxt)
+            return request.build_opener(_Handler())
+
+        self._json_opener = _make_opener(False)
+        self._download_opener = _make_opener(True)
+
     def get_json(self, url):
+        safe_url = _validate_subtis_url(url, allow_storage=False)
         req = request.Request(
-            str(url),
+            safe_url,
             headers={
                 "Accept": "application/json",
                 "User-Agent": "BazarrProviderHub/Subtis/1.0",
             },
         )
         try:
-            with request.urlopen(req, timeout=self.timeout) as response:  # noqa: S310
-                body = response.read()
+            with self._json_opener.open(req, timeout=self.timeout) as response:
+                body = response.read(_MAX_JSON_BYTES + 1)
+                if len(body) > _MAX_JSON_BYTES:
+                    raise ValueError("Subtis JSON response exceeded size limit")
         except error.HTTPError as exc:
-            if exc.code == 404:
+            code = exc.code
+            exc.close()
+            if code == 404:
                 raise SubtisNotFound("Subtis subtitle not found") from exc
             raise
         try:
@@ -43,15 +77,20 @@ class SubtisHttpClient:
             raise ValueError("Subtis response is not valid JSON") from exc
 
     def get_bytes(self, url):
-        parsed = parse.urlparse(str(url))
-        if parsed.scheme not in {"http", "https"}:
-            raise ValueError("Subtis download_url must be http or https")
+        safe_url = _validate_subtis_url(url, allow_storage=True)
         req = request.Request(
-            str(url),
+            safe_url,
             headers={"User-Agent": "BazarrProviderHub/Subtis/1.0"},
         )
-        with request.urlopen(req, timeout=self.download_timeout) as response:  # noqa: S310
-            return response.read()
+        try:
+            with self._download_opener.open(req, timeout=self.download_timeout) as response:
+                body = response.read(_MAX_DOWNLOAD_BYTES + 1)
+                if len(body) > _MAX_DOWNLOAD_BYTES:
+                    raise ValueError("Subtis download exceeded size limit")
+                return body
+        except error.HTTPError as exc:
+            exc.close()
+            raise
 
 
 def _language_payload(language):
@@ -193,7 +232,7 @@ def _format_from_url(url):
 
 
 def _download_response(body, fmt):
-    if not body:
+    if not body or not body.strip():
         return {
             "content_b64": "",
             "content_sha256": "",
@@ -201,6 +240,14 @@ def _download_response(body, fmt):
             "format": fmt or "srt",
             "encoding": None,
             "empty": True,
+        }
+    head = body[:1024].lstrip().lower()
+    if head.startswith((b"<!doctype html", b"<html", b"<?xml", b"<!--")) or b"<body" in head or b"<head" in head:
+        raise ValueError("Subtis returned an HTML error page")
+    if body.startswith(_ARCHIVE_SIGNATURES) or zipfile.is_zipfile(io.BytesIO(body)):
+        return {
+            "archive_b64": base64.b64encode(body).decode("ascii"),
+            "archive_sha256": hashlib.sha256(body).hexdigest(),
         }
     return {
         "content_b64": base64.b64encode(body).decode("ascii"),
@@ -287,6 +334,7 @@ class SubtisProvider:
         download_url = str(payload.get("download_url") or "").strip()
         if not download_url:
             raise ValueError("Subtis download_url is required")
+        download_url = _validate_subtis_url(download_url, allow_storage=True)
         return _download_response(
             self.http_client.get_bytes(download_url),
             payload.get("format") or _format_from_url(download_url),

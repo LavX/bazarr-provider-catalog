@@ -1820,6 +1820,16 @@ class DownloadTests(UNIT3DTestCase):
         self.assertTrue(content["empty"])
         self.assertEqual(len(logs.output), 1)
 
+    def test_seven_zip_body_on_a_download_returns_archive_b64(self):
+        seven_z = b"7z\xbc\xaf\x27\x1c" + b"\x00" * 64
+        _server, base = self.serve(lambda record: (200, {"Content-Type": "application/octet-stream"}, seven_z))
+        content = self.download(base, extension="zip", season=2, episode=5)
+        self.assertEqual(base64.b64decode(content["archive_b64"]), seven_z)
+        self.assertEqual(content["archive_sha256"], hashlib.sha256(seven_z).hexdigest())
+        self.assertEqual(content["season"], 2)
+        self.assertEqual(content["episode"], 5)
+        self.assertNotIn("content_b64", content)
+
     def test_deeply_nested_json_download_is_a_candidate_skip(self):
         nested = b"[" * 100000 + b"]" * 100000
         _server, base = self.serve(lambda record: (200, {"Content-Type": "text/plain"}, nested))
