@@ -1567,8 +1567,8 @@ class _FakeResponse:
     def __exit__(self, *exc):
         return False
 
-    def read(self):
-        return self._body
+    def read(self, size=-1):
+        return self._body if size is None or size < 0 else self._body[:size]
 
 
 def _http_error(code, body=b"", headers=None):
@@ -1587,27 +1587,22 @@ class OpenSubtitlesComTransportRetryTests(unittest.TestCase):
         self.provider = self.mod.OpenSubtitlesComProvider()
         self.slept = []
         self.mod.time.sleep = lambda seconds: self.slept.append(seconds)
-        self._real_urlopen = self.mod.urllib.request.urlopen
-
-    def tearDown(self):
-        # urllib.request is a shared module; restore the real urlopen so the
-        # patch never leaks into other tests.
-        self.mod.urllib.request.urlopen = self._real_urlopen
 
     def _patch_urlopen(self, behaviors):
         # behaviors: list of either an exception (raised) or bytes (returned).
         calls = {"count": 0}
 
-        def fake_urlopen(request, timeout=None):
-            del request, timeout
-            index = calls["count"]
-            calls["count"] += 1
-            outcome = behaviors[index]
-            if isinstance(outcome, Exception):
-                raise outcome
-            return _FakeResponse(outcome)
+        class _FakeOpener:
+            def open(self, request, timeout=None):
+                del request, timeout
+                index = calls["count"]
+                calls["count"] += 1
+                outcome = behaviors[index]
+                if isinstance(outcome, Exception):
+                    raise outcome
+                return _FakeResponse(outcome)
 
-        self.mod.urllib.request.urlopen = fake_urlopen
+        self.provider._opener = _FakeOpener()
         return calls
 
     def test_retries_transient_urlerror_then_succeeds(self):
@@ -2020,6 +2015,71 @@ class OpenSubtitlesComTmdbAndAlternativeTitleTests(unittest.TestCase):
                 and p.get("episode_number") == 64
                 for p in subtitle_calls
             )
+        )
+
+    def test_hardening_guards_redirects_urls_archives_and_malformed_json(self):
+        # Redirect guard blocks credential leaks off opensubtitles.com and closes fp on malformed port
+        guard = self.mod._OpenSubtitlesRedirectGuard()
+        auth_req = self.mod.urllib.request.Request(
+            "https://api.opensubtitles.com/api/v1/subtitles",
+            headers={"Api-Key": "secret", "Authorization": "Bearer tok"},
+        )
+        with self.assertRaises(ValueError):
+            guard.redirect_request(auth_req, None, 302, "Found", {}, "https://evil.example/steal")
+        bad_port_fp = io.BytesIO(b"redirect")
+        with self.assertRaises(ValueError):
+            guard.redirect_request(auth_req, bad_port_fp, 302, "Found", {}, "https://api.opensubtitles.com:bad/x")
+        self.assertTrue(bad_port_fp.closed)
+        dl_req = self.mod.urllib.request.Request("https://dl.opensubtitles.com/sub.srt")
+        bad_dl_fp = io.BytesIO(b"redirect")
+        with self.assertRaises(ValueError):
+            guard.redirect_request(dl_req, bad_dl_fp, 302, "Found", {}, "https://dl.opensubtitles.com:bad/sub.srt")
+        self.assertTrue(bad_dl_fp.closed)
+        with self.assertRaises(ValueError):
+            self.mod._host_from_base_url("http://api.opensubtitles.com")
+        with self.assertRaises(ValueError):
+            self.mod._host_from_base_url("https://evil.example")
+        with self.assertRaises(ValueError):
+            self.mod._validate_download_link("file:///etc/passwd")
+
+        # ZIP member selection excludes __MACOSX, hidden, forced, wrong episode; RAR/7z carry season
+        rar_res = self.mod._download_payload(b"Rar!\x1a\x07\x00x", {"season": 3, "episode": 4}, "https://dl.opensubtitles.com/a.rar")
+        self.assertEqual(rar_res["season"], 3)
+        self.assertEqual(rar_res["episode"], 4)
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("__MACOSX/Show.S01E02.srt", b"x")
+            zf.writestr("Show.S01E02.forced.srt", b"x")
+            zf.writestr("Show.S01E01.srt", b"x")
+            zf.writestr("Show.S01E02.srt", b"x")
+        self.assertEqual(
+            self.mod._select_zip_member(buf.getvalue(), {"season": 1, "episode": 2}),
+            "Show.S01E02.srt",
+        )
+        forced_only = io.BytesIO()
+        with zipfile.ZipFile(forced_only, "w") as zf:
+            zf.writestr("Show.S01E02.forced.srt", b"x")
+        with self.assertRaises(ValueError):
+            self.mod._select_zip_member(forced_only.getvalue(), {"season": 1, "episode": 2})
+
+        # Malformed JSON / non-numeric feature_id / missing file_id do not crash
+        with self.assertRaises(ValueError):
+            self.mod._decode_json(b"[]")
+        provider = self._provider(
+            lambda path, params, headers, timeout=30: {
+                "data": ["bad", {"id": "not-a-num", "attributes": {"title": "Dune", "year": 2021, "feature_type": "Movie"}}]
+            }
+        )
+        self.assertIsNone(provider._search_title_id({"kind": "movie", "title": "Dune", "year": 2021}, {"username": "u", "password": "p"}))
+        self.assertEqual(
+            provider._results_from_response(
+                {"kind": "movie", "title": "Dune"},
+                [{"alpha3": "eng"}],
+                {"data": ["bad", {"id": "1", "attributes": {"language": "en", "files": [{"file_name": "no-id.srt"}]}}]},
+                {},
+            ),
+            [],
         )
 
 

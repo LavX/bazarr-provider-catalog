@@ -51,6 +51,8 @@ BASE_URL = "https://www.legendasdivx.pt"
 LOGIN_URL = f"{BASE_URL}/forum/ucp.php?mode=login"
 SEARCH_URL = f"{BASE_URL}/modules.php"
 HTTP_TIMEOUT_SECONDS = 30
+MAX_DOWNLOAD_BYTES = 32 * 1024 * 1024
+MAX_HELPER_BYTES = 8 * 1024 * 1024
 # The site's real ceiling is 150 searches a day; stop short of it so a search
 # never trips the block that follows.
 SAFE_SEARCH_LIMIT = 145
@@ -115,7 +117,9 @@ _LINE_BREAK_RE = re.compile(r"<\s*br\s*/?>|</\s*(?:p|div|li|tr)\s*>", re.I)
 _LINE_WS_RE = re.compile(r"[^\S\n]+")
 _NON_ALNUM_RE = re.compile(r"[\W_]+", re.UNICODE)
 _INPUT_RE = re.compile(r"<input\b(?P<attrs>[^>]*)>", re.I | re.S)
-_ATTR_RE = re.compile(r"([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(['\"])(.*?)\2", re.S)
+_ATTR_RE = re.compile(
+    r"""(?<![A-Za-z0-9_.:-])([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)')"""
+)
 _SUB_BOX_SPLIT_RE = re.compile(r"<div\b[^>]*class=['\"][^'\"]*\bsub_box\b[^'\"]*['\"][^>]*>", re.I)
 _HITS_RE = re.compile(r"<th[^>]*>\s*Hits:\s*</th>\s*<td[^>]*>(?P<value>.*?)</td>", re.I | re.S)
 _FPS_RE = re.compile(r"<th[^>]*>\s*Frame\s*Rate:\s*</th>\s*<td[^>]*>(?P<value>.*?)</td>", re.I | re.S)
@@ -163,6 +167,8 @@ _CONTENT_DISPOSITION_RE = re.compile(
 _MICRODVD_RE = re.compile(rb"^\{\d+\}\{\d+\}")
 _RAR4_MAGIC = b"Rar!\x1a\x07\x00"
 _RAR5_MAGIC = b"Rar!\x1a\x07\x01\x00"
+_SEVEN_ZIP_MAGIC = b"7z\xbc\xaf\x27\x1c"
+_FORCED_TAG_RE = re.compile(r"(?:^|[._\-\s\[(])forced(?:subs?)?(?:$|[._\-\s\])])", re.I)
 
 # Release tags that are pure digits once the name is split on punctuation. They
 # have to go before a bare number in an archive member can be read as an episode,
@@ -187,7 +193,7 @@ _RELEASE_NOISE_RE = re.compile(
 # is what stops "S01E01.1080p" from reading as a second episode 108.
 _EPISODE_END = r"(?![0-9])(?![a-df-z])(?!e(?![0-9]))"
 _EXPLICIT_EPISODE_RE = re.compile(
-    r"\bs0*(?P<season>\d{1,2})\s*[._\- ]?\s*e0*(?P<episode>\d{1,3})" + _EPISODE_END
+    r"\bs0*(?P<season>\d{1,2})\s*(?:[._\-]\s*)?e0*(?P<episode>\d{1,3})" + _EPISODE_END
     # A continuation is another E token, or a bare number behind a real separator
     # so the compact "S01E01-03" range is covered too.
     + r"(?P<extra>(?:\s*[-_.]\s*e?0*\d{1,3}" + _EPISODE_END
@@ -198,7 +204,9 @@ _EXPLICIT_XFORM_RE = re.compile(r"\b(?P<season>\d{1,2})x0*(?P<episode>\d{1,3})\b
 _EXPLICIT_EPISODE_ONLY_RE = re.compile(
     r"\b(?:e|ep|episode|epis\w?dio)\.?\s*0*(?P<episode>\d{1,3})\b", re.I
 )
-_EXTRA_EPISODE_RE = re.compile(r"(?P<sep>[-_.]?)\s*e?0*(?P<episode>\d{1,3})" + _EPISODE_END, re.I)
+_EXTRA_EPISODE_RE = re.compile(
+    r"(?:(?P<sep>[-_.])\s*)?(?:e0*|(?<!\d)0*)(?P<episode>\d{1,3})" + _EPISODE_END, re.I
+)
 _SEASON_WORD_RE = re.compile(r"\b(?:s|season|temporada)\.?\s*0*(?P<season>\d{1,2})\b", re.I)
 _BARE_NUMBER_RE = re.compile(r"(?<![0-9a-zA-Z])(?P<number>\d{1,4})(?![0-9a-zA-Z])")
 
@@ -286,6 +294,7 @@ class LegendasDivxProvider:
         page_link = payload.get("page_link")
         if not page_link:
             raise ValueError("legendasdivx download requires page_link")
+        page_link = _validate_site_url(page_link)
         config = dict(config or {})
         self._ensure_authenticated(config)
         _sleep(config)
@@ -475,6 +484,7 @@ class LegendasDivxProvider:
         solver_url = str(config.get("captcha_solver_url") or "").strip()
         if not solver_url:
             return None
+        origin = _validate_service_url(solver_url, "legendasdivx captcha_solver_url")
         payload = {"site_key": site_key or "", "site_url": page_url, "provider": PROVIDER_ID}
         headers = {"Accept": "application/json", "Content-Type": "application/json"}
         token = str(config.get("captcha_solver_token") or "").strip()
@@ -486,16 +496,27 @@ class LegendasDivxProvider:
         request = urllib.request.Request(
             solver_url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST"
         )
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            body = response.read()
+        opener = urllib.request.build_opener(_SameOriginRedirect(origin))
+        try:
+            with opener.open(request, timeout=timeout) as response:
+                body = _read_bounded(response, MAX_HELPER_BYTES, "legendasdivx captcha solver")
+        except urllib.error.HTTPError as error:
+            error.close()
+            raise
         try:
             parsed = json.loads(body.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as error:
             raise ValueError("legendasdivx captcha solver returned invalid JSON") from error
-        for key in ("response", "token", "captcha_response", "gRecaptchaResponse", "g-recaptcha-response"):
-            if parsed.get(key):
-                return str(parsed[key])
-        return None
+        if not isinstance(parsed, dict):
+            raise ValueError("legendasdivx captcha solver returned invalid JSON")
+        return next(
+            (
+                str(parsed[k])
+                for k in ("response", "token", "captcha_response", "gRecaptchaResponse", "g-recaptcha-response")
+                if parsed.get(k)
+            ),
+            None,
+        )
 
     # -------------------------------------------------------------------- HTTP
 
@@ -508,40 +529,59 @@ class LegendasDivxProvider:
         return self._request("POST", url, data or {}, config, referer, timeout, allow_redirects)
 
     def _request(self, method, url, data, config, referer, timeout, allow_redirects):
+        url = _validate_site_url(url)
         headers = _browser_headers(referer, self._flaresolverr_user_agent or self._user_agent)
         scraper = self._get_scraper()
         if scraper is not None:
             if data is not None:
                 headers["Content-Type"] = "application/x-www-form-urlencoded"
-            try:
-                response = scraper.request(
-                    method, url, data=data, headers=headers, timeout=timeout,
-                    allow_redirects=allow_redirects,
+            current_url = url
+            current_method = method
+            current_data = data
+            for hop in range(6):
+                try:
+                    response = scraper.request(
+                        current_method, current_url, data=current_data, headers=headers,
+                        timeout=timeout, allow_redirects=False,
+                    )
+                except Exception as error:
+                    if _flaresolverr_url(config) and _is_cloudflare_exception(error):
+                        return self._flaresolverr_request(method, url, data, config)
+                    raise
+                resp_headers = _response_headers(getattr(response, "headers", None))
+                status_code = getattr(response, "status_code", 0)
+                if allow_redirects and status_code in REDIRECT_STATUS_CODES and hop < 5:
+                    location = next(
+                        (v for k, v in resp_headers.items() if k.lower() == "location"), ""
+                    )
+                    if location:
+                        current_url = _validate_site_url(urllib.parse.urljoin(current_url, location))
+                        if status_code in {301, 302, 303}:
+                            current_method = "GET"
+                            current_data = None
+                        continue
+                # response.content is already decoded: urllib3 unwraps gzip, deflate and
+                # brotli before requests hands it over. Decompressing it here on the
+                # strength of the Content-Encoding header is a double decode, and that
+                # is precisely the failure that was removed from the built-in provider.
+                body = getattr(response, "content", None)
+                if body is None:
+                    body = str(getattr(response, "text", "")).encode("utf-8")
+                if len(body) > MAX_DOWNLOAD_BYTES:
+                    raise ValueError("legendasdivx response exceeded size limit")
+                result = HttpResponse(
+                    status_code,
+                    body,
+                    resp_headers,
+                    str(getattr(response, "url", current_url) or current_url),
                 )
-            except Exception as error:
-                if _flaresolverr_url(config) and _is_cloudflare_exception(error):
-                    return self._flaresolverr_request(method, url, data, config)
-                raise
-            # response.content is already decoded: urllib3 unwraps gzip, deflate and
-            # brotli before requests hands it over. Decompressing it here on the
-            # strength of the Content-Encoding header is a double decode, and that
-            # is precisely the failure that was removed from the built-in provider.
-            body = getattr(response, "content", None)
-            if body is None:
-                body = str(getattr(response, "text", "")).encode("utf-8")
-            result = HttpResponse(
-                getattr(response, "status_code", 0),
-                body,
-                _response_headers(getattr(response, "headers", None)),
-                str(getattr(response, "url", url) or url),
-            )
-            if _is_cloudflare_challenge(result.status, result.headers, result.body):
-                if _flaresolverr_url(config):
-                    return self._flaresolverr_request(method, url, data, config)
-                raise CloudflareBlockedError(
-                    "LegendasDivx hit a Cloudflare block and no FlareSolverr URL is configured"
-                )
-            return result
+                if _is_cloudflare_challenge(result.status, result.headers, result.body):
+                    if _flaresolverr_url(config):
+                        return self._flaresolverr_request(method, url, data, config)
+                    raise CloudflareBlockedError(
+                        "LegendasDivx hit a Cloudflare block and no FlareSolverr URL is configured"
+                    )
+                return result
         return self._raw_request(method, url, data, headers, timeout, allow_redirects, config)
 
     def _raw_request(self, method, url, data, headers, timeout, allow_redirects, config):
@@ -550,6 +590,7 @@ class LegendasDivxProvider:
         It keeps a cookie jar so the login session still survives across calls; it
         cannot clear a Cloudflare challenge, which is what FlareSolverr is for.
         """
+        url = _validate_site_url(url)
         body = urllib.parse.urlencode(data or {}).encode("utf-8") if data is not None else None
         request_headers = dict(headers)
         if body is not None:
@@ -559,10 +600,17 @@ class LegendasDivxProvider:
         try:
             with opener.open(request, timeout=timeout) as response:
                 result = HttpResponse(
-                    response.status, response.read(), _response_headers(response.headers), response.url
+                    response.status,
+                    _read_bounded(response, MAX_DOWNLOAD_BYTES, "legendasdivx"),
+                    _response_headers(response.headers),
+                    response.url,
                 )
         except urllib.error.HTTPError as error:
-            result = HttpResponse(error.code, error.read(), _response_headers(error.headers), url)
+            try:
+                err_body = error.read(MAX_HELPER_BYTES + 1)[:MAX_HELPER_BYTES]
+                result = HttpResponse(error.code, err_body, _response_headers(error.headers), url)
+            finally:
+                error.close()
         if _is_cloudflare_challenge(result.status, result.headers, result.body):
             if _flaresolverr_url(config):
                 return self._flaresolverr_request(method, url, data, config)
@@ -575,8 +623,7 @@ class LegendasDivxProvider:
         if self._cookie_jar is None:
             self._cookie_jar = CookieJar()
         handlers = [urllib.request.HTTPCookieProcessor(self._cookie_jar)]
-        if not allow_redirects:
-            handlers.append(_NoRedirect())
+        handlers.append(_SiteRedirect() if allow_redirects else _NoRedirect())
         return urllib.request.build_opener(*handlers)
 
     def _flaresolverr_request(self, method, url, data, config):
@@ -593,6 +640,8 @@ class LegendasDivxProvider:
             raise CloudflareBlockedError(
                 "LegendasDivx hit a Cloudflare block and no FlareSolverr URL is configured"
             )
+        origin = _validate_service_url(endpoint, "legendasdivx flaresolverr_url")
+        url = _validate_site_url(url)
         timeout_ms = _flaresolverr_timeout_ms(config)
         payload = {"cmd": "request.get", "url": url, "maxTimeout": timeout_ms}
         if str(method).upper() == "POST":
@@ -607,20 +656,28 @@ class LegendasDivxProvider:
             headers={"Accept": "application/json", "Content-Type": "application/json"},
             method="POST",
         )
+        opener = urllib.request.build_opener(_SameOriginRedirect(origin))
         try:
-            with urllib.request.urlopen(request, timeout=timeout_ms / 1000 + 2) as response:
-                raw = response.read()
+            with opener.open(request, timeout=timeout_ms / 1000 + 2) as response:
+                raw = _read_bounded(response, MAX_DOWNLOAD_BYTES, "legendasdivx FlareSolverr")
+        except urllib.error.HTTPError as error:
+            error.close()
+            raise CloudflareBlockedError(f"LegendasDivx FlareSolverr request failed: {error}") from error
         except Exception as error:
             raise CloudflareBlockedError(f"LegendasDivx FlareSolverr request failed: {error}") from error
         try:
             parsed = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as error:
             raise CloudflareBlockedError("LegendasDivx FlareSolverr returned invalid JSON") from error
+        if not isinstance(parsed, dict):
+            raise CloudflareBlockedError("LegendasDivx FlareSolverr returned invalid JSON")
         if parsed.get("status") not in (None, "ok"):
             raise CloudflareBlockedError(
                 f"LegendasDivx {parsed.get('message') or 'FlareSolverr did not solve the challenge'}"
             )
-        solution = parsed.get("solution") or {}
+        solution = parsed.get("solution")
+        if not isinstance(solution, dict):
+            solution = {}
         text = solution.get("response")
         if text is None:
             raise CloudflareBlockedError("LegendasDivx FlareSolverr response had no page body")
@@ -675,6 +732,60 @@ class LegendasDivxProvider:
             self._scraper = _create_cloudscraper(self._flaresolverr_user_agent or self._user_agent)
             self._scraper_initialized = True
         return self._scraper
+
+
+def _validate_site_url(url):
+    p = urllib.parse.urlsplit(str(url or ""))
+    if p.scheme.lower() != "https" or p.netloc.lower() not in {
+        "legendasdivx.pt", "www.legendasdivx.pt", "legendasdivx.pt:443", "www.legendasdivx.pt:443"
+    }:
+        raise ValueError("legendasdivx URL must use https://www.legendasdivx.pt")
+    return str(url)
+
+
+def _validate_service_url(url, label):
+    p = urllib.parse.urlsplit(str(url or ""))
+    sch = p.scheme.lower()
+    if sch not in ("http", "https") or not p.hostname:
+        raise ValueError(f"{label} must use http or https")
+    return (sch, p.hostname.lower(), p.port or (443 if sch == "https" else 80))
+
+
+def _read_bounded(stream, limit, label):
+    chunk = stream.read(limit + 1)
+    if len(chunk) > limit:
+        raise ValueError(f"{label} response exceeded size limit")
+    return chunk
+
+
+class _SiteRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        try:
+            target = _validate_site_url(urllib.parse.urljoin(req.full_url, str(newurl or "")))
+        except ValueError:
+            if fp is not None:
+                fp.close()
+            raise
+        return super().redirect_request(req, fp, code, msg, headers, target)
+
+
+class _SameOriginRedirect(urllib.request.HTTPRedirectHandler):
+    def __init__(self, expected_origin):
+        self._origin = expected_origin
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        try:
+            origin = _validate_service_url(resolved, "legendasdivx redirect")
+        except ValueError:
+            if fp is not None:
+                fp.close()
+            raise
+        if origin != self._origin:
+            if fp is not None:
+                fp.close()
+            raise ValueError("legendasdivx service redirect crossed origin")
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -1146,13 +1257,21 @@ def pick_archive_member(members, payload):
       episode into the library and marked the episode done.
     """
     payload = payload or {}
-    candidates = [
-        name
-        for name in (members or [])
-        if not name.endswith("/")
-        and _subtitle_extension(name)
-        and not os.path.basename(name).startswith(".")
-    ]
+    wants_forced = bool(payload.get("forced"))
+    candidates = []
+    for name in (members or []):
+        norm = str(name or "").replace("\\", "/")
+        parts = [part for part in norm.split("/") if part]
+        if (
+            not norm
+            or norm.endswith("/")
+            or not _subtitle_extension(norm)
+            or any(part == "__MACOSX" or part.startswith(".") for part in parts)
+        ):
+            continue
+        if not wants_forced and _is_forced_member(parts):
+            continue
+        candidates.append(name)
     if not candidates:
         return None, "reject"
 
@@ -1505,7 +1624,11 @@ def _download_link(chunk):
     # The site emits the download anchor as a bare query string on some pages.
     if href.startswith("?"):
         href = f"/modules.php{href}"
-    return urllib.parse.urljoin(BASE_URL + "/", href)
+    joined = urllib.parse.urljoin(BASE_URL + "/", href)
+    try:
+        return _validate_site_url(joined)
+    except ValueError:
+        return ""
 
 
 def _subtitle_id_from_url(url):
@@ -1535,8 +1658,9 @@ def _match_multiline_text(pattern, chunk):
 
 def _attrs(raw):
     attrs = {}
-    for key, _quote, value in _ATTR_RE.findall(raw or ""):
-        attrs[key.lower()] = html.unescape(value)
+    for match in _ATTR_RE.finditer(raw or ""):
+        value = match.group(2) if match.group(2) is not None else match.group(3)
+        attrs[match.group(1).lower()] = html.unescape(value)
     return attrs
 
 
@@ -1579,6 +1703,8 @@ def _requested_languages(languages):
     for language in languages or []:
         if not isinstance(language, dict):
             continue
+        if language.get("forced") or language.get("hi"):
+            continue
         alpha3 = str(language.get("alpha3") or "").strip().lower()
         country = str(language.get("country_alpha2") or language.get("country") or "").upper()
         if alpha3 == "pob" or alpha3 == "por-br" or (alpha3 == "por" and country == "BR"):
@@ -1619,8 +1745,21 @@ def _sleep(config):
         time.sleep(min(delay_ms, 5000) / 1000.0)
 
 
+def _is_forced_member(parts):
+    if any(part.lower() in {"forced", "forcedsubs"} for part in parts[:-1]):
+        return True
+    stem = os.path.splitext(parts[-1])[0].lower()
+    if stem in {"forced", "forcedsubs"}:
+        return True
+    return bool(_FORCED_TAG_RE.search(stem[1:])) if stem else False
+
+
 def _is_archive_body(body):
-    return _is_rar_archive(body) or zipfile.is_zipfile(io.BytesIO(body or b""))
+    return (
+        _is_rar_archive(body)
+        or (bool(body) and body.startswith(_SEVEN_ZIP_MAGIC))
+        or zipfile.is_zipfile(io.BytesIO(body or b""))
+    )
 
 
 def _is_rar_archive(body):

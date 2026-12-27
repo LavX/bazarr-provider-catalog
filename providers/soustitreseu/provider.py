@@ -22,6 +22,7 @@ PROVIDER_ID = "soustitreseu"
 BASE_URL = "https://www.sous-titres.eu"
 SEARCH_URL = f"{BASE_URL}/search.html"
 HTTP_TIMEOUT_SECONDS = 15
+MAX_DOWNLOAD_BYTES = 32 * 1024 * 1024
 # Transport-level retry for transient network failures (connection reset, DNS
 # blip, read timeout, 5xx, 429). Mirrors upstream subliminal's RetryingSession:
 # a single transient blip should not abort a search/download.
@@ -72,6 +73,8 @@ _LANGUAGE_TAGS = {
 _TWO_LETTER_TAGS = {"en": "eng", "fr": "fra"}
 _NAME_EXTENSIONS = frozenset(extension[1:] for extension in SUBTITLE_EXTENSIONS) | {"zip", "rar", "7z"}
 _NAME_TOKEN_SPLIT_RE = re.compile(r"[^0-9A-Za-z]+")
+_FORCED_SUB_RE = re.compile(r"(?:^|/)forced(?:subs?)?(?=/|$)|[._\-\s\[(]forced(?:subs?)?(?:$|[._\-\s\])])", re.I)
+_ALLOWED_NETLOCS = ("sous-titres.eu", "www.sous-titres.eu", "sous-titres.eu:443", "www.sous-titres.eu:443")
 
 
 def _attr_val(attr_re, attrs):
@@ -191,6 +194,24 @@ def derive_matches(video, item):
     return matches
 
 
+def _check_soustitres_url(url):
+    raw = str(url or "")
+    parts = urllib.parse.urlsplit(raw)
+    if parts.scheme.lower() == "https" and parts.netloc.lower() in _ALLOWED_NETLOCS:
+        return raw
+    raise ValueError("soustitreseu URL must target https://www.sous-titres.eu")
+
+
+class _SoustitresRedirectGuard(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        if urllib.parse.urlsplit(resolved).scheme.lower() != "https" or urllib.parse.urlsplit(resolved).netloc.lower() not in _ALLOWED_NETLOCS:
+            if fp is not None:
+                fp.close()
+            raise ValueError("soustitreseu redirect left https://www.sous-titres.eu")
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
 class SoustitreseuProvider:
     def __init__(self):
         self._user_agent = ua_generator.generate(
@@ -200,9 +221,13 @@ class SoustitreseuProvider:
             options=Options(latest_versions=True),
         ).text
         self._cookie_jar = CookieJar()
-        self._opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self._cookie_jar))
+        self._opener = urllib.request.build_opener(
+            urllib.request.HTTPCookieProcessor(self._cookie_jar),
+            _SoustitresRedirectGuard(),
+        )
 
     def _http_get(self, url, timeout=HTTP_TIMEOUT_SECONDS, referer=None):
+        safe_url = _check_soustitres_url(url)
         headers = {
             "User-Agent": self._user_agent,
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -210,7 +235,7 @@ class SoustitreseuProvider:
         }
         if referer:
             headers["Referer"] = referer
-        request = urllib.request.Request(url, headers=headers)
+        request = urllib.request.Request(safe_url, headers=headers)
         return self._open_with_retry(request, timeout)
 
     def _open_with_retry(self, request, timeout):
@@ -220,11 +245,16 @@ class SoustitreseuProvider:
         for attempt in range(1, HTTP_MAX_ATTEMPTS + 1):
             try:
                 with self._opener.open(request, timeout=timeout) as response:
-                    return response.read()
+                    data = response.read(MAX_DOWNLOAD_BYTES + 1)
+                    if len(data) > MAX_DOWNLOAD_BYTES:
+                        raise ValueError("soustitreseu response exceeded size limit")
+                    return data
             except urllib.error.HTTPError as error:
+                retry_after = error.headers.get("Retry-After") if error.code == 429 else None
+                error.close()
                 if error.code not in RETRY_STATUS_CODES or attempt >= HTTP_MAX_ATTEMPTS:
                     raise
-                _retry_sleep(attempt, error.headers.get("Retry-After") if error.code == 429 else None)
+                _retry_sleep(attempt, retry_after)
             except (urllib.error.URLError, socket.timeout, TimeoutError):
                 # urllib.error.HTTPError is a URLError subclass handled above; a bare
                 # URLError here is a connection-level failure (refused/DNS/reset).
@@ -368,6 +398,7 @@ class SoustitreseuProvider:
         url = payload.get("url")
         if not url:
             raise ValueError("soustitreseu download requires url")
+        url = _check_soustitres_url(url)
         body = self._http_get(url, timeout=30)
         return _download_payload(body, payload)
 
@@ -394,17 +425,28 @@ def _download_payload(body, payload):
         # bundle several languages (French + English) for one release; the host lists the
         # members (zip/rar alike) and calls select_archive_member so we language-pin one
         # with our own tagging. Works for rar too, which the worker cannot list itself.
-        return {
+        season = _safe_int(payload.get("season"))
+        episode = _safe_int(payload.get("episode"))
+        archive_payload = {
             "archive_b64": base64.b64encode(body).decode("ascii"),
             "archive_sha256": hashlib.sha256(body).hexdigest(),
             "select_member": True,
         }
+        if season is not None and season >= 0:
+            archive_payload["season"] = season
+        if episode is not None and episode >= 0:
+            archive_payload["episode"] = episode
+        return archive_payload
     # Direct, non-archive subtitle body.
     return _content_payload(body, _format_from_filename(payload.get("filename")))
 
 
 def _is_archive_body(body):
-    return _is_rar_archive(body) or zipfile.is_zipfile(io.BytesIO(body or b""))
+    return (
+        _is_rar_archive(body)
+        or (bool(body) and body.startswith(b"7z\xbc\xaf\x27\x1c"))
+        or zipfile.is_zipfile(io.BytesIO(body or b""))
+    )
 
 
 def _pick_archive_member(members, payload):
@@ -413,17 +455,25 @@ def _pick_archive_member(members, payload):
     # _languages_from_archive uses, so selection agrees with the row's declared language.
     payload = payload or {}
     language = payload.get("language")
-    subs = [
-        name
-        for name in (members or [])
-        if not name.endswith("/")
-        and _subtitle_extension(name)
-        and not os.path.basename(name).startswith(".")
+    wants_forced = bool(payload.get("forced"))
+    visible = [
+        n
+        for n in (members or [])
+        if (p := str(n or "").replace("\\", "/"))
+        and not p.endswith("/")
+        and _subtitle_extension(p)
+        and not any(seg == "__MACOSX" or seg.startswith(".") for seg in p.split("/") if seg)
     ]
+    subs = visible if wants_forced else [n for n in visible if not _FORCED_SUB_RE.search(n.replace("\\", "/").rsplit(".", 1)[0])]
+    excluded_forced = len(subs) < len(visible)
+    if not subs:
+        return None, "reject"
     tagged = {name: _language_from_subtitle_filename(name) for name in subs}
     present = {lang for lang in tagged.values() if lang}
     # Untagged archive: nothing to go on, so the host's episode pick decides.
     if not language or not present:
+        if excluded_forced and len(subs) == 1:
+            return subs[0], "pin"
         return None, "defer"
     # Members are tagged, but none with the requested language (a French-only archive
     # asked for English, say). Deferring would let the host hand over another language,
@@ -433,7 +483,7 @@ def _pick_archive_member(members, payload):
     pool = [name for name in subs if tagged[name] == language]
     # Every member carries the requested language: the host's episode pick is safe. With
     # other or untagged members beside them, pin from the tagged ones below instead.
-    if len(pool) == len(subs):
+    if len(pool) == len(subs) and not excluded_forced:
         return None, "defer"
     # A season pack carries several episodes per language; resolve the episode here too
     # before pinning, since the host cannot combine episode and language.
@@ -509,6 +559,8 @@ def _file_has_episode_marker(normalized_name):
 
 
 def _safe_int(value):
+    if isinstance(value, bool):
+        return None
     try:
         return int(value)
     except (TypeError, ValueError):
@@ -637,12 +689,12 @@ def _languages_from_archive(filename, block):
 
 
 def _requested_languages(languages):
-    requested = set()
-    for language in languages or []:
-        alpha3 = _alpha3_for_language(language)
-        if alpha3 in SUPPORTED_LANGUAGES:
-            requested.add(alpha3)
-    return requested
+    return {
+        alpha3
+        for language in (languages or [])
+        if not (isinstance(language, dict) and (language.get("forced") or language.get("hi")))
+        and (alpha3 := _alpha3_for_language(language)) in SUPPORTED_LANGUAGES
+    }
 
 
 def _alpha3_for_language(language):
@@ -710,9 +762,9 @@ def _content_type(subtitle_format):
 
 
 def _sleep(config):
-    delay_ms = (config or {}).get("request_delay_ms", 0) or 0
-    if delay_ms > 0:
-        time.sleep(min(int(delay_ms), 5000) / 1000.0)
+    delay_ms = _safe_int((config or {}).get("request_delay_ms"))
+    if delay_ms and delay_ms > 0:
+        time.sleep(min(delay_ms, 5000) / 1000.0)
 
 
 def _retry_sleep(attempt, retry_after):

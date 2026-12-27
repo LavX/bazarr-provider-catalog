@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "d8568bcdb964973619bc57cdd84e251effcf39402e466bf53c296ac9c4092c04",
+  "bundle_sha256": "8528fe6153e3a4f2433b7c0229e81b6f2a5872d5d0baf8c3661500128787c7aa",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -33,7 +33,7 @@
   "entry_class": "Napisy24Provider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "c09dc14ec8d1fc1e659493d361e68fb491c4d259330ddae2d8ea675d35f3bf28"
+    "provider.py": "c75b6b12ebecfb6879bdbb3195fb51daaa3e96b0edcb146979b4351046eccf68"
   },
   "languages": [
     "pol"
@@ -58,5 +58,5 @@
     "movie",
     "episode"
   ],
-  "version": "0.1.4"
+  "version": "0.1.5"
 }

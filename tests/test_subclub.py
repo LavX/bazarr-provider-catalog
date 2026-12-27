@@ -515,8 +515,8 @@ class _FakeResponse:
     def __exit__(self, exc_type, exc_value, traceback):
         return False
 
-    def read(self):
-        return self._body
+    def read(self, size=-1):
+        return self._body if size is None or size < 0 else self._body[:size]
 
 
 class _FakeOpener:
@@ -625,6 +625,56 @@ class SubclubTransportRetryTests(unittest.TestCase):
         # 1 initial attempt + 2 retries = 3 transport calls, then it gives up.
         self.assertEqual(opener.calls, 3)
         self.assertEqual(len(self.slept), 2)
+
+    def test_hardening_url_redirect_7z_forced_season_multi_episode_and_delay(self):
+        provider = self.mod.SubclubProvider()
+        for bad in ("file:///etc/passwd", "http://www.subclub.eu/down.php?id=1", "https://evil.example/x"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    provider.download({"url": bad}, {"alpha3": "est"}, {})
+        guard = self.mod._SubclubRedirectGuard()
+        req = self.mod.urllib.request.Request("https://www.subclub.eu/down.php?id=1")
+        with self.assertRaises(ValueError):
+            guard.redirect_request(req, None, 302, "Found", {}, "https://evil.example/x")
+
+        seven_z = b"7z\xbc\xaf\x27\x1c" + b"\x00" * 16
+        res = self.mod._download_payload(seven_z, {"archive_id": "1", "season": 2, "episode": 4})
+        self.assertEqual(base64.b64decode(res["archive_b64"]), seven_z)
+        self.assertEqual(res["season"], 2)
+        self.assertEqual(res["episode"], 4)
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("__MACOSX/Show.S01E01.srt", b"x")
+            zf.writestr("Show.S01E01.forced.srt", b"x")
+            zf.writestr("Show.S01E01.srt", b"x")
+        self.assertEqual(
+            self.mod._select_zip_member(buf.getvalue(), {"season": 1, "episode": 1}),
+            "Show.S01E01.srt",
+        )
+        forced_buf = io.BytesIO()
+        with zipfile.ZipFile(forced_buf, "w") as zf:
+            zf.writestr("Show.S01E01.forced.srt", b"x")
+        with self.assertRaises(ValueError):
+            self.mod._select_zip_member(forced_buf.getvalue(), {"season": 1, "episode": 1})
+
+        self.assertTrue(
+            self.mod._hit_matches_video(
+                {"title": "Show", "season": 1, "episode": 2},
+                {"kind": "episode", "series": "Show", "season": 1, "episode": [1, 2]},
+                "episode",
+            )
+        )
+        self.assertIn(
+            "episode",
+            self.mod.derive_matches(
+                {"kind": "episode", "series": "Show", "season": 1, "episode": [1, 2]},
+                {"media_type": "episode", "title": "Show", "season": 1, "episode": 2},
+            ),
+        )
+        self.assertEqual(self.mod._requested_languages([{"alpha3": "est", "forced": True}, {"alpha3": "est", "hi": True}]), set())
+        self.mod._sleep({"request_delay_ms": "0"})
+        self.mod._sleep({"request_delay_ms": "bad"})
 
 
 if __name__ == "__main__":

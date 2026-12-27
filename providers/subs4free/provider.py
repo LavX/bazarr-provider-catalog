@@ -37,6 +37,11 @@ _SITE_HOST = urllib.parse.urlparse(BASE_URL).hostname
 SEARCH_URL = f"{BASE_URL}/search_report.php"
 DOWNLOAD_URL = f"{BASE_URL}/getSub.php"
 HTTP_TIMEOUT_SECONDS = 15
+MAX_DOWNLOAD_BYTES = 32 * 1024 * 1024
+MAX_ERROR_BYTES = 2 * 1024 * 1024
+MAX_POW_DIFFICULTY = 8
+MAX_POW_ITERATIONS = 2_000_000
+MAX_ANUBIS_DELAY_SECONDS = 30
 # subs4free.info sits behind Anubis (itself behind Cloudflare). Every page answers 200 with
 # a proof-of-work challenge until the session holds a *-anubis-auth cookie. Solve inline,
 # and on a failed solve renew the browser identity (UA + cookies) before trying again.
@@ -104,6 +109,7 @@ _PENALTY_RE = re.compile(rb"^(?:Refresh\s+timorias\b|Polla\s+alla\s+isxiei\s+tim
 _PENALTY_BODY_MAX_BYTES = 512
 _YEAR_RE = re.compile(r"(?<!\d)((?:19|20)\d{2})(?!\d)")
 _NON_ALNUM_RE = re.compile(r"[\W_]+", re.UNICODE)
+_FORCED_MEMBER_RE = re.compile(r"(?:^|/)forced(?:subs?)?(?=/|$)|[._\-\s\[(]forced(?:subs?)?(?:$|[._\-\s\])])", re.I)
 
 
 def build_queries(video):
@@ -256,19 +262,27 @@ def _select_release_member(body, payload):
     # select_subtitle_file() intent: choose the filename whose tokens overlap the provider's
     # release_info (its filename slug carries the same release string). Listing only, no
     # extraction or decoding: the host reads the named member and runs chardet. Returns None
-    # for rar (not stdlib-listable), a single member (nothing to disambiguate), no
+    # for rar/7z (not stdlib-listable), a single member (nothing to disambiguate), no
     # release_info to score on, or no unique winner, so the caller defers to the host.
     payload = payload or {}
-    if _is_rar_archive(body) or not zipfile.is_zipfile(io.BytesIO(body)):
+    if _is_rar_archive(body) or _is_7z_archive(body) or not zipfile.is_zipfile(io.BytesIO(body)):
         return None
+    wants_forced = bool(payload.get("forced"))
     with zipfile.ZipFile(io.BytesIO(body)) as archive:
-        members = [
-            name
-            for name in archive.namelist()
-            if not name.endswith("/")
-            and _subtitle_extension(name)
-            and not name.rsplit("/", 1)[-1].startswith(".")
-        ]
+        all_names = archive.namelist()
+    visible = [
+        entry
+        for entry in all_names
+        if not entry.endswith(("/", "\\"))
+        and _subtitle_extension(entry)
+        and not any(seg == "__MACOSX" or seg.startswith(".") for seg in entry.replace("\\", "/").split("/") if seg)
+    ]
+    members = [entry for entry in visible if wants_forced or not _FORCED_MEMBER_RE.search(entry.replace("\\", "/").rsplit(".", 1)[0])]
+    if len(members) < len(visible):
+        if not members:
+            raise ValueError("subs4free archive contains only forced subtitles")
+        if len(members) == 1:
+            return members[0]
     if len(members) < 2:
         return None  # a lone member: the host's episode pick already lands here
     release_tokens = set(_tokens(payload.get("release_info") or payload.get("filename")))
@@ -288,17 +302,17 @@ def _select_release_member(body, payload):
 
 def _member_release_score(name, release_tokens):
     # Mirror the old select_subtitle_file scoring: overlap count between the release_info
-    # tokens and the member filename tokens, with a heavy penalty for forced tracks so a
-    # forced sidecar never outranks the main subtitle.
-    name_tokens = set(_tokens(name.rsplit("/", 1)[-1]))
-    score = len(release_tokens.intersection(name_tokens))
-    if "forced" in name_tokens:
-        score -= 5
-    return score
+    # tokens and the member filename tokens.
+    name_tokens = set(_tokens(name.replace("\\", "/").rsplit("/", 1)[-1]))
+    return len(release_tokens.intersection(name_tokens))
+
+
+def _is_7z_archive(body):
+    return bool(body) and body.startswith(b"7z\xbc\xaf\x27\x1c")
 
 
 def _is_archive_body(body):
-    return _is_rar_archive(body) or zipfile.is_zipfile(io.BytesIO(body or b""))
+    return _is_rar_archive(body) or _is_7z_archive(body) or zipfile.is_zipfile(io.BytesIO(body or b""))
 
 
 def _is_refused_download(body):
@@ -457,7 +471,10 @@ def _extract_anubis_challenge(html_text):
     # values on the challenge itself.
     rules = data.get("rules") if isinstance(data.get("rules"), dict) else {}
     try:
-        difficulty = int(challenge.get("difficulty", rules.get("difficulty", 4)))
+        raw_difficulty = challenge.get("difficulty", rules.get("difficulty", 4))
+        if isinstance(raw_difficulty, bool):
+            return None
+        difficulty = int(raw_difficulty)
     except (TypeError, ValueError, OverflowError):
         return None
     if difficulty < 0:
@@ -478,19 +495,22 @@ def _extract_anubis_challenge(html_text):
 
 
 def _solve_pow(random_data, difficulty, deadline=None):
+    if not (0 <= difficulty <= MAX_POW_DIFFICULTY):
+        raise _budget_exhausted("proof_of_work")
     prefix = "0" * difficulty
     nonce = 0
-    while True:
+    while nonce < MAX_POW_ITERATIONS:
         if deadline is not None and time.monotonic() >= deadline:
             raise _budget_exhausted("proof_of_work")
         digest = hashlib.sha256(f"{random_data}{nonce}".encode("utf-8")).hexdigest()
         if digest.startswith(prefix):
             return nonce, digest
         nonce += 1
+    raise _budget_exhausted("proof_of_work")
 
 
 def _solve_preact(random_data, difficulty):
-    return hashlib.sha256(random_data.encode("utf-8")).hexdigest(), difficulty * 0.125
+    return hashlib.sha256(random_data.encode("utf-8")).hexdigest(), min(max(difficulty, 0) * 0.125, MAX_ANUBIS_DELAY_SECONDS)
 
 
 def _is_anubis_response(url, status_code, body):
@@ -521,6 +541,27 @@ def _budget_sleep(seconds, deadline, stage):
     if seconds >= _remaining(deadline, stage):
         raise _budget_exhausted(stage)
     time.sleep(seconds)
+
+
+def _check_subs4free_url(url):
+    p = urllib.parse.urlsplit(str(url or ""))
+    host = (p.hostname or "").lower()
+    if p.scheme.lower() != "https" or p.port not in (None, 443) or p.username is not None or p.password is not None:
+        raise ValueError("subs4free URL must target https://www.subs4free.info")
+    if host != "subs4free.info" and not host.endswith(".subs4free.info"):
+        raise ValueError("subs4free URL must target https://www.subs4free.info")
+    return str(url)
+
+
+class _Subs4FreeRedirectGuard(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        try:
+            resolved = _check_subs4free_url(urllib.parse.urljoin(req.full_url, str(newurl or "")))
+        except ValueError:
+            if fp is not None:
+                fp.close()
+            raise
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -657,7 +698,9 @@ class Subs4FreeProvider:
         self._user_agent = user_agent
         self._cookie_jar = CookieJar()
         cookies = urllib.request.HTTPCookieProcessor(self._cookie_jar)
-        self._opener = urllib.request.build_opener(cookies, _WatchedHTTPHandler, _WatchedHTTPSHandler)
+        self._opener = urllib.request.build_opener(
+            cookies, _Subs4FreeRedirectGuard(), _WatchedHTTPHandler, _WatchedHTTPSHandler
+        )
         self._pass_opener = urllib.request.build_opener(
             cookies, _NoRedirect(), _WatchedHTTPHandler, _WatchedHTTPSHandler
         )
@@ -673,7 +716,11 @@ class Subs4FreeProvider:
     def search(self, video, languages, config):
         if (video or {}).get("kind") != "movie":
             return []
-        requested = {_alpha3_for_language(language) for language in languages or []}
+        requested = {
+            _alpha3_for_language(language)
+            for language in languages or []
+            if not (isinstance(language, dict) and (language.get("forced") or language.get("hi")))
+        }
         requested = {language for language in requested if language in SUPPORTED_LANGUAGES}
         if not requested:
             return []
@@ -722,6 +769,7 @@ class Subs4FreeProvider:
         detail_url = payload.get("detail_url")
         if not detail_url:
             raise ValueError("subs4free download requires detail_url")
+        detail_url = _check_subs4free_url(detail_url)
         with self._operation_budget(config):
             return self._download(payload, detail_url, config)
 
@@ -786,31 +834,37 @@ class Subs4FreeProvider:
         }
 
     def _http_get(self, url, timeout=HTTP_TIMEOUT_SECONDS, referer=None):
-        def build():
-            return urllib.request.Request(url, headers=_headers(self._user_agent, referer))
+        safe_url = _check_subs4free_url(url)
 
-        return self._open_with_anubis(build, url, timeout)
+        def build():
+            return urllib.request.Request(safe_url, headers=_headers(self._user_agent, referer))
+
+        return self._open_with_anubis(build, safe_url, timeout)
 
     def _http_post(self, url, data, timeout=HTTP_TIMEOUT_SECONDS, referer=None):
+        safe_url = _check_subs4free_url(url)
         encoded = urllib.parse.urlencode(data).encode("utf-8")
 
         def build():
             headers = _headers(self._user_agent, referer)
             headers["Content-Type"] = "application/x-www-form-urlencoded"
-            return urllib.request.Request(url, data=encoded, headers=headers, method="POST")
+            return urllib.request.Request(safe_url, data=encoded, headers=headers, method="POST")
 
         # A POST interrupted by a challenge is re-sent once the gate clears; the pass
         # endpoint redirects back to the page the form lives on. A failed gate here never
         # renews the identity: getSub.php only serves a session that has opened the
         # subtitle's page, so a POST from a new session bounces to that page and would be
         # misread as the anti-flood penalty.
-        return self._open_with_anubis(build, url, timeout, redir_url=referer, renew_identity=False)
+        return self._open_with_anubis(build, safe_url, timeout, redir_url=referer, renew_identity=False)
 
     def _fetch(self, request, timeout, opener=None):
         # Return error bodies too: a gate can ride on a 401/403 and must still be read.
         try:
             with (opener or self._opener).open(request, timeout=timeout) as response:
-                return response.getcode(), response.geturl(), response.read()
+                body = response.read(MAX_DOWNLOAD_BYTES + 1)
+                if len(body) > MAX_DOWNLOAD_BYTES:
+                    raise ValueError("subs4free response exceeded size limit")
+                return response.getcode(), response.geturl(), body
         except urllib.error.HTTPError as error:
             try:
                 if error.code == 429:
@@ -821,7 +875,7 @@ class Subs4FreeProvider:
                         retry_after=_retry_after_seconds((error.headers or {}).get("Retry-After")),
                     ) from None
                 try:
-                    body = error.read()
+                    body = error.read(MAX_ERROR_BYTES + 1)[:MAX_ERROR_BYTES]
                 except Exception:
                     body = b""
                 return error.code, error.geturl() or request.full_url, body
@@ -909,7 +963,19 @@ class Subs4FreeProvider:
         method = challenge["method"]
         if method == "metarefresh":
             pass_url = urllib.parse.urljoin(base + "/", challenge["redirect_url"])
-            _budget_sleep(challenge.get("delay", 1), deadline, "pass_submit")
+            target = urllib.parse.urlparse(pass_url)
+            if (
+                target.scheme.lower() not in ("http", "https")
+                or target.scheme.lower() != parsed.scheme.lower()
+                or (target.hostname or "").lower() != (parsed.hostname or "").lower()
+                or (target.port or (443 if target.scheme.lower() == "https" else 80))
+                != (parsed.port or (443 if parsed.scheme.lower() == "https" else 80))
+            ):
+                raise ValueError("subs4free Anubis metarefresh left challenge origin")
+            delay = challenge.get("delay", 1)
+            if not (0 <= delay <= MAX_ANUBIS_DELAY_SECONDS):
+                raise _budget_exhausted("pass_submit")
+            _budget_sleep(delay, deadline, "pass_submit")
         elif method == "preact":
             result, delay = _solve_preact(challenge["randomData"], challenge["difficulty"])
             if delay > 0:

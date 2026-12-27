@@ -391,7 +391,8 @@ class SoustitreseuProviderTests(unittest.TestCase):
         self.assertEqual(content["archive_sha256"], hashlib.sha256(body).hexdigest())
         self.assertIs(content["select_member"], True)
         self.assertNotIn("member", content)
-        self.assertNotIn("episode", content)
+        self.assertEqual(content["season"], 1)
+        self.assertEqual(content["episode"], 1)
         self.assertNotIn("content_b64", content)
         self.assertNotIn("encoding", content)
 
@@ -419,7 +420,8 @@ class SoustitreseuProviderTests(unittest.TestCase):
         self.assertEqual(content["archive_sha256"], hashlib.sha256(body).hexdigest())
         self.assertIs(content["select_member"], True)
         self.assertNotIn("member", content)
-        self.assertNotIn("episode", content)
+        self.assertEqual(content["season"], 1)
+        self.assertEqual(content["episode"], 7)
         self.assertNotIn("content_b64", content)
 
     def test_download_movie_archive_returns_select_member(self):
@@ -664,8 +666,8 @@ class _FakeResponse:
     def __init__(self, body):
         self._body = body
 
-    def read(self):
-        return self._body
+    def read(self, size=-1):
+        return self._body if size is None or size < 0 else self._body[:size]
 
     def __enter__(self):
         return self
@@ -781,6 +783,41 @@ class SoustitreseuTransportRetryTests(unittest.TestCase):
 
         self.assertEqual(opener.calls, 3)
         self.assertEqual(len(self.sleeps), 2)
+
+    def test_hardening_url_redirect_7z_forced_defer_and_delay(self):
+        provider = self.mod.SoustitreseuProvider()
+        for bad in ("file:///etc/passwd", "http://www.sous-titres.eu/x.zip", "https://evil.example/x.zip"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    provider.download({"url": bad}, {"alpha3": "eng"}, {})
+        guard = self.mod._SoustitresRedirectGuard()
+        req = self.mod.urllib.request.Request("https://www.sous-titres.eu/x.zip")
+        with self.assertRaises(ValueError):
+            guard.redirect_request(req, None, 302, "Found", {}, "https://evil.example/x.zip")
+
+        seven_z = b"7z\xbc\xaf\x27\x1c" + b"\x00" * 16
+        res = self.mod._download_payload(seven_z, {"url": "https://www.sous-titres.eu/a.7z", "season": 2, "episode": 5})
+        self.assertEqual(base64.b64decode(res["archive_b64"]), seven_z)
+        self.assertEqual(res["season"], 2)
+        self.assertEqual(res["episode"], 5)
+
+        self.assertEqual(
+            self.mod._pick_archive_member(
+                ["__MACOSX/Show.S01E01.EN.srt", "Show.S01E01.EN.forced.srt"],
+                {"language": "eng", "season": 1, "episode": 1},
+            ),
+            (None, "reject"),
+        )
+        self.assertEqual(
+            self.mod._pick_archive_member(
+                ["Show.S01E01.EN.forced.srt", "Show.S01E01.EN.srt"],
+                {"language": "eng", "season": 1, "episode": 1},
+            ),
+            ("Show.S01E01.EN.srt", "pin"),
+        )
+        self.assertEqual(self.mod._requested_languages([{"alpha3": "eng", "forced": True}, {"alpha3": "fra", "hi": True}]), set())
+        self.mod._sleep({"request_delay_ms": "0"})
+        self.mod._sleep({"request_delay_ms": "bad"})
 
 
 if __name__ == "__main__":

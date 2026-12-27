@@ -23,6 +23,7 @@ SEARCH_URL = f"{BASE_URL}/jutud.php"
 ARCHIVE_LIST_URL = f"{BASE_URL}/subtitles_archivecontent.php"
 DOWNLOAD_URL = f"{BASE_URL}/down.php"
 HTTP_TIMEOUT_SECONDS = 30
+MAX_DOWNLOAD_BYTES = 32 * 1024 * 1024
 # Transport-level retry: tolerate a single transient network blip (DNS / reset /
 # timeout / 5xx / 429) without aborting the whole search or download. Mirrors the
 # ~3-try behaviour of upstream subliminal's RetryingSession / ProviderRetryMixin.
@@ -50,6 +51,7 @@ _FPS_RE = re.compile(r"class=['\"]fps['\"][^>]*>(?P<fps>.*?)</span>", re.I | re.
 _TAG_RE = re.compile(r"<[^>]+>")
 _WS_RE = re.compile(r"\s+")
 _NON_ALNUM_RE = re.compile(r"[\W_]+", re.UNICODE)
+_FORCED_SUB_RE = re.compile(r"(?:^|/)forced(?:subs?)?(?=/|$)|[._\-\s\[(]forced(?:subs?)?(?:$|[._\-\s\])])", re.I)
 
 
 def _attr_val(attr_re, attrs):
@@ -189,9 +191,11 @@ def derive_matches(video, item):
     else:
         if _title_matches(video.get("series"), item.get("title")):
             matches.append("series")
-        if video.get("season") is not None and item.get("season") == int(video.get("season")):
+        video_season = _safe_int(video.get("season"))
+        if video_season is not None and item.get("season") == video_season:
             matches.append("season")
-        if video.get("episode") is not None and item.get("episode") == int(video.get("episode")):
+        video_episodes = _episode_ints(video.get("episode"))
+        if video_episodes and item.get("episode") in video_episodes:
             matches.append("episode")
         if video.get("series_imdb_id") and item.get("imdb_id") == video.get("series_imdb_id"):
             matches.append("series_imdb_id")
@@ -203,6 +207,28 @@ def derive_matches(video, item):
     return matches
 
 
+def _check_subclub_url(url):
+    candidate = str(url or "")
+    u = urllib.parse.urlsplit(candidate)
+    if u.username is not None or u.password is not None or u.scheme.lower() != "https" or u.port not in (None, 443):
+        raise ValueError("subclub URL must target https://www.subclub.eu")
+    if (u.hostname or "").lower() not in {"subclub.eu", "www.subclub.eu"}:
+        raise ValueError("subclub URL must target https://www.subclub.eu")
+    return candidate
+
+
+class _SubclubRedirectGuard(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        nxt = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        try:
+            safe = _check_subclub_url(nxt)
+        except ValueError:
+            if fp is not None:
+                fp.close()
+            raise
+        return super().redirect_request(req, fp, code, msg, headers, safe)
+
+
 class SubclubProvider:
     def __init__(self):
         self._user_agent = ua_generator.generate(
@@ -212,9 +238,13 @@ class SubclubProvider:
             options=Options(latest_versions=True),
         ).text
         self._cookie_jar = CookieJar()
-        self._opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self._cookie_jar))
+        self._opener = urllib.request.build_opener(
+            urllib.request.HTTPCookieProcessor(self._cookie_jar),
+            _SubclubRedirectGuard(),
+        )
 
     def _http_get(self, url, timeout=HTTP_TIMEOUT_SECONDS, referer=None):
+        safe_url = _check_subclub_url(url)
         headers = {
             "User-Agent": self._user_agent,
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -222,18 +252,23 @@ class SubclubProvider:
         }
         if referer:
             headers["Referer"] = referer
-        request = urllib.request.Request(url, headers=headers)
+        request = urllib.request.Request(safe_url, headers=headers)
         for attempt in range(1, HTTP_RETRIES + 2):
             try:
                 with self._opener.open(request, timeout=timeout) as response:
-                    return response.read()
+                    data = response.read(MAX_DOWNLOAD_BYTES + 1)
+                    if len(data) > MAX_DOWNLOAD_BYTES:
+                        raise ValueError("subclub response exceeded size limit")
+                    return data
             except urllib.error.HTTPError as error:
                 # 5xx and 429 are transient; every other 4xx (auth, not-found,
                 # forbidden) is a real answer and must propagate on the first try.
                 transient = error.code == RETRY_STATUS or 500 <= error.code <= 599
+                retry_after = _retry_after_seconds(error) if transient else None
+                error.close()
                 if not transient or attempt > HTTP_RETRIES:
                     raise
-                _retry_sleep(attempt, _retry_after_seconds(error))
+                _retry_sleep(attempt, retry_after)
             except (TimeoutError, socket.timeout, urllib.error.URLError):
                 # Connection refused / DNS / reset / read timeout: transient transport.
                 if attempt > HTTP_RETRIES:
@@ -349,12 +384,12 @@ class SubclubProvider:
         payload = dict(provider_payload or {})
         url = payload.get("url")
         if url:
-            body = self._http_get(url, timeout=30)
+            body = self._http_get(_check_subclub_url(url), timeout=30)
             return _download_payload(body, payload)
         archive_url = payload.get("archive_url")
         if not archive_url:
             raise ValueError("subclub download requires url or archive_url")
-        body = self._http_get(archive_url, timeout=60)
+        body = self._http_get(_check_subclub_url(archive_url), timeout=60)
         return _download_payload(body, payload)
 
 
@@ -385,7 +420,11 @@ def _download_payload(body, payload):
         if member is not None:
             archive["member"] = member
         else:
-            archive["episode"] = payload.get("episode")
+            season = _safe_int(payload.get("season"))
+            episode = _safe_int(payload.get("episode"))
+            if season is not None and season >= 0:
+                archive["season"] = season
+            archive["episode"] = episode if episode is not None and episode >= 0 else None
         return archive
     # Direct, non-archive subtitle body.
     return _content_payload(_normalize_line_endings(body), _format_from_filename(payload.get("filename")))
@@ -394,21 +433,29 @@ def _download_payload(body, payload):
 def _select_zip_member(body, payload):
     # Pin the zip member matching the requested season+episode and the scored release hints.
     # Listing only, no extraction or decoding: the host reads the named member and runs
-    # chardet. Returns None for rar (not stdlib-listable), a single member (nothing to
+    # chardet. Returns None for rar/7z (not stdlib-listable), a single member (nothing to
     # disambiguate), or when no field breaks the tie, so the caller falls back to host-side
     # episode selection. Pinning the WRONG member hard-fails the host download with no
     # fallback, so we only pin a confident unique winner.
     payload = payload or {}
-    if _is_rar_archive(body) or not zipfile.is_zipfile(io.BytesIO(body or b"")):
+    if _is_rar_archive(body) or _is_7z_archive(body) or not zipfile.is_zipfile(io.BytesIO(body or b"")):
         return None
+    wants_forced = bool(payload.get("forced"))
     with zipfile.ZipFile(io.BytesIO(body)) as archive:
-        members = [
+        visible = [
             name
             for name in archive.namelist()
-            if not name.endswith("/")
-            and _subtitle_extension(name)
-            and not name.rsplit("/", 1)[-1].startswith(".")
+            if (p := str(name or "").replace("\\", "/"))
+            and not p.endswith("/")
+            and _subtitle_extension(p)
+            and not any(seg == "__MACOSX" or seg.startswith(".") for seg in p.split("/") if seg)
         ]
+    members = visible if wants_forced else [n for n in visible if not _FORCED_SUB_RE.search(n.replace("\\", "/").rsplit(".", 1)[0])]
+    skipped_forced = len(members) < len(visible)
+    if skipped_forced and not members:
+        raise ValueError("subclub archive contains only forced subtitles")
+    if len(members) == 1 and skipped_forced:
+        return members[0]
     if len(members) < 2:
         return None  # a lone member: the host's episode pick already lands here
     season = _safe_int(payload.get("season"))
@@ -482,14 +529,36 @@ def _member_hint_score(name, hint_tokens):
 
 
 def _safe_int(value):
+    if isinstance(value, (list, tuple)):
+        for entry in value:
+            converted = _safe_int(entry)
+            if converted is not None:
+                return converted
+        return None
+    if isinstance(value, bool):
+        return None
     try:
         return int(value)
     except (TypeError, ValueError):
         return None
 
 
+def _episode_ints(value):
+    items = value if isinstance(value, (list, tuple)) else [value]
+    out = []
+    for entry in items:
+        num = _safe_int(entry)
+        if num is not None:
+            out.append(num)
+    return out
+
+
+def _is_7z_archive(body):
+    return bool(body) and body.startswith(b"7z\xbc\xaf\x27\x1c")
+
+
 def _is_archive_body(body):
-    return _is_rar_archive(body) or zipfile.is_zipfile(io.BytesIO(body or b""))
+    return _is_rar_archive(body) or _is_7z_archive(body) or zipfile.is_zipfile(io.BytesIO(body or b""))
 
 
 def _subtitle_link(row):
@@ -509,12 +578,15 @@ def _hit_matches_video(hit, video, media_type):
     if media_type == "episode":
         if hit.get("season") is None or hit.get("episode") is None:
             return False
-        if int(video.get("season")) != hit["season"] or int(video.get("episode")) != hit["episode"]:
+        wanted_season = _safe_int(video.get("season"))
+        wanted_episodes = _episode_ints(video.get("episode"))
+        if wanted_season != hit["season"] or hit["episode"] not in wanted_episodes:
             return False
         return _title_matches(video.get("series"), hit.get("title"))
     if hit.get("season") is not None or hit.get("episode") is not None:
         return False
-    if video.get("year") and hit.get("year") != int(video.get("year")):
+    video_year = _safe_int(video.get("year"))
+    if video_year is not None and hit.get("year") != video_year:
         return False
     return _title_matches(video.get("title"), hit.get("title"))
 
@@ -546,6 +618,8 @@ def _uploader_from_row(row):
 def _requested_languages(languages):
     requested = set()
     for language in languages or []:
+        if isinstance(language, dict) and (language.get("forced") or language.get("hi")):
+            continue
         alpha3 = _alpha3_for_language(language)
         if alpha3 in SUPPORTED_LANGUAGES:
             requested.add(alpha3)
@@ -624,9 +698,9 @@ def _content_type(subtitle_format):
 
 
 def _sleep(config):
-    delay_ms = (config or {}).get("request_delay_ms", 0) or 0
-    if delay_ms > 0:
-        time.sleep(min(int(delay_ms), 5000) / 1000.0)
+    ms = min(_safe_int((config or {}).get("request_delay_ms")) or 0, 5000)
+    if ms > 0:
+        time.sleep(ms / 1000.0)
 
 
 def _retry_sleep(attempt, retry_after):

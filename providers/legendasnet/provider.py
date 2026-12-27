@@ -5,7 +5,6 @@ import hashlib
 import html
 import io
 import json
-import os
 import re
 import socket
 import time
@@ -27,6 +26,8 @@ PROVIDER_ID = "legendasnet"
 BASE_URL = "https://legendas.net"
 API_URL = f"{BASE_URL}/api/v1"
 HTTP_TIMEOUT_SECONDS = 30
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024
+MAX_ERROR_BYTES = 1 * 1024 * 1024
 # Transport-level retry for transient network blips only (mirrors upstream
 # subliminal's RetryingSession/ProviderRetryMixin: a few tries with backoff).
 HTTP_MAX_ATTEMPTS = 3
@@ -41,6 +42,31 @@ USER_AGENT = (
 LANGUAGE = {"alpha3": "por", "alpha2": "pt", "country_alpha2": "BR"}
 SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".sub", ".vtt")
 _NON_ALNUM_RE = re.compile(r"[\W_]+", re.UNICODE)
+_EPISODE_TAG_RE = re.compile(r"(?:^|[^a-z0-9])(?:s0*(\d{1,2})[._\-\s]*e0*(\d{1,3})|(\d{1,2})x0*(\d{1,3})|ep?0*(\d{1,3}))(?!\d)", re.I)
+_FORCED_NAME_RE = re.compile(r"(?:^|/)forced(?:subs?)?(?=/|$)|[._\-\s\[(]forced(?:subs?)?(?:$|[._\-\s\])])", re.I)
+_ALLOWED_NETLOCS = frozenset({"legendas.net", "www.legendas.net", "legendas.net:443", "www.legendas.net:443"})
+
+
+def _check_legendasnet_url(url):
+    text = str(url or "")
+    parsed = urllib.parse.urlparse(text)
+    if parsed.scheme.lower() == "https" and parsed.netloc.lower() in _ALLOWED_NETLOCS:
+        return text
+    raise ValueError("legendasnet URL must target https://legendas.net")
+
+
+class _LegendasNetRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        dst = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        parsed = urllib.parse.urlparse(dst)
+        if parsed.scheme.lower() != "https" or parsed.netloc.lower() not in _ALLOWED_NETLOCS:
+            if fp is not None:
+                fp.close()
+            raise ValueError("legendasnet redirect left https://legendas.net")
+        return super().redirect_request(req, fp, code, msg, headers, dst)
+
+
+_OPENER = urllib.request.build_opener(_LegendasNetRedirectHandler())
 
 
 class HttpResponse:
@@ -54,12 +80,17 @@ def _perform_request(request, timeout):
     # One raw attempt. Preserves the original error-to-response conversion: an
     # HTTPError still becomes an HttpResponse carrying its status/body/headers,
     # so 4xx/5xx/429 keep flowing back to the existing status-mapping callers.
+    _check_legendasnet_url(request.full_url)
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            return HttpResponse(response.status, response.read(), dict(response.headers.items()))
+        with _OPENER.open(request, timeout=timeout) as response:
+            body = response.read(MAX_RESPONSE_BYTES + 1)
+            if len(body) > MAX_RESPONSE_BYTES:
+                raise ValueError("legendasnet response exceeded size limit")
+            return HttpResponse(response.status, body, dict(response.headers.items()))
     except urllib.error.HTTPError as error:
         try:
-            return HttpResponse(error.code, error.read(), dict(error.headers.items()))
+            body = error.read(MAX_ERROR_BYTES + 1)[:MAX_ERROR_BYTES]
+            return HttpResponse(error.code, body, dict(error.headers.items()))
         finally:
             error.close()
 
@@ -132,7 +163,12 @@ class LegendasNetProvider:
             payload = _json_payload(response, "Legendas.net search")
             if _api_reports_empty(payload):
                 continue
-            items = payload.get("movies") or []
+            raw_items = payload.get("movies")
+            items = [
+                item
+                for item in (raw_items if isinstance(raw_items, list) else [])
+                if isinstance(item, dict) and _valid_item_id(item.get("id"))
+            ]
             if items:
                 return [_candidate(video, item, "movie") for item in items]
         return []
@@ -143,9 +179,11 @@ class LegendasNetProvider:
         download_link = payload.get("download_link")
         if not download_link:
             raise ValueError("legendasnet download requires download_link")
+        url = _check_legendasnet_url(
+            urllib.parse.urljoin(BASE_URL + "/", str(download_link).lstrip("/"))
+        )
         config = dict(config or {})
         self._ensure_authenticated(config)
-        url = urllib.parse.urljoin(BASE_URL + "/", str(download_link).lstrip("/"))
         _sleep(config)
         response = self._authenticated_request(
             lambda: self._http_get(url, headers=self._headers(config), timeout=HTTP_TIMEOUT_SECONDS),
@@ -299,16 +337,20 @@ def _download_payload(body, filename, provider_payload):
         # zip cheaply with stdlib to pick the member, but hands the raw archive
         # back to the host, which extracts it and detects the encoding.
         with zipfile.ZipFile(stream) as archive:
-            member = _first_subtitle_file(archive.namelist())
+            member = _first_subtitle_file(archive.namelist(), provider_payload)
         return _archive_payload(body, member=member)
     if _is_rar_archive(body) or _is_7z_archive(body):
         # No stdlib listing for rar/7z; let the host pick the member by episode.
-        return _archive_payload(body, episode=provider_payload.get("episode"))
+        return _archive_payload(
+            body,
+            season=_int_or_none(provider_payload.get("season")),
+            episode=_int_or_none(provider_payload.get("episode")),
+        )
     # Direct, non-archive subtitle body.
     return _content_payload(body, _direct_format(filename, body))
 
 
-def _archive_payload(body, member=None, episode=None):
+def _archive_payload(body, member=None, episode=None, season=None):
     payload = {
         "archive_b64": base64.b64encode(body).decode("ascii"),
         "archive_sha256": hashlib.sha256(body).hexdigest(),
@@ -316,7 +358,8 @@ def _archive_payload(body, member=None, episode=None):
     if member is not None:
         payload["member"] = member
     else:
-        payload["episode"] = episode
+        payload["season"] = season if season is not None and season >= 0 else None
+        payload["episode"] = episode if episode is not None and episode >= 0 else None
     return payload
 
 
@@ -412,9 +455,13 @@ def derive_matches(video, item, kind):
     matches = []
     if kind == "episode":
         matches.extend(["series", "series_imdb_id"])
-        if _int_or_none(video.get("season")) == _int_or_none(item.get("season")):
+        video_season = _int_or_none(video.get("season"))
+        item_season = _int_or_none(item.get("season"))
+        if video_season is not None and video_season == item_season:
             matches.append("season")
-        if _int_or_none(video.get("episode")) == _int_or_none(item.get("episode")):
+        video_episode = _int_or_none(video.get("episode"))
+        item_episode = _int_or_none(item.get("episode"))
+        if video_episode is not None and video_episode == item_episode:
             matches.append("episode")
     else:
         matches.extend(["title", "imdb_id"])
@@ -430,14 +477,25 @@ def derive_matches(video, item, kind):
 def _episode_items(payload, video):
     wanted_season = _int_or_none((video or {}).get("season"))
     wanted_episode = _int_or_none((video or {}).get("episode"))
+    if wanted_season is None or wanted_episode is None:
+        return []
+    raw_items = payload.get("tv_shows") if isinstance(payload, dict) else None
+    if not isinstance(raw_items, list):
+        return []
     items = []
-    for item in payload.get("tv_shows") or []:
+    for item in raw_items:
+        if not isinstance(item, dict) or not _valid_item_id(item.get("id")):
+            continue
         if _int_or_none(item.get("season")) != wanted_season:
             continue
         if _int_or_none(item.get("episode")) != wanted_episode:
             continue
         items.append(item)
     return items
+
+
+def _valid_item_id(value):
+    return value is not None and not isinstance(value, bool) and bool(str(value).strip())
 
 
 def _language_requested(languages):
@@ -489,9 +547,12 @@ def _api_reports_empty(payload):
 
 def _json_payload(response, context):
     try:
-        return json.loads((response.body or b"{}").decode("utf-8"))
+        parsed = json.loads((response.body or b"{}").decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as error:
         raise RuntimeError(f"{context}: invalid JSON response") from error
+    if not isinstance(parsed, dict):
+        raise RuntimeError(f"{context}: invalid JSON response")
+    return parsed
 
 
 def _raise_for_status(response, context):
@@ -499,13 +560,32 @@ def _raise_for_status(response, context):
         raise RuntimeError(f"{context}: HTTP {response.status}")
 
 
-def _first_subtitle_file(names):
-    subtitle_names = [name for name in names if _subtitle_extension(name) and not os.path.basename(name).startswith(".")]
-    if subtitle_names:
-        return subtitle_names[0]
-    if names:
-        return names[0]
-    raise ValueError("legendasnet archive contains no files")
+def _first_subtitle_file(names, provider_payload=None):
+    payload = provider_payload or {}
+    wants_forced = bool(payload.get("forced"))
+    wanted_season, wanted_episode = _int_or_none(payload.get("season")), _int_or_none(payload.get("episode"))
+    subtitle_names = [
+        name
+        for name in (names or [])
+        if (norm := str(name or "").replace("\\", "/"))
+        and not norm.endswith("/")
+        and _subtitle_extension(norm)
+        and not any(seg == "__MACOSX" or seg.startswith(".") for seg in norm.split("/") if seg)
+        and (wants_forced or not _FORCED_NAME_RE.search(norm.rsplit(".", 1)[0]))
+    ]
+    if not subtitle_names:
+        raise ValueError("legendasnet archive contains no subtitle files")
+    if wanted_episode is not None:
+        tagged = [(n, m) for n in subtitle_names if (m := _EPISODE_TAG_RE.search(n.replace("\\", "/")))]
+        for name, m in tagged:
+            s_raw = m.group(1) or m.group(3)
+            m_season = int(s_raw) if s_raw else None
+            m_ep = int(m.group(2) or m.group(4) or m.group(5))
+            if m_ep == wanted_episode and (m_season is None or wanted_season is None or m_season == wanted_season):
+                return name
+        if tagged:
+            raise ValueError("legendasnet archive does not match requested episode")
+    return subtitle_names[0]
 
 
 def _is_rar_archive(body):
@@ -623,6 +703,8 @@ def _tmdb_id(value):
 
 
 def _int_or_none(value):
+    if isinstance(value, bool):
+        return None
     try:
         return int(value)
     except (TypeError, ValueError):

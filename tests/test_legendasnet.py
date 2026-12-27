@@ -766,8 +766,10 @@ class _FakeUrlopenResponse:
     def __exit__(self, *exc):
         return False
 
-    def read(self):
-        return self._body
+    def read(self, size=-1):
+        if size is None or size < 0:
+            return self._body
+        return self._body[:size]
 
 
 class _FakeHeaders:
@@ -784,16 +786,16 @@ class LegendasNetTransportRetryTests(unittest.TestCase):
         self.slept = []
         self._real_sleep = self.mod.time.sleep
         self.mod.time.sleep = lambda seconds: self.slept.append(seconds)
-        self._real_urlopen = self.mod.urllib.request.urlopen
+        self._real_open = self.mod._OPENER.open
 
     def tearDown(self):
         self.mod.time.sleep = self._real_sleep
-        self.mod.urllib.request.urlopen = self._real_urlopen
+        self.mod._OPENER.open = self._real_open
 
     def _install_urlopen(self, outcomes):
         calls = {"count": 0}
 
-        def fake_urlopen(request, timeout=None):
+        def fake_open(request, timeout=None):
             del request, timeout
             outcome = outcomes[calls["count"]]
             calls["count"] += 1
@@ -802,7 +804,7 @@ class LegendasNetTransportRetryTests(unittest.TestCase):
             status, body, headers = outcome
             return _FakeUrlopenResponse(status, body, headers)
 
-        self.mod.urllib.request.urlopen = fake_urlopen
+        self.mod._OPENER.open = fake_open
         return calls
 
     def test_http_get_retries_transient_urlerror_then_succeeds(self):
@@ -949,7 +951,7 @@ class LegendasNetTransportRetryTests(unittest.TestCase):
                 return _FakeUrlopenResponse(200, _fixture("legendasnet_login.json"), {})
             return _FakeUrlopenResponse(200, _fixture("legendasnet_search_dune.json"), {})
 
-        self.mod.urllib.request.urlopen = fake_urlopen
+        self.mod._OPENER.open = fake_urlopen
         results = provider.search(
             _json_fixture("legendasnet_video_dune_2021.json"),
             [{"alpha3": "por-BR"}],
@@ -968,6 +970,59 @@ class LegendasNetTransportRetryTests(unittest.TestCase):
         self.assertEqual(
             urllib.parse.parse_qs(parts.query),
             {"page": ["1"], "per_page": ["25"], "tmdb_id": ["438631"]},
+        )
+
+    def test_download_and_redirect_reject_off_origin_and_oversized_response(self):
+        provider = self.mod.LegendasNetProvider()
+        for bad in ("https://evil.example/sub.zip", "http://legendas.net/sub.zip", "file:///etc/passwd"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    provider.download({"download_link": bad}, {"alpha3": "por-BR"}, {"username": "u", "password": "p"})
+        handler = self.mod._LegendasNetRedirectHandler()
+        req = self.mod.urllib.request.Request(
+            "https://legendas.net/download/1", headers={"Authorization": "Bearer secret"}
+        )
+        with self.assertRaises(ValueError):
+            handler.redirect_request(req, None, 302, "Found", {}, "https://evil.example/steal")
+        self._install_urlopen([(200, b"a" * (self.mod.MAX_RESPONSE_BYTES + 1), {})])
+        with self.assertRaisesRegex(ValueError, "size limit"):
+            provider._http_get("https://legendas.net/download/movie/101")
+
+    def test_archive_member_filtering_and_season_on_rar_and_malformed_items(self):
+        rar_payload = self.mod._download_payload(
+            b"Rar!\x1a\x07\x00data", "x.rar", {"season": 2, "episode": 4}
+        )
+        self.assertEqual(rar_payload["season"], 2)
+        self.assertEqual(rar_payload["episode"], 4)
+        self.assertEqual(
+            self.mod._first_subtitle_file(
+                [
+                    "__MACOSX/Show.S01E02.srt",
+                    "forced.srt",
+                    "Show.S01E02(forced).srt",
+                    "Show.S01E02.forced.srt",
+                    "Show.S01E01.srt",
+                    "Show.S01E02.srt",
+                ],
+                {"season": 1, "episode": 2},
+            ),
+            "Show.S01E02.srt",
+        )
+        with self.assertRaises(ValueError):
+            self.mod._first_subtitle_file(["README.txt", "forced.srt", "Show.forced.srt"])
+        with self.assertRaises(ValueError):
+            self.mod._first_subtitle_file(["Show.S01E01.srt"], {"season": 1, "episode": 2})
+
+        matches = self.mod.derive_matches({"kind": "episode"}, {"release_name": "Show"}, "episode")
+        self.assertNotIn("season", matches)
+        self.assertNotIn("episode", matches)
+        self.assertEqual(
+            self.mod._episode_items({"tv_shows": ["bad", {"season": 1, "episode": 1}, {"id": None, "season": 1, "episode": 1}]}, {"season": 1, "episode": 1}),
+            [],
+        )
+        self.assertEqual(
+            self.mod._episode_items({"tv_shows": [{"id": 1, "season": None, "episode": None}]}, {"season": None, "episode": None}),
+            [],
         )
 
 

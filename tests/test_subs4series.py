@@ -125,8 +125,12 @@ class FakeScraper:
         self.calls = []
         self.cookies = {}
 
-    def get(self, url, headers=None, timeout=None):
-        self.calls.append((url, headers or {}, timeout))
+    def get(self, url, headers=None, timeout=None, allow_redirects=True):
+        self.calls.append((url, headers or {}, timeout, allow_redirects))
+        return self.responses.pop(0)
+
+    def post(self, url, data=None, headers=None, timeout=None, allow_redirects=True):
+        self.calls.append((url, data, headers or {}, timeout, allow_redirects))
         return self.responses.pop(0)
 
 
@@ -154,8 +158,8 @@ class FakeUrlopenResponse:
     def __exit__(self, *_args):
         return False
 
-    def read(self):
-        return self.body
+    def read(self, size=-1):
+        return self.body if size is None or size < 0 else self.body[:size]
 
 
 class _DeadlineHandler(BaseHTTPRequestHandler):
@@ -212,6 +216,9 @@ class Subs4SeriesDeadlineTests(unittest.TestCase):
         self.thread.start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
+        patcher = patch.object(self.mod, "_check_subs4series_url", side_effect=lambda url: url)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def _provider(self):
         import requests
@@ -2423,6 +2430,90 @@ class Subs4SeriesProviderTests(unittest.TestCase):
         self.assertEqual(payload["maxTimeout"], 25000)
         self.assertEqual(provider._flaresolverr_cookies["cf_clearance"], "token")
         self.assertEqual(provider._flaresolverr_user_agent, "Mozilla/5.0 solved")
+
+    def test_hardening_7z_forced_anubis_and_url_guards(self):
+        provider = self.mod.Subs4SeriesProvider()
+        # 7z magic supported on regular and season pack downloads
+        seven_z = b"7z\xbc\xaf\x27\x1c" + b"\x00" * 16
+        self.assertEqual(base64.b64decode(self.mod.extract_download(seven_z, {"season": 1, "episode": 2})["archive_b64"]), seven_z)
+        pack = self.mod.extract_download(seven_z, {"season": 1, "episode": 2, "season_pack": True})
+        self.assertTrue(pack["select_member"])
+
+        # Forced, __MACOSX, backslash-hidden excluded in pick_pack_member and _select_release_member
+        self.assertEqual(
+            self.mod.pick_pack_member(
+                ["__MACOSX/Show.S01E02.srt", "sub\\.hidden.S01E02.srt", "Show.S01E02.forced.srt", "Show.S01E02.srt"],
+                {"season": 1, "episode": 2, "release_info": "Show S01"},
+            ),
+            ("Show.S01E02.srt", "pin"),
+        )
+        self.assertEqual(
+            self.mod.pick_pack_member(["Show.S01E02.forced.srt"], {"season": 1, "episode": 2, "release_info": "Show S01"}),
+            (None, "reject"),
+        )
+        forced_only = io.BytesIO()
+        with zipfile.ZipFile(forced_only, "w") as zf:
+            zf.writestr("Show.S01E02.forced.srt", b"x")
+        with self.assertRaises(ValueError):
+            self.mod._select_release_member(forced_only.getvalue(), {"season": 1, "episode": 2})
+
+        # Anubis malformed difficulty / metarefresh off-origin rejected
+        self.assertIsNone(
+            self.mod._extract_anubis_challenge(
+                '<script id="anubis_challenge">{"challenge":{"id":"x","randomData":"y","difficulty":"bad"}}</script>'
+            )
+        )
+        self.assertIsNone(
+            self.mod._extract_anubis_challenge(
+                '<script id="anubis_challenge">{"challenge":{"id":"x","randomData":"y","difficulty":true}}</script>'
+            )
+        )
+        bad_meta = FakeScraperResponse(
+            200, {}, b'<meta http-equiv="refresh" content="0; url=https://evil.example/.within.website/pass">'
+        )
+        with self.assertRaises(ValueError):
+            self.mod.solve_anubis_challenge(_AnubisSession([bad_meta]), "https://www.subs4series.com/.within.website/")
+
+        # URL/origin/redirect guards on detail_url, captcha_solver_url, flaresolverr_url
+        for bad in ("file:///etc/passwd", "http://www.subs4series.com/x", "https://evil.example/x"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    provider.download({"detail_url": bad}, {"alpha3": "ell"}, {})
+        with self.assertRaises(ValueError):
+            provider._captcha_response("k", "https://www.subs4series.com/getSub", {"captcha_solver_url": "file:///etc/passwd"})
+        with self.assertRaises(ValueError):
+            provider._flaresolverr_get("https://www.subs4series.com/", 5, {"flaresolverr_url": "file:///etc/passwd"})
+        solver_guard = self.mod._Subs4SeriesRedirectGuard(("https", "solver.local", None))
+        req = self.mod.urllib.request.Request("https://solver.local/solve", headers={"Authorization": "Bearer secret"})
+        with self.assertRaises(ValueError):
+            solver_guard.redirect_request(req, None, 302, "Found", {}, "https://evil.example/steal")
+
+        # Off-host 302 from scraper GET/POST and Anubis session must raise before contacting evil host
+        evil_get = FakeScraper(FakeScraperResponse(302, {"Location": "https://evil.example/steal"}, b""))
+        with patch.object(self.mod.cloudscraper, "create_scraper", return_value=evil_get):
+            with self.assertRaises(ValueError):
+                provider._http_get("https://www.subs4series.com/search_report.php?search=x")
+        self.assertEqual(len(evil_get.calls), 1)
+        self.assertFalse(evil_get.calls[0][3])
+
+        evil_post = FakeScraper(FakeScraperResponse(302, {"Location": "https://evil.example/steal"}, b""))
+        post_provider = self.mod.Subs4SeriesProvider()
+        with patch.object(self.mod.cloudscraper, "create_scraper", return_value=evil_post):
+            with self.assertRaises(ValueError):
+                post_provider._http_post("https://www.subs4series.com/getSub-final.html", {"id": "1"})
+        self.assertEqual(len(evil_post.calls), 1)
+        self.assertFalse(evil_post.calls[0][4])
+
+        anubis_redir = _AnubisSession([FakeScraperResponse(302, {"Location": "https://evil.example/steal"}, b"")])
+        with self.assertRaises(ValueError):
+            self.mod.solve_anubis_challenge(anubis_redir, "https://www.subs4series.com/.within.website/")
+        self.assertEqual(len(anubis_redir.calls), 1)
+
+        # Forced/HI requests skipped
+        self.assertEqual(
+            provider.search({"kind": "episode", "series": "Show", "season": 1, "episode": 1}, [{"alpha3": "ell", "forced": True}, {"alpha3": "eng", "hi": True}], {}),
+            [],
+        )
 
 
 if __name__ == "__main__":

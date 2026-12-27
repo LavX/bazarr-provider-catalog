@@ -2,7 +2,7 @@ import base64
 import hashlib
 import json
 import os
-from urllib import parse, request
+from urllib import error, parse, request
 
 
 PROVIDER_ID = "shooter"
@@ -14,14 +14,62 @@ _LANGUAGE_TO_SHOOTER = {
 _SUPPORTED_MEDIA = {"movie", "episode"}
 _SUPPORTED_FORMATS = {"srt", "ass", "ssa", "sub", "vtt"}
 _DEFAULT_TIMEOUT = 10
+_MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 _SHOOTER_HASH_READ_SIZE = 4096
+
+
+def _validate_shooter_url(url, require_https=False):
+    parsed = parse.urlsplit(str(url or ""))
+    host = (parsed.hostname or "").lower()
+    schemes = {"https"} if require_https else {"http", "https"}
+    allowed_host = (
+        host == "shooter.cn"
+        or host.endswith(".shooter.cn")
+        or host == "splayer.org"
+        or host.endswith(".splayer.org")
+    )
+    if (
+        parsed.scheme.lower() not in schemes
+        or parsed.port not in (None, 80, 443)
+        or (parsed.scheme.lower() == "https" and parsed.port == 80)
+        or (parsed.scheme.lower() == "http" and parsed.port == 443)
+        or parsed.username is not None
+        or parsed.password is not None
+        or not allowed_host
+    ):
+        raise ValueError("Shooter URL must target shooter.cn or splayer.org")
+    return str(url)
+
+
+class _ShooterRedirectGuard(request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        try:
+            target = _validate_shooter_url(parse.urljoin(req.full_url, str(newurl or "")))
+        except ValueError:
+            if fp is not None:
+                fp.close()
+            raise
+        return super().redirect_request(req, fp, code, msg, headers, target)
 
 
 class ShooterHttpClient:
     def __init__(self, timeout=_DEFAULT_TIMEOUT):
         self.timeout = int(timeout)
+        self._opener = request.build_opener(_ShooterRedirectGuard())
+
+    def _read_url(self, req):
+        try:
+            with self._opener.open(req, timeout=self.timeout) as response:
+                data = response.read(_MAX_RESPONSE_BYTES + 1)
+        except error.HTTPError as exc:
+            exc.close()
+            raise
+        if len(data) > _MAX_RESPONSE_BYTES:
+            raise ValueError("Shooter response exceeded size limit")
+        return data
 
     def post(self, url, params):
+        _validate_shooter_url(url, require_https=True)
         query = parse.urlencode(params)
         target = f"{url}?{query}"
         req = request.Request(
@@ -33,19 +81,15 @@ class ShooterHttpClient:
                 "User-Agent": "BazarrProviderHub/1.0",
             },
         )
-        with request.urlopen(req, timeout=self.timeout) as response:  # noqa: S310
-            return response.read()
+        return self._read_url(req)
 
     def get(self, url):
-        parsed = parse.urlparse(str(url))
-        if parsed.scheme not in {"http", "https"}:
-            raise ValueError("Shooter download_url must be http or https")
+        safe_url = _validate_shooter_url(url)
         req = request.Request(
-            str(url),
+            safe_url,
             headers={"User-Agent": "BazarrProviderHub/1.0"},
         )
-        with request.urlopen(req, timeout=self.timeout) as response:  # noqa: S310
-            return response.read()
+        return self._read_url(req)
 
 
 def _language_payload(language):
@@ -66,12 +110,27 @@ def _video_name(video):
         return str(name)
     if video.get("kind") == "episode":
         series = video.get("series") or "episode"
-        season = int(video.get("season") or 0)
-        episode = int(video.get("episode") or 0)
+        season = _first_int(video.get("season"))
+        episode = _first_int(video.get("episode"))
         return f"{series}.S{season:02d}E{episode:02d}.mkv"
     title = video.get("title") or "movie"
     year = video.get("year")
     return f"{title}.{year}.mkv" if year else f"{title}.mkv"
+
+
+def _first_int(value):
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            converted = _first_int(item)
+            if converted:
+                return converted
+        return 0
+    if isinstance(value, bool) or value is None:
+        return 0
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
 
 
 def _shooter_hash(video):
@@ -164,12 +223,34 @@ def _parse_search_response(body):
             if not isinstance(item, dict):
                 continue
             link = item.get("Link")
-            if isinstance(link, str) and link.startswith(("http://", "https://")):
-                results.append((link, item.get("Ext")))
+            if isinstance(link, str):
+                try:
+                    safe_link = _validate_shooter_url(link)
+                except ValueError:
+                    continue
+                results.append((safe_link, item.get("Ext")))
     return results
 
 
 def _normalize_line_endings(body):
+    # UTF-16/UTF-32 payloads can carry 0x0d inside multibyte CJK code units
+    # (for example U+4E0D in UTF-16LE is 0x0d 0x4e); raw byte replacement would
+    # silently corrupt characters. Normalize decoded text for BOM streams and
+    # leave BOM-less NUL-bearing streams untouched for host decoding.
+    for bom, codec in (
+        (b"\xff\xfe\x00\x00", "utf-32-le"),
+        (b"\x00\x00\xfe\xff", "utf-32-be"),
+        (b"\xff\xfe", "utf-16-le"),
+        (b"\xfe\xff", "utf-16-be"),
+    ):
+        if body.startswith(bom):
+            try:
+                text = body[len(bom):].decode(codec)
+            except UnicodeDecodeError:
+                return body
+            return bom + text.replace("\r\n", "\n").replace("\r", "\n").encode(codec)
+    if b"\x00" in body:
+        return body
     return body.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
 
 

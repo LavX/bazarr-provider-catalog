@@ -47,8 +47,8 @@ class SubCentralBrowserSessionTests(unittest.TestCase):
             def geturl(self):
                 return self.url
 
-            def read(self):
-                return b"ok"
+            def read(self, size=-1):
+                return b"ok" if size is None or size < 0 else b"ok"[:size]
 
             def __enter__(self):
                 return self
@@ -483,6 +483,28 @@ class SubCentralDownloadTests(unittest.TestCase):
         provider = self.mod.SubCentralProvider()
         with self.assertRaises(ValueError):
             provider.download({"provider": "subcentral"}, {"alpha3": "deu"}, {})
+
+    def test_hardening_url_redirect_7z_season_multi_episode_and_delay(self):
+        provider = self.mod.SubCentralProvider()
+        for bad in ("file:///etc/passwd", "http://www.subcentral.de/x", "https://evil.example/x"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    provider.download({"url": bad}, {"alpha3": "deu"}, {})
+        guard = self.mod._SubCentralRedirectGuard()
+        req = self.mod.urllib.request.Request("https://www.subcentral.de/index.php")
+        with self.assertRaises(ValueError):
+            guard.redirect_request(req, None, 302, "Found", {}, "https://evil.example/x")
+
+        seven_z = b"7z\xbc\xaf\x27\x1c" + b"\x00" * 16
+        res = self.mod.extract_download(seven_z, "sub.7z", {"season": 2, "episode": 3})
+        self.assertEqual(base64.b64decode(res["archive_b64"]), seven_z)
+        self.assertEqual(res["season"], 2)
+        self.assertEqual(res["episode"], 3)
+
+        self.assertIn("episode", self.mod.derive_matches({"kind": "episode", "series": "Show", "season": 1, "episode": [1, 2]}, "Show S01E02"))
+        self.assertEqual(provider.search({"kind": "episode", "series": "Show", "season": 1, "episode": [1, 2]}, [{"alpha3": "deu", "forced": True}], {}), [])
+        self.mod._sleep({"request_delay_ms": "0"})
+        self.mod._sleep({"request_delay_ms": "bad"})
 
 
 if __name__ == "__main__":

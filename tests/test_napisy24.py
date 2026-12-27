@@ -312,6 +312,73 @@ class Napisy24ProviderTests(unittest.TestCase):
 
         self.assertEqual(seen, ["BazarrProviderHub/1.0", "CustomUA/2.0"])
 
+    def test_http_post_closes_http_error_and_guards_redirects_and_size(self):
+        provider = self.mod.Napisy24Provider()
+        closed = []
+
+        class _TrackedError(self.mod.urllib.error.HTTPError):
+            def close(self):
+                closed.append(True)
+                super().close()
+
+        class _ErrOpener:
+            def open(self, request, timeout=None):
+                del request, timeout
+                raise _TrackedError(self.mod_url, 503, "Down", {}, io.BytesIO(b"err"))
+
+        _ErrOpener.mod_url = self.mod.API_URL
+        provider._opener = _ErrOpener()
+        resp = provider._http_post(self.mod.API_URL, {"a": "1"})
+        self.assertEqual(resp.status, 503)
+        self.assertTrue(closed)
+
+        guard = self.mod._Napisy24RedirectGuard()
+        req = self.mod.urllib.request.Request(self.mod.API_URL, method="POST")
+        with self.assertRaises(ValueError):
+            guard.redirect_request(req, None, 302, "Found", {}, "https://evil.example/steal")
+        with self.assertRaises(ValueError):
+            provider._http_post("file:///etc/passwd", {})
+
+        class _BigResponse:
+            status = 200
+            headers = {}
+            def read(self, size=-1):
+                return b"x" * (self.limit + 1)
+            def __enter__(self):
+                return self
+            def __exit__(self, *exc):
+                return False
+
+        _BigResponse.limit = self.mod.MAX_RESPONSE_BYTES
+
+        class _BigOpener:
+            def open(self, request, timeout=None):
+                del request, timeout
+                return _BigResponse()
+
+        provider._opener = _BigOpener()
+        with self.assertRaisesRegex(ValueError, "size limit"):
+            provider._http_post(self.mod.API_URL, {})
+
+    def test_extract_download_passes_rar_and_7z_and_guards_zip_members(self):
+        for magic in (b"Rar!\x1a\x07\x00body", b"7z\xbc\xaf\x27\x1cbody"):
+            with self.subTest(magic=magic[:4]):
+                res = self.mod.extract_download(magic, "sub.zip")
+                self.assertEqual(base64.b64decode(res["archive_b64"]), magic)
+                self.assertNotIn("content_b64", res)
+
+        forced_only = _zip_body({"__MACOSX/a.srt": b"x", "movie.forced.srt": b"y", "readme.nfo": b"z"})
+        with self.assertRaisesRegex(ValueError, "no subtitle files"):
+            self.mod.extract_download(forced_only, "sub.zip")
+
+        symlink_buf = io.BytesIO()
+        with zipfile.ZipFile(symlink_buf, "w") as zf:
+            info = zipfile.ZipInfo("movie.srt")
+            info.external_attr = (0o120777 << 16)
+            zf.writestr(info, b"/etc/passwd")
+        with self.assertRaisesRegex(ValueError, "symbolic link"):
+            self.mod.extract_download(symlink_buf.getvalue(), "sub.zip")
+
 
 if __name__ == "__main__":
     unittest.main()
