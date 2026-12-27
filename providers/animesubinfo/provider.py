@@ -170,17 +170,18 @@ def build_search_queries(video):
             [
                 num
                 for num in (
-                    _positive_int(video.get("episode")),
                     _positive_int(video.get("absolute_episode")),
+                    _positive_int(video.get("episode")),
                 )
                 if num is not None
             ]
         )
-        for title in titles:
-            if episodes:
-                for ep in episodes:
+        if episodes:
+            for ep in episodes:
+                for title in titles:
                     queries.append({"q": title, "episode": ep, "limit": 50})
-            else:
+        else:
+            for title in titles:
                 queries.append({"q": title, "limit": 50})
         if _int_or_none(video.get("season")) == 0:
             for title in titles:
@@ -279,13 +280,23 @@ def _row_matches_video_scope(video, row):
         return bool(row.get("is_special")) or row_episode == _int_or_none(video.get("episode"))
     if row.get("is_special") and row_episode is None:
         return False
+    row_season, parsed_episode = parse_episode_info(row)
+    effective_episode = row_episode if row_episode is not None else parsed_episode
+    abs_episode = _int_or_none(video.get("absolute_episode"))
+    if (
+        wanted_season is not None
+        and row_season is not None
+        and row_season != wanted_season
+        and (abs_episode is None or effective_episode != abs_episode)
+    ):
+        return False
     wanted_episodes = {
         num
-        for num in (_int_or_none(video.get("episode")), _int_or_none(video.get("absolute_episode")))
+        for num in (abs_episode, _int_or_none(video.get("episode")))
         if num is not None
     }
-    if wanted_episodes and row_episode is not None:
-        return row_episode in wanted_episodes
+    if wanted_episodes and effective_episode is not None:
+        return effective_episode in wanted_episodes
     return True
 
 

@@ -172,6 +172,24 @@ class AnimeSubInfoParserTests(unittest.TestCase):
             ],
         )
 
+        later_season = {
+            "kind": "episode",
+            "series": "Shingeki no Kyojin",
+            "season": 2,
+            "episode": 1,
+            "absolute_episode": 26,
+            "alternative_series": ["Attack on Titan"],
+        }
+        self.assertEqual(
+            self.mod.build_search_queries(later_season),
+            [
+                {"q": "Shingeki no Kyojin", "episode": 26, "limit": 50},
+                {"q": "Attack on Titan", "episode": 26, "limit": 50},
+                {"q": "Shingeki no Kyojin", "episode": 1, "limit": 50},
+                {"q": "Attack on Titan", "episode": 1, "limit": 50},
+            ],
+        )
+
 
 class AnimeSubInfoSearchTests(unittest.TestCase):
     def setUp(self):
@@ -266,6 +284,100 @@ class AnimeSubInfoSearchTests(unittest.TestCase):
             ),
             [],
         )
+
+    def test_search_prefers_absolute_episode_and_rejects_mismatched_season(self):
+        provider = self.mod.AnimeSubInfoProvider()
+        queried_episodes = []
+
+        def stub_abs(url, **_k):
+            ep = parse_qs(urlsplit(url).query).get("episode", [""])[0]
+            queried_episodes.append(ep)
+            if ep == "13":
+                return json.dumps(
+                    {
+                        "data": [
+                            {
+                                "id": 90013,
+                                "title": "Some Anime",
+                                "episode": 13,
+                                "is_special": False,
+                                "author": "fansub",
+                                "is_ai": False,
+                                "download_url": "https://animesub.info/api/v1/subtitles/90013/download",
+                                "files": [{"filename": "Some.Anime.13.ass", "format": "ass", "size": 2000}],
+                            }
+                        ]
+                    }
+                ).encode("utf-8")
+            return json.dumps(
+                {
+                    "data": [
+                        {
+                            "id": 90001,
+                            "title": "Some Anime",
+                            "episode": 1,
+                            "is_special": False,
+                            "author": "fansub",
+                            "is_ai": False,
+                            "download_url": "https://animesub.info/api/v1/subtitles/90001/download",
+                            "files": [{"filename": "Some.Anime.01.ass", "format": "ass", "size": 2000}],
+                        }
+                    ]
+                }
+            ).encode("utf-8")
+
+        provider._http_get = stub_abs
+        results = provider.search(
+            {"kind": "episode", "series": "Some Anime", "season": 2, "episode": 1, "absolute_episode": 13},
+            [{"alpha3": "pol", "alpha2": "pl"}],
+            {"request_delay_ms": 0},
+        )
+        self.assertEqual(queried_episodes, ["13"])
+        self.assertEqual([r["provider_payload"]["subtitle_id"] for r in results], ["90013"])
+
+        # When absolute_episode returns nothing, fall back to seasonal episode while excluding explicit Season 1 rows.
+        queried_episodes.clear()
+
+        def stub_fallback(url, **_k):
+            ep = parse_qs(urlsplit(url).query).get("episode", [""])[0]
+            queried_episodes.append(ep)
+            if ep == "13":
+                return b'{"data": []}'
+            return json.dumps(
+                {
+                    "data": [
+                        {
+                            "id": 91001,
+                            "title": "Some Anime Season 1",
+                            "episode": 1,
+                            "is_special": False,
+                            "author": "fansub",
+                            "is_ai": False,
+                            "download_url": "https://animesub.info/api/v1/subtitles/91001/download",
+                            "files": [{"filename": "Some.Anime.S01E01.ass", "format": "ass", "size": 2000}],
+                        },
+                        {
+                            "id": 92001,
+                            "title": "Some Anime 2nd Season",
+                            "episode": 1,
+                            "is_special": False,
+                            "author": "fansub",
+                            "is_ai": False,
+                            "download_url": "https://animesub.info/api/v1/subtitles/92001/download",
+                            "files": [{"filename": "Some.Anime.S02E01.ass", "format": "ass", "size": 2000}],
+                        },
+                    ]
+                }
+            ).encode("utf-8")
+
+        provider._http_get = stub_fallback
+        fallback = provider.search(
+            {"kind": "episode", "series": "Some Anime", "season": 2, "episode": 1, "absolute_episode": 13},
+            [{"alpha3": "pol", "alpha2": "pl"}],
+            {"request_delay_ms": 0},
+        )
+        self.assertEqual(queried_episodes, ["13", "1"])
+        self.assertEqual([r["provider_payload"]["subtitle_id"] for r in fallback], ["92001"])
 
 
 class AnimeSubInfoDownloadTests(unittest.TestCase):

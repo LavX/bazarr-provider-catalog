@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "90b236d4a5d200418633e212f2482966064919f4f8694cc4a609704fed143eeb",
+  "bundle_sha256": "0242bdb276ecee692b0d7d87f7085fe4f0584a63d5ca01825fd5e19eac71a2fe",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -22,7 +22,7 @@
   "entry_class": "AnimeSubInfoProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "d2d23515be04c54c0fd94f5d0a3ee93ee8f53fa8e9f6996178f98952f680aec3"
+    "provider.py": "86e5fba4a2b326d5cd6f014e2240472220530442a270372f457f72fe74a95a10"
   },
   "languages": [
     "pol"
