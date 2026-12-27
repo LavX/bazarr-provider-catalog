@@ -692,8 +692,10 @@ class _FakeRawResponse:
     def __exit__(self, *exc):
         return False
 
-    def read(self):
-        return self._body
+    def read(self, size=-1):
+        if size is None or size < 0:
+            return self._body
+        return self._body[:size]
 
 
 class _FakeHeaders:
@@ -897,6 +899,80 @@ class Addic7edHtmlParserTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["download_link"], "updated/1/2/123")
         self.assertEqual(rows[0]["release_info"], "WEB-DL,GROUP")
+
+
+class Addic7edHardeningTests(unittest.TestCase):
+    def setUp(self):
+        self.mod = _load_provider_module()
+
+    def test_download_and_http_reject_disallowed_urls_before_sending_cookies(self):
+        provider = self.mod.Addic7edProvider()
+        bad_links = (
+            "https://evil.example/sub.srt",
+            "http://www.addic7ed.com/updated/1/2/123",
+            "file:///etc/passwd",
+            "//evil.example/sub.srt",
+            "https://user:pass@www.addic7ed.com/updated/1/2/123",
+        )
+        for link in bad_links:
+            with self.subTest(link=link):
+                with self.assertRaisesRegex(ValueError, "addic7ed.com"):
+                    provider.download(
+                        {"download_link": link, "page_url": "https://www.addic7ed.com/show/1"},
+                        {"alpha3": "eng"},
+                        {"cookies": "PHPSESSID=secret"},
+                    )
+        with self.assertRaisesRegex(ValueError, "addic7ed.com"):
+            self.mod._http_request_once("GET", "file:///etc/passwd", {}, {"PHPSESSID": "secret"})
+
+    def test_redirect_handler_blocks_off_host_and_allows_addic7ed_https(self):
+        handler = self.mod._Addic7edRedirectHandler()
+        req = self.mod.urllib.request.Request(
+            "https://www.addic7ed.com/updated/1/2/123",
+            headers={"Cookie": "PHPSESSID=secret"},
+        )
+        for bad in (
+            "https://evil.example/steal",
+            "http://www.addic7ed.com/updated/1/2/123",
+            "file:///etc/passwd",
+        ):
+            with self.subTest(target=bad):
+                with self.assertRaisesRegex(ValueError, "addic7ed.com"):
+                    handler.redirect_request(req, None, 302, "Found", {}, bad)
+        redirected = handler.redirect_request(req, None, 302, "Found", {}, "/updated/1/2/999")
+        self.assertEqual(redirected.full_url, "https://www.addic7ed.com/updated/1/2/999")
+
+    def test_http_request_once_bounds_response_size_and_closes_http_error(self):
+        orig_build_opener = self.mod.urllib.request.build_opener
+        orig_max = self.mod.MAX_RESPONSE_BYTES
+        try:
+            self.mod.MAX_RESPONSE_BYTES = 16
+            opener = _FakeOpener([_FakeRawResponse(200, b"x" * 32)])
+            self.mod.urllib.request.build_opener = lambda *args, **kwargs: opener
+            with self.assertRaisesRegex(ValueError, "exceeded"):
+                self.mod._http_request_once("GET", "https://www.addic7ed.com/shows.php", {}, {})
+
+            fp = io.BytesIO(b"too much error body here")
+            err = urllib.error.HTTPError(
+                "https://www.addic7ed.com/shows.php", 500, "err", _FakeHeaders([]), fp
+            )
+            opener = _FakeOpener([err])
+            self.mod.urllib.request.build_opener = lambda *args, **kwargs: opener
+            response = self.mod._http_request_once("GET", "https://www.addic7ed.com/shows.php", {}, {})
+            self.assertEqual(response.status, 500)
+            self.assertEqual(len(response.body), 16)
+            self.assertTrue(fp.closed)
+        finally:
+            self.mod.urllib.request.build_opener = orig_build_opener
+            self.mod.MAX_RESPONSE_BYTES = orig_max
+
+    def test_content_payload_omits_encoding_for_non_utf8_bytes(self):
+        cp1251 = "1\n00:00:01,000 --> 00:00:02,000\nПривет\n".encode("cp1251")
+        non_utf8 = self.mod._content_payload(cp1251, "srt")
+        self.assertNotIn("encoding", non_utf8)
+
+        utf8 = self.mod._content_payload("1\n00:00:01,000 --> 00:00:02,000\nHello\n".encode("utf-8"), "srt")
+        self.assertEqual(utf8["encoding"], "utf-8")
 
 
 if __name__ == "__main__":

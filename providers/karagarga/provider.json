@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "216c6742880fd961260130941b35f136fda8ac97133dd4a8bc68bcf7eba0099b",
+  "bundle_sha256": "03e2393921d22bc2c15a8ce3e2e1400915c76996bc52ee40e152b9c2daad56b6",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -53,7 +53,7 @@
   "entry_class": "KaragargaProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "0df5488acc21c571666ee8cf4a6d231704b40730d38a557b7781c37d2d4244c7"
+    "provider.py": "0509ee47fc26a8d986a9667e4faf5a00ec4dbf4037d4f7f9888113fa77d12bb4"
   },
   "languages": [
     "eng"
@@ -78,5 +78,5 @@
   "supported_media": [
     "movie"
   ],
-  "version": "0.1.8"
+  "version": "0.1.9"
 }

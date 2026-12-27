@@ -277,8 +277,9 @@ class GreekSubsProviderTests(unittest.TestCase):
             def getcode(self):
                 return 200
 
-            def read(self):
-                return b"<html></html>"
+            def read(self, size=-1):
+                body = b"<html></html>"
+                return body if size is None or size < 0 else body[:size]
 
         class FakeOpener:
             def open(self, request, timeout=None):
@@ -906,6 +907,7 @@ class GreekSubsGreekmtdbTests(unittest.TestCase):
 
         with self.assertRaises(urllib.error.HTTPError) as raised:
             provider.search(video, [{"alpha3": "ell", "alpha2": "el"}], {})
+        raised.exception.close()
         self.assertEqual(raised.exception.code, 500)
 
     def test_search_query_spells_the_title_as_the_site_redirects_to(self):
@@ -976,9 +978,14 @@ class GreekSubsArchiveDownloadTests(unittest.TestCase):
         self.assertEqual(base64.b64decode(result["archive_b64"]), body)
         self.assertIsNone(result["episode"])
 
-    def test_download_rejects_a_7z_archive(self):
-        with self.assertRaisesRegex(ValueError, "7z"):
-            self._download(b"7z\xbc\xaf\x27\x1c" + b"\x00" * 32)
+    def test_download_hands_a_7z_archive_to_the_host(self):
+        body = b"7z\xbc\xaf\x27\x1c" + b"\x00" * 32
+
+        result = self._download(body, {"season": 1, "episode": 4})
+
+        self.assertEqual(base64.b64decode(result["archive_b64"]), body)
+        self.assertEqual(result["archive_sha256"], hashlib.sha256(body).hexdigest())
+        self.assertEqual(result["episode"], 4)
 
 
 def _headers(content_type, disposition=None, location=None):
@@ -998,8 +1005,8 @@ class _FakeResponse:
     def getcode(self):
         return 200
 
-    def read(self):
-        return self._body
+    def read(self, size=-1):
+        return self._body if size is None or size < 0 else self._body[:size]
 
     def __enter__(self):
         return self
@@ -1081,6 +1088,7 @@ class GreekSubsMissingTitleTests(unittest.TestCase):
                         {"kind": "movie", "title": "Dune", "imdb_id": "tt1160419"},
                         {"https://greeksubs.net/en/view/tt1160419": code},
                     )
+                raised.exception.close()
                 self.assertEqual(raised.exception.code, code)
 
 
@@ -1173,6 +1181,7 @@ class GreekSubsTransportRetryTests(unittest.TestCase):
 
         with self.assertRaises(urllib.error.HTTPError) as ctx:
             provider._http_request("https://greeksubs.net/x")
+        ctx.exception.close()
         self.assertEqual(ctx.exception.code, 404)
         self.assertEqual(len(attempts), 1)
         self.assertEqual(self.slept, [])
@@ -1278,3 +1287,49 @@ class GreekSubsTransportRetryTests(unittest.TestCase):
         episodes = self.mod.parse_episode_links(html_body)
         self.assertEqual(list(episodes.keys()), [(1, 3)])
         self.assertEqual(episodes[(1, 3)]["url"], "https://greeksubs.net/en/view/tt1480055/ep3")
+
+    def test_http_fetch_bounds_response_size(self):
+        provider = self.mod.GreekSubsProvider()
+
+        class _BigOpener:
+            def open(self, req, timeout=None):
+                del req, timeout
+                return _FakeResponse(b"x" * 64)
+
+        orig_max = self.mod.MAX_RESPONSE_BYTES
+        try:
+            self.mod.MAX_RESPONSE_BYTES = 16
+            provider._opener = _BigOpener()
+            with self.assertRaisesRegex(ValueError, "exceeded"):
+                provider._http_fetch("https://greeksubs.net/en/view/tt1160419")
+        finally:
+            self.mod.MAX_RESPONSE_BYTES = orig_max
+
+    def test_title_lookup_fallback_closes_http_error_for_movie_and_episode(self):
+        for kind, video, start_body in (
+            ("movie", {"kind": "movie", "title": "Dune", "imdb_id": "tt1160419"}, b"<html>movie</html>"),
+            (
+                "episode",
+                {"kind": "episode", "series": "Show", "series_imdb_id": "tt0944947", "season": 1, "episode": 1},
+                b"<html>series</html>",
+            ),
+        ):
+            with self.subTest(kind=kind):
+                provider = self.mod.GreekSubsProvider()
+                fp = io.BytesIO(b"server error")
+                err = urllib.error.HTTPError("https://greeksubs.net/search/Show/all", 503, "Busy", {}, fp)
+
+                def stub_view(url, referer=None):
+                    del referer
+                    if "/view/" in url:
+                        return start_body
+                    raise err
+
+                provider._view_page = stub_view
+                if kind == "movie":
+                    pages = provider._movie_pages(video, "tt1160419", {})
+                    self.assertEqual(len(pages), 1)
+                else:
+                    pages = provider._episode_pages(video, "tt0944947", {})
+                    self.assertEqual(len(pages), 1)
+                self.assertTrue(fp.closed)

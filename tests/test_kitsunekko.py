@@ -209,8 +209,9 @@ class KitsunekkoHttpTests(unittest.TestCase):
             def __exit__(self, exc_type, exc, tb):
                 return False
 
-            def read(self):
-                return b"ok"
+            def read(self, size=-1):
+                body = b"ok"
+                return body if size is None or size < 0 else body[:size]
 
         def fake_open(request, timeout=15):
             calls.append((request, timeout))
@@ -221,6 +222,66 @@ class KitsunekkoHttpTests(unittest.TestCase):
         provider._opener.open = fake_open
         self.assertEqual(provider._http_get("https://kitsunekko.net/"), b"ok")
         self.assertEqual(len(calls), 2)
+
+    def test_http_get_bounds_response_size(self):
+        provider = self.mod.KitsunekkoProvider()
+
+        class _BigResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, size=-1):
+                return b"x" * (size if size and size > 0 else 64)
+
+        orig_max = self.mod.MAX_RESPONSE_BYTES
+        try:
+            self.mod.MAX_RESPONSE_BYTES = 16
+            provider._opener.open = lambda req, timeout=15: _BigResp()
+            with self.assertRaisesRegex(ValueError, "exceeded"):
+                provider._http_get("https://kitsunekko.net/")
+        finally:
+            self.mod.MAX_RESPONSE_BYTES = orig_max
+
+    def test_download_rejects_html_and_passes_rar_and_7z_archives(self):
+        provider = self.mod.KitsunekkoProvider()
+        provider._http_get = lambda url, timeout=15, referer=None: b"<html><body>502 Bad Gateway</body></html>"
+        with self.assertRaisesRegex(ValueError, "HTML"):
+            provider.download(
+                {"url": "https://kitsunekko.net/subtitles/Akira/Akira.ass", "filename": "Akira.ass", "format": "ass"},
+                {"alpha3": "eng"},
+                {},
+            )
+
+        for archive in (b"Rar!\x1a\x07\x00" + b"\x00" * 16, b"7z\xbc\xaf\x27\x1c" + b"\x00" * 16):
+            with self.subTest(magic=archive[:6]):
+                provider._http_get = lambda url, timeout=15, referer=None, raw=archive: raw
+                res = provider.download(
+                    {"url": "https://kitsunekko.net/subtitles/Show/pack.zip", "filename": "pack.zip", "episode": 3},
+                    {"alpha3": "eng"},
+                    {},
+                )
+                self.assertEqual(base64.b64decode(res["archive_b64"]), archive)
+                self.assertEqual(res["episode"], 3)
+
+    def test_select_zip_member_filters_hidden_forced_and_rejects_missing_episode(self):
+        import io as _io
+        import zipfile as _zipfile
+
+        buf = _io.BytesIO()
+        with _zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("__MACOSX/._ep01.srt", b"junk")
+            zf.writestr("sub\\._ep01.srt", b"junk")
+            zf.writestr("Show.01.forced.srt", b"forced")
+            zf.writestr("Show.01.srt", b"ep1")
+            zf.writestr("Show.02.srt", b"ep2")
+        pack = buf.getvalue()
+
+        self.assertEqual(self.mod._select_zip_member(pack, 1), "Show.01.srt")
+        with self.assertRaisesRegex(ValueError, "episode 99"):
+            self.mod._select_zip_member(pack, 99)
 
 
 if __name__ == "__main__":

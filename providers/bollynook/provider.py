@@ -8,6 +8,7 @@ import os
 import re
 import time
 import unicodedata
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -18,6 +19,7 @@ from ua_generator.options import Options
 PROVIDER_ID = "bollynook"
 BASE_URL = "https://www.bollynook.com"
 HTTP_TIMEOUT_SECONDS = 15
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 MAX_RESULTS = 20
 SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".vtt")
 
@@ -236,7 +238,10 @@ class BollyNookProvider:
             headers["Referer"] = referer
         request = urllib.request.Request(url, data=data, headers=headers)
         with self._opener.open(request, timeout=timeout) as response:
-            return response.read()
+            body = response.read(MAX_RESPONSE_BYTES + 1)
+        if len(body) > MAX_RESPONSE_BYTES:
+            raise ValueError(f"bollynook response exceeds {MAX_RESPONSE_BYTES} bytes")
+        return body
 
     def search(self, video, languages, config):
         if (video or {}).get("kind") != "movie":
@@ -269,7 +274,9 @@ class BollyNookProvider:
                     try:
                         detail_body = self._http_request(row["url"], referer=f"{BASE_URL}/en/search/")
                         detail = parse_detail(detail_body, row["url"])
-                    except (OSError, ValueError):
+                    except (OSError, ValueError) as exc:
+                        if isinstance(exc, urllib.error.HTTPError):
+                            exc.close()
                         continue
                     if detail["language"] != alpha3 or not _row_matches_video(video, row, detail):
                         continue
@@ -371,7 +378,16 @@ def extract_download(body, payload=None):
 
 
 def select_subtitle_file(names, payload=None):
-    candidates = [name for name in names if _subtitle_extension(name)]
+    candidates = []
+    for name in names:
+        if not _subtitle_extension(name) or str(name).endswith(("/", "\\")):
+            continue
+        parts = [part for part in str(name).replace("\\", "/").split("/") if part]
+        if not parts or any(part.startswith(".") or part.lower() == "__macosx" for part in parts):
+            continue
+        if "forced" in _tokens(os.path.splitext(parts[-1])[0]):
+            continue
+        candidates.append(name)
     if not candidates:
         raise ValueError("bollynook archive contains no supported subtitle files")
     language_tokens = _language_tokens((payload or {}).get("language"))

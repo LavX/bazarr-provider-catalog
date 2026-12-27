@@ -23,8 +23,10 @@ def _new_user_agent():
 
 PROVIDER_ID = "addic7ed"
 BASE_URL = "https://www.addic7ed.com"
+ALLOWED_HOSTS = frozenset({"www.addic7ed.com", "addic7ed.com"})
 DEFAULT_USER_AGENT = "BazarrProviderHub/1.0"
 HTTP_TIMEOUT_SECONDS = 30
+MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 DOWNLOAD_CAP = 40
 VIP_DOWNLOAD_CAP = 80
 DOWNLOAD_WINDOW = _datetime.timedelta(hours=24)
@@ -134,14 +136,15 @@ class Addic7edProvider:
         download_link = payload.get("download_link")
         if not download_link:
             raise ValueError("addic7ed download requires download_link")
+        download_url = _require_addic7ed_url(urllib.parse.urljoin(f"{BASE_URL}/", str(download_link)))
         config = dict(config or {})
         cookies = self._ensure_authenticated(config)
         self._check_download_cap(config)
         headers = self._headers(config)
-        page_url = payload.get("page_url") or BASE_URL
-        headers["Referer"] = page_url
+        raw_page_url = payload.get("page_url") or BASE_URL
+        headers["Referer"] = raw_page_url if _is_addic7ed_url(raw_page_url) else BASE_URL
         response = self._http_get(
-            urllib.parse.urljoin(f"{BASE_URL}/", download_link),
+            download_url,
             headers,
             cookies,
             timeout=HTTP_TIMEOUT_SECONDS,
@@ -399,6 +402,7 @@ def _http_request_once(
     params=None,
     allow_redirects=True,
 ):
+    url = _require_addic7ed_url(url)
     if params:
         delimiter = "&" if urllib.parse.urlsplit(url).query else "?"
         url = f"{url}{delimiter}{urllib.parse.urlencode(params)}"
@@ -410,16 +414,21 @@ def _http_request_once(
         body = urllib.parse.urlencode(data).encode("utf-8")
         request_headers["Content-Type"] = "application/x-www-form-urlencoded"
     request = urllib.request.Request(url, data=body, headers=request_headers, method=method)
-    opener = urllib.request.build_opener()
-    if not allow_redirects:
-        opener = urllib.request.build_opener(_NoRedirectHandler)
+    opener = urllib.request.build_opener(_Addic7edRedirectHandler if allow_redirects else _NoRedirectHandler)
     try:
         with opener.open(request, timeout=timeout) as response:
-            return HttpResponse(response.status, response.read(), list(response.headers.items()))
+            raw = response.read(MAX_RESPONSE_BYTES + 1)
+            if len(raw) > MAX_RESPONSE_BYTES:
+                raise ValueError(f"Addic7ed response exceeded {MAX_RESPONSE_BYTES} bytes")
+            return HttpResponse(response.status, raw, list(response.headers.items()))
     except urllib.error.HTTPError as exc:
         # 4xx/5xx (including 429) map to a response, as before. The retry loop
         # decides whether a 5xx/429 GET should be re-attempted.
-        return HttpResponse(exc.code, exc.read(), list(exc.headers.items()))
+        try:
+            err_body = exc.read(MAX_RESPONSE_BYTES)
+        finally:
+            exc.close()
+        return HttpResponse(exc.code, err_body, list(exc.headers.items()))
 
 
 def _retry_sleep(attempt, response=None):
@@ -441,6 +450,40 @@ def _retry_after_seconds(headers):
         return max(0, int(float(value)))
     except (TypeError, ValueError):
         return None
+
+
+def _is_addic7ed_url(url):
+    if not isinstance(url, str) or not url or url != url.strip() or any(ord(c) <= 32 or ord(c) == 127 for c in url):
+        return False
+    try:
+        parts = urllib.parse.urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return False
+    return (
+        parts.scheme.lower() == "https"
+        and (parts.hostname or "").lower() in ALLOWED_HOSTS
+        and parts.username is None
+        and parts.password is None
+        and "@" not in parts.netloc
+        and port in (None, 443)
+    )
+
+
+def _require_addic7ed_url(url):
+    if not _is_addic7ed_url(url):
+        raise ValueError("Addic7ed request URL must use HTTPS on addic7ed.com")
+    return url
+
+
+class _Addic7edRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urljoin(req.full_url, newurl)
+        if not _is_addic7ed_url(target):
+            if fp is not None:
+                fp.close()
+            raise ValueError("Addic7ed redirect target must use HTTPS on addic7ed.com")
+        return super().redirect_request(req, fp, code, msg, headers, target)
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -926,19 +969,19 @@ def _normalize_line_endings(body):
 
 
 def _content_payload(body, fmt):
-    try:
-        body.decode("utf-8")
-        encoding = "utf-8"
-    except UnicodeDecodeError:
-        encoding = "latin-1"
-    return {
+    payload = {
         "content_b64": base64.b64encode(body).decode("ascii"),
         "content_sha256": hashlib.sha256(body).hexdigest(),
         "content_type": _content_type(fmt),
         "format": fmt,
-        "encoding": encoding,
         "empty": False,
     }
+    try:
+        body.decode("utf-8")
+    except UnicodeDecodeError:
+        return payload
+    payload["encoding"] = "utf-8"
+    return payload
 
 
 def _content_type(fmt):

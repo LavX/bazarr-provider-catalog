@@ -25,6 +25,7 @@ SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".vtt", ".sub")
 _TITLE_CACHE_TTL = 3600
 _MAX_ARCHIVE_CACHE_ENTRIES = 4
 _MAX_ARCHIVE_MEMBER_BYTES = 16 * 1024 * 1024
+_MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 _MAX_SELECTED_FILE_CACHE_ENTRIES = 64
 _ASSRT_SEARCH_UNAVAILABLE_STATUS = 30002
 
@@ -334,8 +335,9 @@ class AssrtProvider:
                     config=config,
                     subtitle_id=subtitle_id,
                 )
-            except Exception:
-                pass
+            except Exception as error:
+                if isinstance(error, urllib.error.HTTPError):
+                    error.close()
 
         self._throttle(quota)
         try:
@@ -439,10 +441,15 @@ class AssrtProvider:
                 member_name = _find_zip_member(archive, wanted_name, payload)
                 if member_name is None:
                     raise ValueError(f"{wanted_name or subtitle_id} not found in Assrt archive")
-                info = archive.getinfo(member_name)
-                if info.file_size > _MAX_ARCHIVE_MEMBER_BYTES:
-                    raise ValueError(f"assrt archive member exceeds size limit for {subtitle_id}")
-                member_bytes = archive.read(member_name)
+                chunks = []
+                total = 0
+                with archive.open(member_name, "r") as handle:
+                    while chunk := handle.read(min(65536, _MAX_ARCHIVE_MEMBER_BYTES - total + 1)):
+                        total += len(chunk)
+                        if total > _MAX_ARCHIVE_MEMBER_BYTES:
+                            raise ValueError(f"assrt archive member exceeds size limit for {subtitle_id}")
+                        chunks.append(chunk)
+                member_bytes = b"".join(chunks)
             if not member_bytes or not member_bytes.strip():
                 raise ValueError(f"assrt archive member is empty for {subtitle_id}")
             if _looks_like_html(member_bytes):
@@ -503,7 +510,10 @@ class AssrtProvider:
         )
         opener = urllib.request.build_opener(_AssrtRedirectHandler())
         with opener.open(request, timeout=timeout) as response:
-            return response.read()
+            body = response.read(_MAX_RESPONSE_BYTES + 1)
+        if len(body) > _MAX_RESPONSE_BYTES:
+            raise ValueError(f"assrt response exceeds {_MAX_RESPONSE_BYTES} bytes")
+        return body
 
     def _sleep(self, seconds):
         if seconds > 0:

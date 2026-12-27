@@ -18,6 +18,7 @@ from ua_generator.options import Options
 PROVIDER_ID = "isubtitles"
 BASE_URL = "https://isubtitles.org"
 HTTP_TIMEOUT_SECONDS = 15
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 MAX_TITLE_PAGES = 3
 MAX_RESULTS = 25
 SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".vtt")
@@ -115,10 +116,6 @@ _HREF_ATTR_RE = re.compile(rb"""\bhref\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)')
 _SE_CHAIN_RE = re.compile(r"\bs\d+\s*e\s*(?P<eps>\d+(?:e\s*\d+)*)\b")
 _X_CHAIN_RE = re.compile(r"\b\d+\s*x\s*(?P<eps>\d+(?:x\s*\d+)*)\b")
 _DIGITS_RE = re.compile(r"\d+")
-_DOWNLOAD_ROW_RE = re.compile(
-    rb"<tr\b[^>]*>(?P<body>(?:(?!</tr>).)*?/download/(?:(?!</tr>).)*)</tr>",
-    re.I | re.S,
-)
 _DOWNLOAD_RE = re.compile(
     rb"href=['\"](?P<href>/download/(?P<slug>[^/]+)/(?P<language>[^/]+)/(?P<id>\d+))['\"]",
     re.I,
@@ -199,10 +196,33 @@ def parse_search_results(body):
     return results
 
 
+def _iter_download_rows(body):
+    data = body or b""
+    lower = data.lower()
+    pos = 0
+    while True:
+        start = lower.find(b"<tr", pos)
+        if start < 0:
+            break
+        after = start + 3
+        if after >= len(lower) or lower[after:after + 1] not in (b">", b" ", b"\t", b"\r", b"\n", b"/"):
+            pos = after
+            continue
+        gt = lower.find(b">", after)
+        if gt < 0:
+            break
+        end = lower.find(b"</tr>", gt + 1)
+        if end < 0:
+            break
+        row = data[gt + 1:end]
+        pos = end + 5
+        if b"/download/" in lower[gt + 1:end]:
+            yield row
+
+
 def parse_subtitle_rows(body):
     rows = []
-    for row_match in _DOWNLOAD_ROW_RE.finditer(body or b""):
-        row = row_match.group("body")
+    for row in _iter_download_rows(body):
         download_match = _DOWNLOAD_RE.search(row)
         if not download_match:
             continue
@@ -316,7 +336,10 @@ class ISubtitlesProvider:
             headers["Referer"] = referer
         request = urllib.request.Request(url, headers=headers)
         with self._opener.open(request, timeout=timeout) as response:
-            return response.read()
+            body = response.read(MAX_RESPONSE_BYTES + 1)
+        if len(body) > MAX_RESPONSE_BYTES:
+            raise ValueError(f"isubtitles response exceeds {MAX_RESPONSE_BYTES} bytes")
+        return body
 
     def search(self, video, languages, config):
         plans = _language_plans(languages)
@@ -403,8 +426,11 @@ class ISubtitlesProvider:
         }
 
     def download(self, provider_payload, language, config):
-        del language, config
-        payload = provider_payload or {}
+        del config
+        payload = dict(provider_payload or {})
+        if isinstance(language, dict):
+            payload.setdefault("hi", bool(language.get("hi")))
+            payload.setdefault("forced", bool(language.get("forced")))
         url = payload.get("url")
         if not url:
             raise ValueError("isubtitles download requires url")
@@ -453,17 +479,49 @@ def _is_7z_archive(body):
     return bool(body) and body.startswith(b"7z\xbc\xaf\x27\x1c")
 
 
+def _member_flags(name, language=None):
+    basename = str(name or "").replace("\\", "/").rsplit("/", 1)[-1]
+    stem = os.path.splitext(basename)[0]
+    tokens = set(_tokens(stem))
+    hi_markers = {"sdh", "chi", "cc"} if language == "hin" else {"hi", "sdh", "chi", "cc"}
+    is_forced = "forced" in tokens
+    is_hi = bool(tokens & hi_markers) or "hearing impaired" in _normalize(stem)
+    return is_forced, is_hi
+
+
 def select_subtitle_file(names, payload):
-    candidates = [name for name in names if _subtitle_extension(name)]
+    payload = payload or {}
+    want_forced = bool(payload.get("forced"))
+    want_hi = bool(payload.get("hi"))
+    lang = str(payload.get("language") or "").lower()
+    candidates = []
+    for name in names:
+        if not _subtitle_extension(name) or str(name).endswith(("/", "\\")):
+            continue
+        parts = [part for part in str(name).replace("\\", "/").split("/") if part]
+        if not parts or any(part.startswith(".") or part.lower() == "__macosx" for part in parts):
+            continue
+        is_forced, _is_hi = _member_flags(name, lang)
+        if not want_forced and is_forced:
+            continue
+        candidates.append(name)
+    if want_forced:
+        forced_only = [name for name in candidates if _member_flags(name, lang)[0]]
+        if forced_only:
+            candidates = forced_only
     if not candidates:
         raise ValueError("isubtitles archive contains no supported subtitle files")
+
+    def hi_rank(name):
+        return 1 if _member_flags(name, lang)[1] == want_hi else 0
+
     try:
-        season = int((payload or {}).get("season"))
-        episode = int((payload or {}).get("episode"))
+        season = int(payload.get("season"))
+        episode = int(payload.get("episode"))
     except (TypeError, ValueError):
         season = episode = None
     if season is None or episode is None:
-        return candidates[0]
+        return max(enumerate(candidates), key=lambda item: (hi_rank(item[1]), -item[0]))[1]
 
     def score(name):
         normalized_path = _normalize(name)
@@ -479,8 +537,8 @@ def select_subtitle_file(names, payload):
             return 70
         return 0
 
-    scored = [(score(name), index, name) for index, name in enumerate(candidates)]
-    best_score, _index, best_name = max(scored, key=lambda item: (item[0], -item[1]))
+    scored = [(score(name), hi_rank(name), -index, name) for index, name in enumerate(candidates)]
+    best_score, _best_hi, _neg_index, best_name = max(scored)
     has_explicit_marker = any(
         _has_season_marker(_normalize(name)) or _has_episode_marker(_normalize(name))
         for name in candidates

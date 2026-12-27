@@ -32,6 +32,7 @@ MOVIE_URL = BASE_URL + "/movie_details.php?id={id}"
 SEASON_URL = BASE_URL + "/season_details.php?show_id={id}&season={season}"
 DOWNLOAD_URL = BASE_URL + "/download.php?id={id}"
 HTTP_TIMEOUT_SECONDS = 20
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 HTTP_MAX_ATTEMPTS = 3
 RETRY_BACKOFF_SECONDS = 0.5
 RETRY_BACKOFF_CAP_SECONDS = 8
@@ -794,7 +795,10 @@ class GreekSubsProProvider:
         for attempt in range(1, HTTP_MAX_ATTEMPTS + 1):
             try:
                 with opener.open(request, timeout=self._timeout(timeout)) as response:
-                    return HttpResponse(response.getcode(), response.read(), response.headers.items())
+                    body = response.read(MAX_RESPONSE_BYTES + 1)
+                    if len(body) > MAX_RESPONSE_BYTES:
+                        raise ValueError(f"GreekSubs.pro response exceeded {MAX_RESPONSE_BYTES} bytes")
+                    return HttpResponse(response.getcode(), body, response.headers.items())
             except urllib.error.HTTPError as error:
                 if error.code not in RETRYABLE_STATUS and not (not allow_redirects and 300 <= error.code < 400):
                     raise

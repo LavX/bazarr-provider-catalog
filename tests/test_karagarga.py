@@ -558,7 +558,12 @@ class KaragargaAttachmentSafetyTests(unittest.TestCase):
         stream = io.BytesIO()
         with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
             archive.writestr("Dune.srt", "1\n00:00:01,000 --> 00:00:02,000\nHello\n")
-        for body in (stream.getvalue(), b"Rar!\x1a\x07\x00archive-bytes", b"Rar!\x1a\x07\x01\x00archive-bytes"):
+        for body in (
+            stream.getvalue(),
+            b"Rar!\x1a\x07\x00archive-bytes",
+            b"Rar!\x1a\x07\x01\x00archive-bytes",
+            b"7z\xbc\xaf\x27\x1carchive-bytes",
+        ):
             with self.subTest(body=body[:8]):
                 result = self._download(body, "Dune.srt")
                 self.assertEqual(base64.b64decode(result["archive_b64"]), body)
@@ -567,7 +572,7 @@ class KaragargaAttachmentSafetyTests(unittest.TestCase):
                 self.assertNotIn("format", result)
 
     def test_unknown_attachment_is_rejected_instead_of_false_srt(self):
-        for body, filename in ((b"opaque binary\x00data", "Dune.srt"), (b"7z\xbc\xaf\x27\x1cdata", "Dune.srt"), (b"ordinary web page", "blob.dat")):
+        for body, filename in ((b"opaque binary\x00data", "Dune.srt"), (b"ordinary web page", "blob.dat")):
             with self.subTest(filename=filename), self.assertRaises(ValueError):
                 self._download(body, filename)
 
@@ -639,6 +644,43 @@ class KaragargaHtmlParserTests(unittest.TestCase):
         self.assertEqual(len(attachments), 1)
         self.assertEqual(attachments[0]["downloads"], 27)
         self.assertEqual(attachments[0]["release_info"], "Dune.2021.BluRay-GROUP")
+
+    def test_http_request_bounds_read_and_closes_http_error(self):
+        class BigResp:
+            status = 200
+            headers = {}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, size=-1):
+                return b"x" * (size if size and size > 0 else 64)
+
+        class StubOpener:
+            def __init__(self, result):
+                self._result = result
+
+            def open(self, req, timeout=None):
+                del req, timeout
+                if isinstance(self._result, Exception):
+                    raise self._result
+                return self._result
+
+        with patch.object(self.mod, "MAX_RESPONSE_BYTES", 16):
+            with patch.object(self.mod.urllib.request, "build_opener", return_value=StubOpener(BigResp())):
+                with self.assertRaisesRegex(ValueError, "exceeded"):
+                    self.mod._http_request("GET", "https://karagarga.in/pots.php", {}, {})
+
+            fp = io.BytesIO(b"error payload longer than sixteen bytes")
+            err = self.mod.urllib.error.HTTPError("https://karagarga.in/pots.php", 500, "err", {}, fp)
+            with patch.object(self.mod.urllib.request, "build_opener", return_value=StubOpener(err)):
+                resp = self.mod._http_request("GET", "https://karagarga.in/pots.php", {}, {})
+            self.assertEqual(resp.status, 500)
+            self.assertEqual(len(resp.body), 16)
+            self.assertTrue(fp.closed)
 
 
 if __name__ == "__main__":
