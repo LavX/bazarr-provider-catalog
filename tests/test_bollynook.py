@@ -361,6 +361,74 @@ class BollyNookProviderTests(unittest.TestCase):
                 {},
             )
 
+    def test_http_request_bounds_response_size(self):
+        provider = self.mod.BollyNookProvider()
+
+        class _BigResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, size=-1):
+                return b"x" * (size if size and size > 0 else 64)
+
+        class _Opener:
+            def open(self, req, timeout=None):
+                del req, timeout
+                return _BigResp()
+
+        orig_max = self.mod.MAX_RESPONSE_BYTES
+        try:
+            self.mod.MAX_RESPONSE_BYTES = 16
+            provider._opener = _Opener()
+            with self.assertRaisesRegex(ValueError, "exceeds"):
+                provider._http_request("https://www.bollynook.com/en/search/")
+        finally:
+            self.mod.MAX_RESPONSE_BYTES = orig_max
+
+    def test_search_closes_http_error_on_failed_detail_fetch(self):
+        provider = self.mod.BollyNookProvider()
+        search_body = _search_page(_search_row("22997", "Pathaan - 2023", "eng"))
+        fp = io.BytesIO(b"fail")
+        err = self.mod.urllib.error.HTTPError(
+            "https://www.bollynook.com/en/bollywood-movie-subtitles/22997/pathaan---2023/",
+            500,
+            "Server Error",
+            {},
+            fp,
+        )
+
+        def stub(url, data=None, timeout=15, referer=None):
+            del data, timeout, referer
+            if url == "https://www.bollynook.com/en/search/":
+                return search_body
+            raise err
+
+        provider._http_request = stub
+        results = provider.search(
+            {"kind": "movie", "title": "Pathaan", "year": 2023},
+            [{"alpha3": "eng", "alpha2": "en"}],
+            {"request_delay_ms": 0},
+        )
+        self.assertEqual(results, [])
+        self.assertTrue(fp.closed)
+
+    def test_select_subtitle_file_excludes_hidden_macosx_and_forced_members(self):
+        names = [
+            "__MACOSX/._Pathaan.2023.eng.srt",
+            "sub\\._Pathaan.2023.eng.srt",
+            ".hidden/Pathaan.2023.eng.srt",
+            "Pathaan.2023.eng.forced.srt",
+            "Pathaan.2023.eng.srt",
+        ]
+        self.assertEqual(self.mod.select_subtitle_file(names, {"language": "eng"}), "Pathaan.2023.eng.srt")
+        with self.assertRaises(ValueError):
+            self.mod.select_subtitle_file(
+                ["__MACOSX/._a.srt", "sub\\._b.srt", "Movie.forced.srt"], {"language": "eng"}
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

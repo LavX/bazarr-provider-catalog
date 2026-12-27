@@ -492,6 +492,65 @@ class ISubtitlesManifestTests(unittest.TestCase):
         # pt-BR requests to this provider.
         self.assertIn("pt-BR", manifest["languages"])
 
+    def test_select_subtitle_file_filters_hidden_forced_and_prefers_matching_hi(self):
+        mod = _load_provider_module()
+        names = [
+            "__MACOSX/._Movie.2024.srt",
+            "sub\\._Movie.2024.srt",
+            "Movie.2024.forced.srt",
+            "Movie.2024.CHI.srt",
+            "Movie.2024.HI.srt",
+            "Movie.2024.srt",
+        ]
+        self.assertEqual(mod.select_subtitle_file(names, {"language": "eng"}), "Movie.2024.srt")
+        self.assertEqual(mod.select_subtitle_file(names, {"language": "eng", "hi": True}), "Movie.2024.CHI.srt")
+        self.assertEqual(
+            mod.select_subtitle_file(
+                ["Show.S01E01.CHI.srt", "Show.S01E01.srt", "Show.S01E02.srt"],
+                {"season": 1, "episode": 1, "language": "eng"},
+            ),
+            "Show.S01E01.srt",
+        )
+        with self.assertRaises(ValueError):
+            mod.select_subtitle_file(["__MACOSX/._a.srt", "Movie.forced.srt"], {"language": "eng"})
+
+    def test_http_get_bounds_response_size(self):
+        mod = _load_provider_module()
+        provider = mod.ISubtitlesProvider()
+
+        class _BigResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, size=-1):
+                return b"x" * (size if size and size > 0 else 64)
+
+        class _Opener:
+            def open(self, req, timeout=None):
+                del req, timeout
+                return _BigResp()
+
+        orig_max = mod.MAX_RESPONSE_BYTES
+        try:
+            mod.MAX_RESPONSE_BYTES = 16
+            provider._opener = _Opener()
+            with self.assertRaisesRegex(ValueError, "exceeds"):
+                provider._http_get("https://isubtitles.org/search?kwd=test")
+        finally:
+            mod.MAX_RESPONSE_BYTES = orig_max
+
+    def test_parse_subtitle_rows_is_linear_on_adversarial_unclosed_tr(self):
+        mod = _load_provider_module()
+        import time as _time
+
+        start = _time.perf_counter()
+        self.assertEqual(mod.parse_subtitle_rows(b"<tr " * 20000), [])
+        self.assertEqual(mod.parse_subtitle_rows(b"<tr><td>x</td>" * 20000), [])
+        self.assertLess(_time.perf_counter() - start, 0.2)
+
 
 if __name__ == "__main__":
     unittest.main()

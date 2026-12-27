@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "9a27851bb0c8a8be608c96d60fa32b3a2a05f226a22df64c45e07e56e631ab1c",
+  "bundle_sha256": "b573f80b9f916759ee66cca5d476d6e17499cd05ee6c3e676cfa1a9d2485c842",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -30,7 +30,7 @@
   "entry_class": "GreekSubtitlesProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "d6392692a72b486d0a0175ee0ba1cfef9914af64e857ccbacf50325c106e08ce"
+    "provider.py": "08baeb94fbc7520665accb20a64beeff3cab0c3dc64982f8c3664b7d9ff1cffa"
   },
   "languages": [
     "ell",
@@ -53,5 +53,5 @@
     "movie",
     "episode"
   ],
-  "version": "0.1.9"
+  "version": "0.1.10"
 }

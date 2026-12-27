@@ -23,6 +23,7 @@ BASE_URL = "https://karagarga.in"
 FORUM_URL = "https://forum.karagarga.in"
 DEFAULT_USER_AGENT = "BazarrProviderHub/1.0"
 HTTP_TIMEOUT_SECONDS = 30
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 _DEFAULT_AUTH_KEY = "880ea6a14ea49e853634fbdc5015a024"
 
 
@@ -241,9 +242,16 @@ def _http_request(
     opener = urllib.request.build_opener(_ScopedRedirectHandler(origin) if allow_redirects else _NoRedirectHandler)
     try:
         with opener.open(request, timeout=timeout) as response:
-            return HttpResponse(response.status, response.read(), response.headers)
+            raw = response.read(MAX_RESPONSE_BYTES + 1)
+            if len(raw) > MAX_RESPONSE_BYTES:
+                raise ValueError(f"Karagarga response exceeded {MAX_RESPONSE_BYTES} bytes")
+            return HttpResponse(response.status, raw, response.headers)
     except urllib.error.HTTPError as exc:
-        return HttpResponse(exc.code, exc.read(), exc.headers)
+        try:
+            err_body = exc.read(MAX_RESPONSE_BYTES)
+        finally:
+            exc.close()
+        return HttpResponse(exc.code, err_body, exc.headers)
     except urllib.error.URLError as exc:
         raise RuntimeError(f"Karagarga request failed: {exc.reason}") from exc
 
@@ -625,7 +633,16 @@ def _normalize_line_endings(body):
 
 
 def _is_archive_body(body):
-    return body.startswith((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08", b"Rar!\x1a\x07\x00", b"Rar!\x1a\x07\x01\x00"))
+    return body.startswith(
+        (
+            b"PK\x03\x04",
+            b"PK\x05\x06",
+            b"PK\x07\x08",
+            b"Rar!\x1a\x07\x00",
+            b"Rar!\x1a\x07\x01\x00",
+            b"7z\xbc\xaf\x27\x1c",
+        )
+    )
 
 
 def _archive_payload(body):

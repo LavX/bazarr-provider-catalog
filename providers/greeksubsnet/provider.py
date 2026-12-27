@@ -21,6 +21,7 @@ from ua_generator.options import Options
 PROVIDER_ID = "greeksubs"
 BASE_URL = "https://greeksubs.net"
 HTTP_TIMEOUT_SECONDS = 20
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 HTTP_MAX_ATTEMPTS = 3
 RETRY_BACKOFF_SECONDS = 0.5
 RETRY_BACKOFF_CAP_SECONDS = 8
@@ -421,8 +422,11 @@ class GreekSubsProvider:
         for attempt in range(1, HTTP_MAX_ATTEMPTS + 1):
             try:
                 with opener.open(request, timeout=timeout) as response:
+                    data = response.read(MAX_RESPONSE_BYTES + 1)
+                    if len(data) > MAX_RESPONSE_BYTES:
+                        raise ValueError(f"greeksubs response exceeded {MAX_RESPONSE_BYTES} bytes")
                     return HttpResponse(
-                        response.getcode(), response.read(), response.headers.items()
+                        response.getcode(), data, response.headers.items()
                     )
             except urllib.error.HTTPError as error:
                 if not allow_redirects and 300 <= error.code < 400:
@@ -500,10 +504,12 @@ class GreekSubsProvider:
                 body = self._view_page(page_url)
                 if body is not None:
                     pages.append((page_url, body, page_matches))
-        except (urllib.error.URLError, TimeoutError):
+        except (urllib.error.URLError, TimeoutError) as error:
             # The title lookup only adds to the IMDb page: its failure keeps what that found.
             if not pages:
                 raise
+            if isinstance(error, urllib.error.HTTPError):
+                error.close()
         return pages
 
     def _episode_pages(self, video, start_imdb_id, config):
@@ -561,11 +567,13 @@ class GreekSubsProvider:
                 body = self._view_page(link["url"], referer=series_url)
                 if body is not None:
                     return [(link["url"], body, series_matches + ["season", "episode"])]
-        except (urllib.error.URLError, TimeoutError):
+        except (urllib.error.URLError, TimeoutError) as error:
             # The title lookup only adds to the IMDb series page: once that page answered,
             # its failure keeps what the page gave, even when the episode's page was missing.
             if start_body is None:
                 raise
+            if isinstance(error, urllib.error.HTTPError):
+                error.close()
         return fallback
 
     def _title_page_urls(self, video, kind, include_imdb_pages, config):
@@ -617,12 +625,10 @@ class GreekSubsProvider:
             if fetched is None:
                 raise ValueError("greeksubs refused the download even after a token refresh")
         subtitle_body, served_name = fetched
-        if subtitle_body.startswith(SEVEN_ZIP_SIGNATURE):
-            raise ValueError("greeksubs served a 7z archive, which the host cannot extract")
-        if subtitle_body.startswith((ZIP_SIGNATURE, RAR_SIGNATURE)):
+        if subtitle_body.startswith((ZIP_SIGNATURE, RAR_SIGNATURE, SEVEN_ZIP_SIGNATURE)):
             # Host-side extraction: the host lists the archive, picks the member by
             # episode, and detects its encoding. GreekSubs.net serves its season packs this
-            # way, and an uploader can attach a zip where a single file is expected.
+            # way, and an uploader can attach an archive where a single file is expected.
             return {
                 "archive_b64": base64.b64encode(subtitle_body).decode("ascii"),
                 "archive_sha256": hashlib.sha256(subtitle_body).hexdigest(),

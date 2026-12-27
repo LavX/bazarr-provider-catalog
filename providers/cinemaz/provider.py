@@ -26,6 +26,7 @@ BASE_URL = "https://cinemaz.to/"
 RULES_URL = urllib.parse.urljoin(BASE_URL, "rules")
 DEFAULT_USER_AGENT = "BazarrProviderHub/1.0"
 HTTP_TIMEOUT_SECONDS = 30
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".vtt", ".sub")
 _SXXEXX_RE = re.compile(r"\bs(?P<season>\d{1,2})\s*[._ -]?e(?P<episode>\d{1,3})\b", re.I)
 
@@ -49,7 +50,6 @@ LANGUAGE_NAME_TO_ALPHA3 = {
     "basque": "eus",
     "belarusian": "bel",
     "bengali": "ben",
-    "bihari languages": "bih",
     "bislama": "bis",
     "bokmal norwegian": "nor",
     "bokmal, norwegian": "nor",
@@ -333,9 +333,16 @@ class CinemaZProvider:
             opener = urllib.request.build_opener(_NoRedirectHandler())
         try:
             with opener.open(request, timeout=timeout) as response:
-                return HttpResponse(response.status, response.read(), dict(response.headers.items()))
+                data = response.read(MAX_RESPONSE_BYTES + 1)
+                if len(data) > MAX_RESPONSE_BYTES:
+                    raise ValueError(f"CinemaZ response exceeded {MAX_RESPONSE_BYTES} bytes")
+                return HttpResponse(response.status, data, dict(response.headers.items()))
         except urllib.error.HTTPError as exc:
-            return HttpResponse(exc.code, exc.read(), dict(exc.headers.items()))
+            try:
+                err_data = exc.read(MAX_RESPONSE_BYTES)
+            finally:
+                exc.close()
+            return HttpResponse(exc.code, err_data, dict(exc.headers.items()))
         except urllib.error.URLError as exc:
             raise RuntimeError(f"CinemaZ request failed: {exc.reason}") from exc
 
@@ -737,8 +744,8 @@ def _parse_html(body):
 
 
 def _is_archive_body(body):
-    body = body or b""
-    return zipfile.is_zipfile(io.BytesIO(body)) or body.startswith(b"Rar!\x1a\x07")
+    raw = body or b""
+    return zipfile.is_zipfile(io.BytesIO(raw)) or raw.startswith((b"Rar!\x1a\x07", b"7z\xbc\xaf\x27\x1c"))
 
 
 def _archive_payload(body, provider_payload):

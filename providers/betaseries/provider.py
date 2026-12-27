@@ -15,6 +15,7 @@ import zipfile
 PROVIDER_ID = "betaseries"
 BASE_URL = "https://api.betaseries.com"
 HTTP_TIMEOUT_SECONDS = 10
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 USER_AGENT = "BazarrProviderHub/1.0"
 SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".vtt", ".sub")
 LANGUAGES = {
@@ -96,6 +97,7 @@ class BetaSeriesProvider:
             body = self._http_get_bytes(url)
         except urllib.error.HTTPError as error:
             if error.code == 404:
+                error.close()
                 return _content_payload(b"", "srt", empty=True)
             raise
         return _download_payload(body, payload)
@@ -122,7 +124,10 @@ class BetaSeriesProvider:
         )
         opener = urllib.request.build_opener(_BetaSeriesRedirectHandler())
         with opener.open(request, timeout=timeout) as response:
-            return response.read()
+            body = response.read(MAX_RESPONSE_BYTES + 1)
+        if len(body) > MAX_RESPONSE_BYTES:
+            raise ValueError(f"betaseries response exceeds {MAX_RESPONSE_BYTES} bytes")
+        return body
 
     def _result(self, video, row, language, base_matches):
         release = str(row.get("file") or "")
@@ -191,7 +196,7 @@ def _decode_api_error(error):
     for genuine transport failures so they keep propagating.
     """
     try:
-        body = error.read()
+        body = error.read(1024 * 1024)
     except (OSError, ValueError):
         return None
     finally:
@@ -248,7 +253,8 @@ def _download_payload(body, payload=None):
 
 
 def _is_archive_body(body):
-    return _is_rar_archive(body) or zipfile.is_zipfile(io.BytesIO(body or b""))
+    raw = body or b""
+    return _is_rar_archive(raw) or raw.startswith(b"7z\xbc\xaf\x27\x1c") or zipfile.is_zipfile(io.BytesIO(raw))
 
 
 def _select_zip_member(body, payload):
@@ -265,9 +271,13 @@ def _select_zip_member(body, payload):
         names = [
             name
             for name in archive.namelist()
-            if not name.endswith("/")
+            if not name.endswith(("/", "\\"))
             and _subtitle_extension(name)
-            and not os.path.basename(name).startswith(".")
+            and not any(
+                part.startswith(".") or part.lower() == "__macosx"
+                for part in name.replace("\\", "/").split("/")
+                if part
+            )
         ]
     # A season pack carries several episodes; the release group alone would match the first
     # episode's member, so narrow to the requested episode before matching the group.
@@ -282,6 +292,9 @@ def _select_zip_member(body, payload):
             # wrong name would hard-fail the host download, so defer to episode selection.
             return None
     for name in names:
+        stem = os.path.splitext(name.replace("\\", "/").rsplit("/", 1)[-1])[0]
+        if "forced" in _tokens(stem):
+            continue
         if release_group.lower() in name.lower():
             return name
     return None

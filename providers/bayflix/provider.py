@@ -1022,6 +1022,16 @@ def _non_negative_int(value):
     return parsed if parsed >= 0 else None
 
 
+class _BayflixRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = _normalize_download_url(urllib.parse.urljoin(req.full_url, newurl))
+        if not target:
+            if fp is not None:
+                fp.close()
+            raise ValueError("Bayflix redirect target must point to https://bayflix.sb")
+        return super().redirect_request(req, fp, code, msg, headers, target)
+
+
 class BayflixProvider:
     def __init__(self):
         self._user_agent = ua_generator.generate(
@@ -1030,6 +1040,7 @@ class BayflixProvider:
             browser=("firefox", "chrome"),
             options=Options(latest_versions=True),
         ).text
+        self._opener = urllib.request.build_opener(_BayflixRedirectHandler())
 
     def search(self, video, languages, config):
         video = video or {}
@@ -1231,8 +1242,11 @@ class BayflixProvider:
         return archive
 
     def _http_get(self, url, timeout=HTTP_TIMEOUT_SECONDS, max_bytes=MAX_SEARCH_BYTES):
+        safe_url = _normalize_download_url(url)
+        if not safe_url:
+            raise ValueError("Bayflix request URL must point to https://bayflix.sb")
         request = urllib.request.Request(
-            url,
+            safe_url,
             headers={
                 "User-Agent": self._user_agent,
                 "Accept": "application/json, text/plain, */*",
@@ -1240,8 +1254,8 @@ class BayflixProvider:
                 "Referer": BASE_URL + "/",
             },
         )
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with self._opener.open(request, timeout=timeout) as response:
             body = response.read(max_bytes + 1)
         if len(body) > max_bytes:
-            raise ValueError(f"Bayflix response from {url} exceeds {max_bytes} bytes")
+            raise ValueError(f"Bayflix response from {safe_url} exceeds {max_bytes} bytes")
         return body

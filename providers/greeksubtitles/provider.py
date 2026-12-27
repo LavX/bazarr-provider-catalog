@@ -25,6 +25,8 @@ def _new_user_agent():
 PROVIDER_ID = "greeksubtitles"
 BASE_URL = "https://gr.greek-subtitles.com"
 DOWNLOAD_URL = "https://www.greeksubtitles.info/getp.php?id={}"
+ALLOWED_DOMAINS = ("greek-subtitles.com", "greeksubtitles.info", "subtitles.gr")
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 # The origin takes about ten seconds to answer a search page, and sometimes
 # holds a request without sending a byte. A search request that sends
 # nothing for 15 seconds fails. Each attempt is sized to what is left of its
@@ -288,7 +290,13 @@ class _DeadlineRedirectHandler(urllib.request.HTTPRedirectHandler):
         self._clock = clock
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        try:
+            target = _require_greeksubtitles_url(urllib.parse.urljoin(req.full_url, str(newurl or "")))
+        except ValueError:
+            if fp is not None:
+                fp.close()
+            raise
+        new = super().redirect_request(req, fp, code, msg, headers, target)
         deadline = getattr(req, "deadline", None)
         if new is None or deadline is None:
             return new
@@ -330,6 +338,7 @@ class GreekSubtitlesProvider:
         self._monotonic = time.monotonic
 
     def _http_get(self, url, timeout=HTTP_TIMEOUT_SECONDS, referer=None, deadline=None):
+        url = _require_greeksubtitles_url(url)
         headers = {
             "User-Agent": self._user_agent,
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -350,7 +359,10 @@ class GreekSubtitlesProvider:
             try:
                 with self._opener.open(request, timeout=attempt_timeout) as response:
                     if deadline is None:
-                        return response.read()
+                        data = response.read(MAX_RESPONSE_BYTES + 1)
+                        if len(data) > MAX_RESPONSE_BYTES:
+                            raise ValueError(f"greeksubtitles response exceeded {MAX_RESPONSE_BYTES} bytes")
+                        return data
                     return _read_by_deadline(response, deadline, self._monotonic)
             except urllib.error.HTTPError:
                 raise
@@ -462,6 +474,7 @@ class GreekSubtitlesProvider:
         url = payload.get("download_url")
         if not url:
             raise ValueError("greeksubtitles download requires download_url")
+        url = _require_greeksubtitles_url(url)
         body = self._http_get(
             url,
             timeout=DOWNLOAD_TIMEOUT_SECONDS,
@@ -492,7 +505,8 @@ def _download_payload(body, payload):
 
 
 def _is_archive_body(body):
-    return _is_rar_archive(body) or zipfile.is_zipfile(io.BytesIO(body or b""))
+    raw = body or b""
+    return _is_rar_archive(raw) or raw.startswith(b"7z\xbc\xaf\x27\x1c") or zipfile.is_zipfile(io.BytesIO(raw))
 
 
 def _parse_result_row(row_body):
@@ -605,8 +619,30 @@ def _sleep(config, max_seconds=None):
             time.sleep(delay)
 
 
-def _read_by_deadline(response, deadline, clock):
-    """Read a response body, giving up once its deadline passes.
+def _require_greeksubtitles_url(url):
+    text = str(url or "")
+    if not text or text != text.strip() or any(ord(ch) <= 32 or ord(ch) == 127 for ch in text):
+        raise ValueError("greeksubtitles URL must use HTTPS on an allowed host")
+    try:
+        parts = urllib.parse.urlsplit(text)
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError("greeksubtitles URL must use HTTPS on an allowed host") from exc
+    host = (parts.hostname or "").lower()
+    if (
+        parts.scheme.lower() != "https"
+        or port not in (None, 443)
+        or parts.username is not None
+        or parts.password is not None
+        or "@" in parts.netloc
+        or not any(host == domain or host.endswith(f".{domain}") for domain in ALLOWED_DOMAINS)
+    ):
+        raise ValueError("greeksubtitles URL must use HTTPS on an allowed host")
+    return text
+
+
+def _read_by_deadline(response, deadline, clock, max_bytes=MAX_RESPONSE_BYTES):
+    """Read a response body, giving up once its deadline or byte cap passes.
 
     A socket timeout bounds each read, not the whole body, so a server that
     keeps sending a few bytes at a time could hold one read() past any
@@ -615,16 +651,23 @@ def _read_by_deadline(response, deadline, clock):
     """
     read1 = getattr(response, "read1", None)
     if read1 is None:
-        return response.read()
+        data = response.read(max_bytes + 1)
+        if len(data) > max_bytes:
+            raise ValueError(f"greeksubtitles response exceeded {max_bytes} bytes")
+        return data
     pieces = []
+    total = 0
     while True:
         remaining = deadline - clock()
         if remaining <= 0:
             raise TimeoutError("greeksubtitles response ran out of its time budget")
         _limit_read_wait(response, remaining)
-        piece = read1(READ_PIECE_BYTES)
+        piece = read1(min(READ_PIECE_BYTES, max_bytes - total + 1))
         if not piece:
             return b"".join(pieces)
+        total += len(piece)
+        if total > max_bytes:
+            raise ValueError(f"greeksubtitles response exceeded {max_bytes} bytes")
         pieces.append(piece)
 
 

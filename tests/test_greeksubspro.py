@@ -725,8 +725,8 @@ class _FakeResponse:
         self.headers = _Headers(headers or {})
         self._url = url
 
-    def read(self):
-        return self._body
+    def read(self, size=-1):
+        return self._body if size is None or size < 0 else self._body[:size]
 
     def getcode(self):
         return 200
@@ -803,8 +803,9 @@ class GreekSubsProHttpTests(unittest.TestCase):
     def test_does_not_retry_on_404_and_gives_up_after_max_attempts(self):
         provider = self.mod.GreekSubsProProvider()
         provider._opener.open = lambda request, timeout=None: (_ for _ in ()).throw(self._http_error(404))
-        with self.assertRaises(urllib.error.HTTPError):
+        with self.assertRaises(urllib.error.HTTPError) as http_ctx:
             provider._http_request("https://greeksubs.pro/x")
+        http_ctx.exception.close()
         self.assertEqual(self.slept, [])
 
         attempts = []
@@ -832,6 +833,17 @@ class GreekSubsProHttpTests(unittest.TestCase):
     def test_a_call_past_its_budget_raises_instead_of_waiting(self):
         provider = self.mod.GreekSubsProProvider()
         provider._opener.open = lambda request, timeout=None: _FakeResponse(b"ok")
+
+    def test_http_fetch_rejects_oversized_response(self):
+        provider = self.mod.GreekSubsProProvider()
+        provider._opener.open = lambda request, timeout=None: _FakeResponse(b"x" * 64)
+        orig_max = self.mod.MAX_RESPONSE_BYTES
+        try:
+            self.mod.MAX_RESPONSE_BYTES = 16
+            with self.assertRaisesRegex(ValueError, "exceeded"):
+                provider._http_fetch("https://greeksubs.pro/x")
+        finally:
+            self.mod.MAX_RESPONSE_BYTES = orig_max
 
         with provider._call():
             self.mod._DEADLINE.set(self.mod.time.monotonic() - 1)

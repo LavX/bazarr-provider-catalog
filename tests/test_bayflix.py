@@ -704,9 +704,14 @@ class DownloadTests(BayflixTestCase):
             def read(self, n=-1):
                 return b"x" * (n if n > 0 else 10)
 
-        with patch.object(self.mod.urllib.request, "urlopen", return_value=BigResp()):
-            with self.assertRaises(ValueError):
-                provider._http_get("https://bayflix.sb/api/subtitles/search?title=Dune", max_bytes=16)
+        class StubOpener:
+            def open(self, request, timeout=None):
+                del request, timeout
+                return BigResp()
+
+        provider._opener = StubOpener()
+        with self.assertRaises(ValueError):
+            provider._http_get("https://bayflix.sb/api/subtitles/search?title=Dune", max_bytes=16)
 
         many_files = {f"ep{i}.srt": b"1\n00:00:01,000 --> 00:00:02,000\nHi\n" for i in range(5)}
         big_zip = _zip_bytes(many_files)
@@ -721,6 +726,26 @@ class DownloadTests(BayflixTestCase):
         self.assertIsNone(self.mod._extract_fps("FPS: " + (" " * 40000) + "x"))
         self.assertIsNone(self.mod._episode_tuple("s" + ("0" * 40000) + "e" + ("1" * 40000)))
         self.assertLess(time.perf_counter() - start, 0.05)
+
+    def test_redirect_handler_enforces_bayflix_https_allowlist(self):
+        handler = self.mod._BayflixRedirectHandler()
+        req = self.mod.urllib.request.Request("https://bayflix.sb/api/subtitles/download/123")
+        for bad in (
+            "https://evil.example/sub.zip",
+            "http://bayflix.sb/api/subtitles/download/123",
+            "file:///etc/passwd",
+            "//evil.example/sub.zip",
+            "https://bayflix.sb:8443/api/subtitles/download/123",
+        ):
+            with self.subTest(target=bad):
+                with self.assertRaisesRegex(ValueError, "bayflix.sb"):
+                    handler.redirect_request(req, None, 302, "Found", {}, bad)
+        redirected = handler.redirect_request(req, None, 302, "Found", {}, "/api/subtitles/download/456")
+        self.assertEqual(redirected.full_url, "https://bayflix.sb/api/subtitles/download/456")
+
+        provider = self.mod.BayflixProvider()
+        with self.assertRaisesRegex(ValueError, "bayflix.sb"):
+            provider._http_get("http://evil.example/x")
 
 
 if __name__ == "__main__":

@@ -163,15 +163,16 @@ class AvistazManifestTests(unittest.TestCase):
         requirements = manifest["dependencies"]["requirements"]
         names = {item["name"].lower() for item in requirements}
 
-        self.assertEqual(manifest["version"], "0.1.7")
+        self.assertEqual(manifest["version"], "0.1.8")
         self.assertTrue(names.isdisjoint({"py7zz", "py7zr", "rarfile"}))
 
     def test_manifest_declares_every_language_the_parser_maps(self):
         manifest = json.loads((PROVIDER_DIR / "provider.json").read_text(encoding="utf-8"))
         mod = _load_provider_module()
-        # por-BR is a country variant of the declared por. bih is an ISO 639-2
-        # collective code that babelfish, and so the host, cannot represent.
-        parsed = {code.split("-")[0] for code in mod.LANGUAGE_NAME_TO_ALPHA3.values()} - {"bih"}
+        self.assertNotIn("bih", mod.LANGUAGE_NAME_TO_ALPHA3.values())
+        self.assertIsNone(mod.language_alpha3("Bihari languages"))
+        # por-BR is a country variant of the declared por.
+        parsed = {code.split("-")[0] for code in mod.LANGUAGE_NAME_TO_ALPHA3.values()}
 
         self.assertEqual(sorted(parsed - set(manifest["languages"])), [])
 
@@ -550,8 +551,8 @@ class AvistazRequestSecurityTests(unittest.TestCase):
             def __exit__(self, exc_type, exc_value, traceback):
                 return False
 
-            def read(self):
-                return self._body
+            def read(self, size=-1):
+                return self._body if size is None or size < 0 else self._body[:size]
 
         class FakeOpener:
             def __init__(self, redirect_handler, location):
@@ -618,8 +619,8 @@ class AvistazRequestSecurityTests(unittest.TestCase):
             def __exit__(self, exc_type, exc_value, traceback):
                 return False
 
-            def read(self):
-                return self._body
+            def read(self, size=-1):
+                return self._body if size is None or size < 0 else self._body[:size]
 
         class FakeOpener:
             def __init__(self, redirect_handler):
@@ -720,6 +721,59 @@ class AvistazHtmlParserTests(unittest.TestCase):
         self.assertEqual(len(parsed["subtitles"]), 1)
         self.assertEqual(parsed["subtitles"][0]["language"], "English")
         self.assertEqual(parsed["subtitles"][0]["download_url"], "https://avistaz.to/subtitles/12345/download")
+
+    def test_download_returns_7z_archive_for_host_extraction(self):
+        provider = self.mod.AvistazProvider()
+        archive = b"7z\xbc\xaf\x27\x1c" + b"\x00" * 24
+        provider._http_get = lambda url, headers, cookies, timeout=30, allow_redirects=True: self.mod.HttpResponse(
+            200, archive, {"content-type": "application/x-7z-compressed"}
+        )
+        result = provider.download(
+            {"download_url": "https://avistaz.to/subtitles/12345/download", "filename": "sub.7z"},
+            {"alpha3": "eng"},
+            {"cookies": "avistazx_session=valid"},
+        )
+        self.assertEqual(base64.b64decode(result["archive_b64"]), archive)
+        self.assertEqual(result["archive_sha256"], hashlib.sha256(archive).hexdigest())
+
+    def test_http_get_bounds_read_and_closes_http_error(self):
+        provider = self.mod.AvistazProvider()
+
+        class BigResp:
+            status = 200
+            headers = {}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, size=-1):
+                return b"x" * (size if size and size > 0 else 64)
+
+        class StubOpener:
+            def __init__(self, result):
+                self._result = result
+
+            def open(self, req, timeout=None):
+                del req, timeout
+                if isinstance(self._result, Exception):
+                    raise self._result
+                return self._result
+
+        with patch.object(self.mod, "MAX_RESPONSE_BYTES", 16):
+            with patch.object(self.mod.urllib.request, "build_opener", return_value=StubOpener(BigResp())):
+                with self.assertRaisesRegex(ValueError, "exceeded"):
+                    provider._http_get("https://avistaz.to/rules", {}, {"avistazx_session": "s"})
+
+            fp = io.BytesIO(b"error payload longer than sixteen bytes")
+            err = self.mod.urllib.error.HTTPError("https://avistaz.to/rules", 403, "Forbidden", {}, fp)
+            with patch.object(self.mod.urllib.request, "build_opener", return_value=StubOpener(err)):
+                resp = provider._http_get("https://avistaz.to/rules", {}, {"avistazx_session": "s"})
+            self.assertEqual(resp.status, 403)
+            self.assertEqual(len(resp.body), 16)
+            self.assertTrue(fp.closed)
 
 
 if __name__ == "__main__":
