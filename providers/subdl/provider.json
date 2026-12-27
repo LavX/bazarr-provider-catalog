@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "9d9980212f7419c4f81f178168410aa9c477f221109958dbfc89b2358495dfab",
+  "bundle_sha256": "a1f93785a3a06db2bea522926eb4a9efc081a5408ce75f3a3615ec79b420defa",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -71,7 +71,7 @@
   "entry_class": "SubDLProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "674933b50e5926a177ed0513645527c57be9d5cc92fba93ad0807d27cc1f3f18"
+    "provider.py": "df9ed446a04978227e6b6f9d67f5d19c8eef58679708c6886be9ef463f8d4684"
   },
   "languages": [
     "ara",
@@ -162,5 +162,5 @@
     "movie",
     "episode"
   ],
-  "version": "0.2.9"
+  "version": "0.2.10"
 }

@@ -47,6 +47,9 @@ TRANSLATION_FILE_MAX_BYTES = 16 * 1024 * 1024
 ACCOUNT_STATUS_TTL_SECONDS = 15 * 60
 ACCOUNT_STATUS_TIMEOUT_SECONDS = 10
 ACCOUNT_STATUS_MAX_BYTES = 64 * 1024
+MAX_API_BYTES = 8 * 1024 * 1024
+MAX_DOWNLOAD_BYTES = 32 * 1024 * 1024
+API_HOST = "api.subdl.com"
 USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 BazarrProviderHub"
@@ -219,7 +222,7 @@ def _backoff_seconds(attempt):
     return min(delay, RETRY_BACKOFF_CAP_SECONDS)
 
 
-def _urlopen_with_retry(request, timeout, opener=None):
+def _urlopen_with_retry(request, timeout, opener=None, max_bytes=None):
     # Wrap only the raw urllib call in a bounded retry loop. Transient failures
     # (connection reset/refused/DNS via URLError, socket timeouts, and 5xx/429) are
     # retried up to HTTP_MAX_ATTEMPTS times with exponential backoff. Any other error,
@@ -227,16 +230,24 @@ def _urlopen_with_retry(request, timeout, opener=None):
     # error handling. The successful response is read and returned as bytes so the caller
     # keeps its existing return type and post-processing.
     last_exc = None
-    open_url = urllib.request.urlopen if opener is None else opener.open
+    active_opener = _api_opener() if opener is None else opener
+    limit = MAX_API_BYTES if max_bytes is None else max_bytes
     for attempt in range(1, HTTP_MAX_ATTEMPTS + 1):
         try:
-            with open_url(request, timeout=timeout) as response:
-                return response.read()
+            with active_opener.open(request, timeout=timeout) as response:
+                try:
+                    body = response.read(limit + 1)
+                except TypeError:
+                    body = response.read()
+                if len(body) > limit:
+                    raise ValueError("SubDL response exceeded maximum size")
+                return body
         except urllib.error.HTTPError as exc:
             if attempt >= HTTP_MAX_ATTEMPTS or not _is_transient_http_error(exc):
                 raise
             last_exc = exc
             delay = _retry_after_seconds(exc) if exc.code == 429 else None
+            exc.close()
             if delay is None:
                 delay = _backoff_seconds(attempt)
         except (urllib.error.URLError, socket.timeout, TimeoutError) as exc:
@@ -376,7 +387,13 @@ _LANG_FORCED_RE = re.compile(
 
 
 def _coerce_int(value):
-    if value is None or value == "":
+    if value is None or value == "" or isinstance(value, bool):
+        return None
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            parsed = _coerce_int(item)
+            if parsed is not None:
+                return parsed
         return None
     try:
         return int(value)
@@ -419,10 +436,10 @@ def _language_dict(language):
 def _subdl_code(language):
     payload = _language_dict(language)
     alpha3 = payload.get("alpha3")
-    country = payload.get("country_alpha2") or payload.get("country")
+    country = _clean_text(payload.get("country_alpha2") or payload.get("country")).upper() or None
     script = payload.get("script")
     if alpha3 == "zho" and (
-        str(country or "").upper() == "TW"
+        country == "TW"
         or str(script or "").lower() in {"hant", "traditional"}
     ):
         return "ZH_BG"
@@ -457,11 +474,22 @@ def _language_for_code(code, hi=False, forced=False):
     return language
 
 
-def _language_matches(requested_languages, alpha3, hi=False, forced=False):
+def _language_matches(requested_languages, alpha3, hi=False, forced=False, country_alpha2=None, script=None):
+    cand_code = _subdl_code({"alpha3": alpha3, "country_alpha2": country_alpha2, "script": script})
+    cand_country = _clean_text(country_alpha2).upper()
+    cand_script = _clean_text(script).casefold()
     for requested in requested_languages or []:
         payload = _language_dict(requested)
         if payload.get("alpha3") != alpha3:
             continue
+        if cand_code is not None:
+            if _subdl_code(payload) != cand_code:
+                continue
+        else:
+            req_country = _clean_text(payload.get("country_alpha2") or payload.get("country")).upper()
+            req_script = _clean_text(payload.get("script")).casefold()
+            if req_country != cand_country or (cand_script and req_script != cand_script):
+                continue
         if bool(payload.get("hi", False)) != bool(hi):
             continue
         if bool(payload.get("forced", False)) != bool(forced):
@@ -1061,6 +1089,31 @@ def _download_opener():
     return urllib.request.build_opener(_DownloadRedirectHandler())
 
 
+class _ApiRedirectHandler(urllib.request.HTTPRedirectHandler):
+    max_redirections = MAX_DOWNLOAD_REDIRECTS
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        try:
+            parts = urllib.parse.urlsplit(resolved)
+            port = parts.port
+        except ValueError:
+            return None
+        if (
+            parts.scheme.lower() != "https"
+            or (parts.hostname or "").casefold() != API_HOST
+            or port not in (None, 443)
+            or parts.username is not None
+            or parts.password is not None
+        ):
+            return None
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
+def _api_opener():
+    return urllib.request.build_opener(_ApiRedirectHandler())
+
+
 def _is_signed_download_origin(url):
     parts = urllib.parse.urlsplit(url)
     try:
@@ -1160,7 +1213,7 @@ def _result_filename(item, child=None):
     return _clean_id_value(item.get("name")) or "subdl-subtitle"
 
 
-def _payload_for_item(video, item, child, is_pack, child_index=None):
+def _payload_for_item(video, item, child, is_pack, child_index=None, forced=False):
     child_url, child_signed = _without_api_key((child or {}).get("url"))
     item_url, item_signed = _without_api_key(item.get("url"))
     if _usable_download_url(child_url):
@@ -1184,6 +1237,7 @@ def _payload_for_item(video, item, child, is_pack, child_index=None):
         "episode": _coerce_int((video or {}).get("episode")),
         "absolute_episode": _coerce_int((video or {}).get("absolute_episode")),
         "is_pack": bool(is_pack),
+        "forced": bool(forced),
     }
     if archive_download_url:
         payload["archive_download_url"] = archive_download_url
@@ -1199,12 +1253,19 @@ def _candidate_from_item(video, requested_languages, item, child=None, matched_i
     language = _language_for_code(code, hi=hi, forced=forced)
     if not language:
         return None
-    if not _language_matches(requested_languages, language["alpha3"], hi=hi, forced=forced):
+    if not _language_matches(
+        requested_languages,
+        language["alpha3"],
+        hi=hi,
+        forced=forced,
+        country_alpha2=language.get("country_alpha2"),
+        script=language.get("script"),
+    ):
         return None
 
     is_pack = _is_pack(item)
     matches = _matches_for_item(video, item, child, is_pack, matched_id=matched_id)
-    payload = _payload_for_item(video, item, child, is_pack, child_index=child_index)
+    payload = _payload_for_item(video, item, child, is_pack, child_index=child_index, forced=forced)
     subtitle_id = _clean_text(payload.get("subtitle_id"))
     download_url = _clean_text(payload.get("download_url"))
     if not subtitle_id or not download_url:
@@ -1552,20 +1613,41 @@ def _detect_archive_type(body):
     return None
 
 
+def _member_is_forced(name):
+    stem = os.path.splitext(str(name or "").replace("\\", "/").rsplit("/", 1)[-1])[0]
+    if _FORCED_MARKER_RE.search(stem):
+        return True
+    return any(match.group(1).lower() in _ISO3_CODES for match in _LANG_FORCED_RE.finditer(stem))
+
+
 def _select_zip_member(data, payload):
     # List the zip with stdlib zipfile and pick the member the provider wants, but do not
     # extract or decode it. The host (Provider Hub v1.1+) reads the named member and runs
     # chardet via Subtitle.normalize(). Return None to let the host pick by episode.
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            names = [
-                name for name in archive.namelist()
-                if not name.endswith("/") and name.lower().endswith(SUBTITLE_EXTENSIONS)
-            ]
+            subtitles = []
+            for name in archive.namelist():
+                norm = str(name or "").replace("\\", "/")
+                parts = norm.split("/")
+                base = parts[-1]
+                if (
+                    norm.endswith("/")
+                    or not base
+                    or base.startswith(".")
+                    or any(part.lower() == "__macosx" for part in parts)
+                ):
+                    continue
+                if base.lower().endswith(SUBTITLE_EXTENSIONS):
+                    subtitles.append(name)
     except (zipfile.BadZipFile, OSError):
         return None
-    if not names:
+    if not subtitles:
         return None
+    want_forced = bool((payload or {}).get("forced"))
+    names = subtitles if want_forced else [name for name in subtitles if not _member_is_forced(name)]
+    if not names:
+        raise ValueError("SubDL archive contains only forced subtitle files")
     if (payload or {}).get("is_pack") and (payload or {}).get("kind") == "episode":
         names.sort(key=lambda name: (_filename_episode_matches(name, payload), name), reverse=True)
         if _filename_episode_matches(names[0], payload) > 0:
@@ -2032,7 +2114,7 @@ class SubDLProvider:
         except urllib.error.HTTPError as exc:
             _raise_semantic_http_error(exc, api_key=api_key)
             try:
-                body = exc.read().decode("utf-8", errors="replace")
+                body = exc.read(_MAX_ERROR_BODY_BYTES).decode("utf-8", errors="replace")
             finally:
                 exc.close()
             raise RuntimeError(f"SubDL API error {exc.code}: {body}") from exc
@@ -2047,7 +2129,7 @@ class SubDLProvider:
             headers["x-api-key"] = clean_key
         request = urllib.request.Request(url, headers=headers)
         try:
-            return _urlopen_with_retry(request, timeout, opener=_download_opener())
+            return _urlopen_with_retry(request, timeout, opener=_download_opener(), max_bytes=MAX_DOWNLOAD_BYTES)
         except urllib.error.HTTPError as exc:
             _raise_semantic_http_error(exc, api_key=clean_key or None)
             if 300 <= exc.code < 400:
@@ -2055,6 +2137,7 @@ class SubDLProvider:
                     raise ServiceUnavailable(f"SubDL download redirect failed: HTTP {exc.code}") from exc
                 finally:
                     exc.close()
+            exc.close()
             raise
 
     def _http_get_account_json(self, api_key):
@@ -2076,7 +2159,7 @@ class SubDLProvider:
         def fetch():
             try:
                 try:
-                    with urllib.request.urlopen(
+                    with _api_opener().open(
                         request, timeout=ACCOUNT_STATUS_TIMEOUT_SECONDS,
                     ) as response:
                         body = _read_response_until_deadline(
@@ -2170,16 +2253,20 @@ class SubDLProvider:
             method=method,
         )
         try:
-            with urllib.request.urlopen(request, timeout=min(HTTP_TIMEOUT_SECONDS, remaining)) as response:
+            with _api_opener().open(request, timeout=min(HTTP_TIMEOUT_SECONDS, remaining)) as response:
                 body = _read_response_until_deadline(response, deadline, max_bytes=max_body)
                 status = response.getcode() if hasattr(response, "getcode") else getattr(response, "status", 200)
                 return status, body, getattr(response, "headers", {}), None
         except urllib.error.HTTPError as exc:
+            code = exc.code
+            resp_headers = getattr(exc, "headers", {})
             try:
                 body = _read_response_until_deadline(exc, deadline, max_bytes=max_body)
             except Exception:
                 body = b""
-            return exc.code, body, getattr(exc, "headers", {}), exc
+            finally:
+                exc.close()
+            return code, body, resp_headers, exc
         except Exception as exc:
             return None, b"", {}, exc
 
@@ -2226,7 +2313,7 @@ class SubDLProvider:
             if remaining <= 0:
                 return None
             try:
-                with urllib.request.urlopen(request, timeout=min(HTTP_TIMEOUT_SECONDS, remaining)) as response:
+                with _api_opener().open(request, timeout=min(HTTP_TIMEOUT_SECONDS, remaining)) as response:
                     body = _read_response_until_deadline(
                         response, deadline, max_bytes=TRANSLATION_FILE_MAX_BYTES,
                     )

@@ -2550,7 +2550,7 @@ class ManifestTests(ProviderTestCase):
         for key in properties:
             self.assertFalse(key in ("timeout", "timeout_seconds", "worker_timeout") or key.endswith("_timeout_seconds"), key)
         self.assertEqual(manifest["supported_media"], ["episode", "movie"])
-        self.assertEqual(manifest["version"], "0.3.3")
+        self.assertEqual(manifest["version"], "0.3.4")
 
     def test_manifest_declares_no_account_requirement(self):
         # The Provider Hub derives its sign-up badge from the setting keys: a
@@ -2614,6 +2614,93 @@ class ManifestTests(ProviderTestCase):
             text = path.read_text("utf-8")
             self.assertIsNone(forbidden.search(text), path.name)
             walk(json.loads(text), path.name)
+
+
+class TicketAndHardeningTests(ProviderTestCase):
+    def test_tracking_ticket_invalid_raises_service_unavailable_without_poisoning(self):
+        site = anonymous_site()
+        site.on(
+            "GET",
+            API + "/translations/series/120299/download",
+            lambda _r: (
+                403,
+                {"content-type": "application/json"},
+                json.dumps(
+                    {
+                        "error": {
+                            "code": "Tracking/TicketInvalid",
+                            "message": "Download ticket refused: missing",
+                        }
+                    }
+                ).encode("utf-8"),
+            ),
+        )
+        provider = self.provider(site)
+        with self.assertRaises(self.mod.ServiceUnavailable):
+            provider.download(self.payload(access="granted"), HRV, {})
+        self.assertFalse(provider._anonymous_grant_refused.get("series"))
+
+    def test_flaresolverr_scheme_and_cookie_domain_hardening(self):
+        provider = self.mod.PrijevodiOnlineProvider()
+        provider._call = type(
+            "Call",
+            (),
+            {"deadline": 100.0, "delay_seconds": 0.0, "flaresolverr_url": "file:///etc/passwd", "flaresolverr_timeout_ms": 5000},
+        )()
+        with self.assertRaises(self.mod.CloudflareBlockedError):
+            provider._flaresolverr_transport({"cmd": "request.get", "url": self.mod.AUTH_ME_URL, "maxTimeout": 5000})
+
+        jar = self.mod.CookieJar()
+        jar.set_cookie(self.mod._jar_cookie("sid", "abc123456789", domain="evilprijevodi-online.org"))
+        self.assertFalse(self.mod._has_session_cookie(jar))
+        jar.set_cookie(self.mod._jar_cookie("sid", "abc123456789", domain=".prijevodi-online.org"))
+        self.assertTrue(self.mod._has_session_cookie(jar))
+
+    def test_7z_and_forced_backslash_members_and_season_defer(self):
+        seven_z = b"7z\xbc\xaf\x27\x1c" + b"\x00" * 24
+        res_7z = self.mod._download_payload(seven_z, {"kind": "series", "season": 3, "episode": 4})
+        self.assertEqual(res_7z["season"], 3)
+        self.assertEqual(res_7z["episode"], 4)
+
+        with self.assertRaises(ValueError):
+            self.mod._download_payload(
+                _zip_body({"Show.S01E01.Forced.srt": "x"}),
+                {"kind": "series", "season": 1, "episode": 1},
+            )
+        clean = self.mod._download_payload(
+            _zip_body(
+                {
+                    "sub\\.hidden.srt": "hidden",
+                    "__MACOSX\\._Show.S01E01.srt": "mac",
+                    "Show.S01E01.Forced.srt": "forced",
+                    "Show.S01E01.srt": "real",
+                }
+            ),
+            {"kind": "movie"},
+        )
+        self.assertEqual(clean["member"], "Show.S01E01.srt")
+
+        ep_with_forced = self.mod._download_payload(
+            _zip_body(
+                {
+                    "Show.S01E01.Forced.srt": "forced",
+                    "Show.S01E01.srt": "real",
+                }
+            ),
+            {"kind": "series", "season": 1, "episode": 1},
+        )
+        self.assertEqual(ep_with_forced["member"], "Show.S01E01.srt")
+
+        with self.assertRaisesRegex(ValueError, "only forced"):
+            self.mod._download_payload(
+                _zip_body(
+                    {
+                        "Show.S01E01.srt": "wrong episode",
+                        "Show.S01E02.Forced.srt": "forced requested episode",
+                    }
+                ),
+                {"kind": "series", "season": 1, "episode": 2},
+            )
 
 
 if __name__ == "__main__":

@@ -6,7 +6,6 @@ import html
 import io
 import json
 import logging
-import os
 import re
 import time
 import unicodedata
@@ -29,7 +28,54 @@ HTTP_TIMEOUT_SECONDS = 15
 MAX_CANDIDATES_PER_QUERY = 12
 MAX_MERGED_TITLE_SEARCHES = 2
 MAX_FALLBACK_TITLE_SEARCHES = 5
-SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".vtt")
+MAX_GET_BYTES = 16 * 1024 * 1024
+MAX_POST_BYTES = 2 * 1024 * 1024
+MAX_ERROR_BYTES = 64 * 1024
+SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".vtt", ".sub")
+_SUBTITLE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_FORCED_MEMBER_RE = re.compile(r"(?:^|[.\s_\-\[(])forced(?:$|[.\s_\-\])])", re.IGNORECASE)
+
+
+class ServiceUnavailable(RuntimeError):
+    """Raised when SubHD gates downloads behind a Turnstile challenge."""
+
+
+def _validate_http_url(url):
+    parsed = urllib.parse.urlsplit(str(url or ""))
+    if (
+        parsed.scheme.lower() not in ("http", "https")
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
+        raise ValueError(f"subhd refused invalid URL: {url}")
+    return parsed
+
+
+def _require_same_origin(url, base_url):
+    parsed = _validate_http_url(url)
+    expected = urllib.parse.urlsplit(base_url)
+    if parsed.scheme.lower() != expected.scheme.lower() or parsed.netloc != expected.netloc:
+        raise ValueError(f"subhd URL origin mismatch: {url}")
+    return url
+
+
+class _SubHDRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        try:
+            new_parts = _validate_http_url(resolved)
+        except Exception:
+            if fp is not None:
+                fp.close()
+            raise
+        redirected = super().redirect_request(req, fp, code, msg, headers, resolved)
+        if redirected is not None:
+            old_parts = urllib.parse.urlsplit(req.full_url)
+            if (old_parts.scheme.lower(), old_parts.netloc) != (new_parts.scheme.lower(), new_parts.netloc):
+                for hdr in ("Cookie", "Authorization", "Proxy-Authorization"):
+                    redirected.remove_header(hdr)
+        return redirected
 
 
 def _coerce_text(value):
@@ -124,14 +170,11 @@ def _title_query_groups(video):
             _coerce_text(video.get("series")) or "",
             _alternative_names(video.get("alternative_series")),
         )
-        season = video.get("season")
-        episode = video.get("episode")
+        season = _safe_int(video.get("season"))
+        episode = _safe_int(video.get("episode"))
         if not names or season is None or episode is None:
             return []
-        try:
-            tag = f"S{int(season):02d}E{int(episode):02d}"
-        except (TypeError, ValueError):
-            return []
+        tag = f"S{season:02d}E{episode:02d}"
         return [(name, [f"{name} {tag}", name]) for name in names]
     if kind == "movie":
         names = _prioritized_names(
@@ -162,14 +205,11 @@ def build_queries(video):
             _coerce_text(video.get("series")) or "",
             _alternative_names(video.get("alternative_series")),
         )
-        season = video.get("season")
-        episode = video.get("episode")
+        season = _safe_int(video.get("season"))
+        episode = _safe_int(video.get("episode"))
         if not names or season is None or episode is None:
             return []
-        try:
-            tag = f"S{int(season):02d}E{int(episode):02d}"
-        except (TypeError, ValueError):
-            return []
+        tag = f"S{season:02d}E{episode:02d}"
         for name in names:
             _add(f"{name} {tag}")
             _add(name)
@@ -343,7 +383,7 @@ def _format_from_block(block):
     for match in _FORMAT_RE.finditer(block or b""):
         text = _strip_tags(match.group("format")).lower()
         for token in re.split(r"[/,\s]+", text):
-            if token in {"srt", "ass", "ssa", "vtt"}:
+            if token in {"srt", "ass", "ssa", "vtt", "sub"}:
                 return token
     return "srt"
 
@@ -446,8 +486,22 @@ def parse_temp_page_sid(html_bytes, temp_url):
     return urllib.parse.urlparse(temp_url).path.rstrip("/").rsplit("/", 1)[-1]
 
 
+def _turnstile_message(body):
+    try:
+        data = json.loads(_decode(body))
+    except (json.JSONDecodeError, TypeError, ValueError):
+        return None
+    if isinstance(data, dict) and data.get("turnstileRequired") is True:
+        return str(data.get("msg") or "Cloudflare Turnstile verification required")
+    return None
+
+
 def parse_download_response(body):
     data = _parse_json_response(body, "download")
+    if data.get("turnstileRequired") is True:
+        raise ServiceUnavailable(
+            f"subhd download blocked by Turnstile challenge: {data.get('msg') or 'verification required'}"
+        )
     # pass=false is a refusal (rate limit or spent temp page) with a plain-text msg.
     # The temp page is single-use, so retrying the same sid cannot succeed.
     if data.get("success") is not True or data.get("pass") is False:
@@ -455,9 +509,7 @@ def parse_download_response(body):
     url = data.get("url")
     if not isinstance(url, str) or not url:
         raise ValueError("subhd download API returned no file URL")
-    parsed = urllib.parse.urlsplit(url)
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        raise ValueError("subhd download API returned an invalid file URL")
+    _validate_http_url(url)
     return url
 
 
@@ -524,11 +576,8 @@ def derive_matches(video, candidate_title):
         )
         if _title_matches_candidate(series_candidates, candidate_title, candidate_tokens):
             matches.append("series")
-        try:
-            season = int(video.get("season"))
-            episode = int(video.get("episode"))
-        except (TypeError, ValueError):
-            season = episode = None
+        season = _safe_int(video.get("season"))
+        episode = _safe_int(video.get("episode"))
         if season is not None and f"s{season:02d}" in _normalize(candidate_title):
             matches.append("season")
         if season is not None and episode is not None and _episode_tag_in(candidate_title, season, episode):
@@ -632,8 +681,8 @@ def _alpha2_for_alpha3(alpha3):
 
 
 def _sleep(config):
-    delay_ms = (config or {}).get("request_delay_ms", 0) or 0
-    if delay_ms > 0:
+    delay_ms = _safe_int((config or {}).get("request_delay_ms", 0))
+    if delay_ms and delay_ms > 0:
         time.sleep(min(delay_ms, 5000) / 1000.0)
 
 
@@ -646,9 +695,13 @@ class SubHDProvider:
             options=Options(latest_versions=True),
         ).text
         self._cookie_jar = CookieJar()
-        self._opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self._cookie_jar))
+        self._opener = urllib.request.build_opener(
+            urllib.request.HTTPCookieProcessor(self._cookie_jar),
+            _SubHDRedirectHandler(),
+        )
 
     def _http_get(self, url, timeout=HTTP_TIMEOUT_SECONDS, referer=None):
+        _validate_http_url(url)
         headers = {
             "User-Agent": self._user_agent,
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -658,9 +711,13 @@ class SubHDProvider:
             headers["Referer"] = referer
         request = urllib.request.Request(url, headers=headers)
         with self._opener.open(request, timeout=timeout) as response:
-            return response.read()
+            body = response.read(MAX_GET_BYTES + 1)
+        if len(body) > MAX_GET_BYTES:
+            raise ValueError(f"subhd response exceeded {MAX_GET_BYTES} bytes")
+        return body
 
     def _http_post_json(self, url, payload, timeout=HTTP_TIMEOUT_SECONDS, referer=None):
+        _validate_http_url(url)
         headers = {
             "User-Agent": self._user_agent,
             "Accept": "application/json",
@@ -672,8 +729,27 @@ class SubHDProvider:
             headers["Referer"] = referer
         data = json.dumps(payload, separators=(",", ":")).encode("utf-8")
         request = urllib.request.Request(url, data=data, headers=headers, method="POST")
-        with self._opener.open(request, timeout=timeout) as response:
-            return response.read()
+        try:
+            with self._opener.open(request, timeout=timeout) as response:
+                body = response.read(MAX_POST_BYTES + 1)
+        except urllib.error.HTTPError as exc:
+            err_body = b""
+            try:
+                if exc.code == 403:
+                    err_body = exc.read(MAX_ERROR_BYTES)
+            except Exception:
+                err_body = b""
+            finally:
+                exc.close()
+            turnstile_msg = _turnstile_message(err_body)
+            if turnstile_msg is not None:
+                raise ServiceUnavailable(
+                    f"subhd download blocked by Turnstile challenge: {turnstile_msg}"
+                ) from exc
+            raise
+        if len(body) > MAX_POST_BYTES:
+            raise ValueError(f"subhd API response exceeded {MAX_POST_BYTES} bytes")
+        return body
 
     def search(self, video, languages, config):
         config = dict(config or {})
@@ -826,8 +902,8 @@ class SubHDProvider:
             "language": alpha3,
             "format": fmt,
             "release_info": entry.get("release_info"),
-            "season": (video or {}).get("season"),
-            "episode": (video or {}).get("episode"),
+            "season": _safe_int((video or {}).get("season")),
+            "episode": _safe_int((video or {}).get("episode")),
         }
         if country_alpha2:
             provider_payload["country_alpha2"] = country_alpha2
@@ -862,6 +938,9 @@ class SubHDProvider:
         detail_url = payload.get("detail_url")
         if not subtitle_id or not detail_url:
             raise ValueError("subhd download requires subtitle_id and detail_url")
+        if not isinstance(subtitle_id, str) or not _SUBTITLE_ID_RE.fullmatch(subtitle_id):
+            raise ValueError("subhd download received an invalid subtitle_id")
+        _require_same_origin(detail_url, base_url)
         prepare_url = f"{base_url}/api/sub/prepare-download"
         down_url = f"{base_url}/api/sub/down"
         # /down/{sid} answers 403 unless prepare-download issued it first, and the
@@ -872,9 +951,24 @@ class SubHDProvider:
             base_url=base_url,
         )
         temp_sid = parse_temp_page_sid(self._http_get(temp_url, referer=detail_url), temp_url)
-        final_url = parse_download_response(
-            self._http_post_json(down_url, {"sid": temp_sid}, referer=temp_url)
-        )
+        try:
+            down_body = self._http_post_json(down_url, {"sid": temp_sid}, referer=temp_url)
+        except urllib.error.HTTPError as exc:
+            err_body = b""
+            try:
+                if exc.code == 403:
+                    err_body = exc.read(MAX_ERROR_BYTES)
+            except Exception:
+                err_body = b""
+            finally:
+                exc.close()
+            turnstile_msg = _turnstile_message(err_body)
+            if turnstile_msg is not None:
+                raise ServiceUnavailable(
+                    f"subhd download blocked by Turnstile challenge: {turnstile_msg}"
+                ) from exc
+            raise
+        final_url = parse_download_response(down_body)
         body = self._http_get(final_url, referer=temp_url)
         if _is_archive_body(body):
             # Host-side extraction (Provider Hub v1.1+): hand the raw archive bytes back
@@ -897,7 +991,12 @@ class SubHDProvider:
                     season=payload.get("season"),
                 )
             else:
-                result["episode"] = payload.get("episode")
+                season = _safe_int(payload.get("season"))
+                episode = _safe_int(payload.get("episode"))
+                if season is not None:
+                    result["season"] = season
+                if episode is not None:
+                    result["episode"] = episode
             return result
         if body and (
             body.startswith(b"PG")
@@ -923,7 +1022,7 @@ def _merge_subhd_result(results_by_key, key, candidate, video):
 
 def _format_from_url(url, fallback=None):
     suffix = urllib.parse.urlparse(url or "").path.rsplit(".", 1)[-1].lower()
-    if suffix in {"srt", "ass", "ssa", "vtt"}:
+    if suffix in {"srt", "ass", "ssa", "vtt", "sub"}:
         return suffix
     return (fallback or "srt").lower()
 
@@ -949,12 +1048,19 @@ def _has_keyword(name, keywords):
 
 
 def _safe_int(value):
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            parsed = _safe_int(item)
+            if parsed is not None:
+                return parsed
+        return None
     if isinstance(value, bool):
         return None
     try:
-        return int(value)
+        parsed = int(value)
     except (TypeError, ValueError):
         return None
+    return parsed if parsed >= 0 else None
 
 
 _SUBHD_MULTI_SEASON_RE = re.compile(
@@ -989,7 +1095,7 @@ def _explicit_member_season(name):
 
 
 def _score_archive_member(name, alpha3=None, country=None, target_episode=None, target_season=None):
-    basename = os.path.basename(name)
+    basename = name.replace("\\", "/").rsplit("/", 1)[-1]
     lower_name = name.lower()
     score = 0
 
@@ -1049,15 +1155,31 @@ def _score_archive_member(name, alpha3=None, country=None, target_episode=None, 
 
 
 def _select_archive_member(body, language=None, episode=None, season=None):
+    requested_forced = isinstance(language, dict) and bool(language.get("forced"))
     with zipfile.ZipFile(io.BytesIO(body)) as archive:
-        names = [
-            name
-            for name in archive.namelist()
-            if not name.endswith("/")
-            and not os.path.basename(name).startswith(".")
-            and "__MACOSX" not in name.split("/")
-            and name.lower().endswith(SUBTITLE_EXTENSIONS)
-        ]
+        entries = archive.namelist()
+        idx_stems = {
+            entry.replace("\\", "/").rsplit(".", 1)[0].casefold()
+            for entry in entries
+            if not entry.replace("\\", "/").endswith("/")
+            and entry.lower().endswith(".idx")
+        }
+        names = []
+        for name in entries:
+            norm = name.replace("\\", "/")
+            parts = [part for part in norm.split("/") if part]
+            if (
+                norm.endswith("/")
+                or not parts
+                or any(part == "__MACOSX" or part.startswith(".") for part in parts)
+                or not norm.lower().endswith(SUBTITLE_EXTENSIONS)
+            ):
+                continue
+            if norm.lower().endswith(".sub") and norm.rsplit(".", 1)[0].casefold() in idx_stems:
+                continue
+            if not requested_forced and _FORCED_MEMBER_RE.search(parts[-1]):
+                continue
+            names.append(name)
     if not names:
         raise ValueError("subhd archive contained no subtitle files")
     alpha3, country = _language_spec(language)
@@ -1109,10 +1231,10 @@ def _is_html_body(body):
 
 
 def _content_type(fmt):
-    if fmt == "ass":
-        return "text/x-ssa"
-    if fmt == "ssa":
+    if fmt in {"ass", "ssa"}:
         return "text/x-ssa"
     if fmt == "vtt":
         return "text/vtt"
+    if fmt == "sub":
+        return "text/plain"
     return "application/x-subrip"

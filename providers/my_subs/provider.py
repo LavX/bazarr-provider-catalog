@@ -3,11 +3,14 @@
 import base64 as _base64
 import hashlib as _hashlib
 import html
+import io
 import re
 import time
 import unicodedata
+import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 
 import ua_generator
 from ua_generator.options import Options
@@ -16,6 +19,67 @@ PROVIDER_ID = "my_subs"
 BASE_URL = "https://my-subs.co"
 HTTP_TIMEOUT_SECONDS = 15
 MAX_CANDIDATES_PER_QUERY = 8
+MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".vtt", ".sub", ".smi")
+_FORCED_MEMBER_RE = re.compile(r"(?:^|[.\s_\-\[(])forced(?:$|[.\s_\-\])])", re.IGNORECASE)
+
+
+def _safe_int(value):
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            parsed = _safe_int(item)
+            if parsed is not None:
+                return parsed
+        return None
+    if isinstance(value, bool):
+        return None
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed >= 0 else None
+
+
+def _require_mysubs_url(url):
+    parsed = urllib.parse.urlsplit(str(url or ""))
+    host = (parsed.hostname or "").lower().rstrip(".")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"my_subs refused untrusted URL: {url}") from exc
+    if (
+        parsed.scheme.lower() != "https"
+        or parsed.username is not None
+        or parsed.password is not None
+        or port not in (None, 443)
+        or (host != "my-subs.co" and not host.endswith(".my-subs.co"))
+    ):
+        raise ValueError(f"my_subs refused untrusted URL: {url}")
+    return url
+
+
+class _MySubsRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = _validated_redirect_target(req.full_url, newurl, fp)
+        redirected = super().redirect_request(req, fp, code, msg, headers, target)
+        if redirected is None:
+            return None
+        if (urllib.parse.urlsplit(req.full_url).hostname or "").lower() != (
+            urllib.parse.urlsplit(target).hostname or ""
+        ).lower():
+            for hdr in ("Cookie", "Authorization", "Proxy-Authorization"):
+                redirected.remove_header(hdr)
+        return redirected
+
+
+def _validated_redirect_target(base_url, newurl, fp):
+    target = urllib.parse.urljoin(base_url, str(newurl or ""))
+    try:
+        return _require_mysubs_url(target)
+    except Exception:
+        if fp is not None:
+            fp.close()
+        raise
 
 
 def _coerce_text(value):
@@ -42,15 +106,11 @@ def build_queries(video):
         return [title]
     if kind == "episode":
         series = (_coerce_text(video.get("series")) or "").strip()
-        season = video.get("season")
-        episode = video.get("episode")
+        season = _safe_int(video.get("season"))
+        episode = _safe_int(video.get("episode"))
         if not series or season is None or episode is None:
             return []
-        try:
-            tag = f"S{int(season):02d}E{int(episode):02d}"
-        except (TypeError, ValueError):
-            return []
-        return [series, f"{series} {tag}"]
+        return [series, f"{series} S{season:02d}E{episode:02d}"]
     return []
 
 
@@ -78,12 +138,8 @@ _LANG_RE = re.compile(
 )
 _DOWNLOAD_LINK_RE = re.compile(rb"href=(['\"])(?P<href>/downloads/[^'\"]+)\1", re.I)
 _EPISODE_DOWNLOADS_RE = re.compile(rb"<b>Downloads\s*:</b>\s*(?P<count>\d+)", re.I)
-_MOVIE_DOWNLOAD_RE = re.compile(
-    rb"<a\b(?P<attrs>[^>]*\bhref=(['\"])/downloads/[^'\"]+\2[^>]*)"
-    rb"[^>]*class=(['\"])[^'\"]*list-group-item[^'\"]*\3[^>]*>"
-    rb"(?P<body>.*?)</a>",
-    re.I | re.S,
-)
+_ANCHOR_OPEN_RE = re.compile(rb"<a\b(?P<attrs>[^<>]*)>", re.I)
+_CLASS_RE = re.compile(rb"\bclass=(['\"])(?P<cls>[^'\"]*)\1", re.I)
 _STRONG_RE = re.compile(rb"<strong>(?P<value>.*?)</strong>", re.I | re.S)
 _PULL_DOWNLOADS_RE = re.compile(
     rb'<div class="pull-right"><b>(?P<count>\d+)</b>\s*'
@@ -216,10 +272,9 @@ def parse_search_results(html_bytes):
 def find_episode_detail_url(html_bytes, season, episode):
     if not html_bytes:
         return None
-    try:
-        target_season = int(season)
-        target_episode = int(episode)
-    except (TypeError, ValueError):
+    target_season = _safe_int(season)
+    target_episode = _safe_int(episode)
+    if target_season is None or target_episode is None:
         return None
     for match in _EPISODE_RE.finditer(html_bytes):
         if (
@@ -384,6 +439,8 @@ def _language_key_for(language):
     """Return the requested (alpha2, country) pair, or None when unresolvable."""
     if not isinstance(language, dict):
         return None
+    if language.get("forced"):
+        return None
     alpha3 = (language.get("alpha3") or "").lower()
     alpha2 = (language.get("alpha2") or "").lower()
     if not alpha2:
@@ -416,7 +473,7 @@ def _downloads_count(pattern, data):
     return int(match.group("count"))
 
 
-def _entry_from_parts(page_url, media_title, release, code, download_url, count, hi):
+def _entry_from_parts(page_url, media_title, release, code, download_url, count, hi, hi_verifiable=False):
     alpha2, country = code
     alpha3 = _alpha3_for(alpha2)
     if not alpha3:
@@ -430,6 +487,7 @@ def _entry_from_parts(page_url, media_title, release, code, download_url, count,
         "download_url": download_url,
         "downloads": count,
         "hearing_impaired": bool(hi),
+        "hearing_impaired_verifiable": bool(hi_verifiable),
         "page_url": page_url,
         "media_title": media_title,
     }
@@ -462,6 +520,7 @@ def _parse_episode_entries(html_bytes, page_url, media_title):
             _downloads_count(_EPISODE_DOWNLOADS_RE, chunk),
             version_match.group("class").lower() == b"version-hearing"
             or b"Hearing Impaired" in version_match.group("suffix"),
+            hi_verifiable=True,
         )
         if entry:
             entries.append(entry)
@@ -470,9 +529,19 @@ def _parse_episode_entries(html_bytes, page_url, media_title):
 
 def _parse_movie_entries(html_bytes, page_url, media_title):
     entries = []
-    for match in _MOVIE_DOWNLOAD_RE.finditer(html_bytes):
+    lower_html = html_bytes.lower()
+    for match in _ANCHOR_OPEN_RE.finditer(html_bytes):
         attrs = match.group("attrs")
-        body = match.group("body")
+        href = _href_from_attrs(attrs)
+        if not href.startswith("/downloads/"):
+            continue
+        cls_match = _CLASS_RE.search(attrs)
+        if not cls_match or b"list-group-item" not in cls_match.group("cls").lower():
+            continue
+        close_idx = lower_html.find(b"</a>", match.end())
+        if close_idx < 0:
+            continue
+        body = html_bytes[match.end():close_idx]
         lang_match = _LANG_RE.search(body)
         release_match = _STRONG_RE.search(body)
         if not lang_match or not release_match:
@@ -489,9 +558,10 @@ def _parse_movie_entries(html_bytes, page_url, media_title):
             media_title,
             _strip_tags(release_match.group("value")),
             code,
-            _absolute_url(_href_from_attrs(attrs)),
+            _absolute_url(href),
             _downloads_count(_PULL_DOWNLOADS_RE, body),
             False,
+            hi_verifiable=False,
         )
         if entry:
             entries.append(entry)
@@ -561,11 +631,8 @@ def derive_matches(video, candidate_title):
         series_tokens = _normalize_tokens(video.get("series"))
         if series_tokens and all(token in candidate_tokens for token in series_tokens):
             matches.append("series")
-        try:
-            season = int(video.get("season"))
-            episode = int(video.get("episode"))
-        except (TypeError, ValueError):
-            season = episode = None
+        season = _safe_int(video.get("season"))
+        episode = _safe_int(video.get("episode"))
         if season is not None and _season_in(candidate_norm, season):
             matches.append("season")
         if (
@@ -592,7 +659,56 @@ def extract_download_url(html_bytes, page_url):
     return urllib.parse.urljoin(page_url or BASE_URL, raw)
 
 
+def _is_archive_body(body):
+    if not body:
+        return False
+    return (
+        zipfile.is_zipfile(io.BytesIO(body))
+        or body.startswith(b"Rar!")
+        or body.startswith(b"7z\xbc\xaf\x27\x1c")
+    )
+
+
+def _archive_payload(body, payload):
+    if not _is_archive_body(body):
+        return None
+    result = {
+        "archive_b64": _base64.b64encode(body).decode("ascii"),
+        "archive_sha256": _hashlib.sha256(body).hexdigest(),
+    }
+    season = _safe_int((payload or {}).get("season"))
+    episode = _safe_int((payload or {}).get("episode"))
+    if zipfile.is_zipfile(io.BytesIO(body)):
+        with zipfile.ZipFile(io.BytesIO(body)) as archive:
+            candidates = []
+            for raw_name in archive.namelist():
+                norm = raw_name.replace("\\", "/")
+                parts = [part for part in norm.split("/") if part]
+                if (
+                    norm.endswith("/")
+                    or not parts
+                    or any(part == "__MACOSX" or part.startswith(".") for part in parts)
+                    or not norm.lower().endswith(SUBTITLE_EXTENSIONS)
+                    or _FORCED_MEMBER_RE.search(parts[-1])
+                ):
+                    continue
+                candidates.append(raw_name)
+        if not candidates:
+            raise ValueError("my_subs archive contained no subtitle files")
+        if len(candidates) == 1 or episode is None:
+            candidates.sort(key=lambda name: (not name.lower().endswith(".srt"), len(name), name.lower()))
+            result["member"] = candidates[0]
+            return result
+    if season is not None:
+        result["season"] = season
+    if episode is not None:
+        result["episode"] = episode
+    return result
+
+
 def _looks_like_html(body):
+    if _is_archive_body(body):
+        return False
     prefix = (body or b"")[:512].lstrip().lower()
     return (
         prefix.startswith(b"<!doctype")
@@ -603,8 +719,8 @@ def _looks_like_html(body):
 
 
 def _sleep(config):
-    delay_ms = (config or {}).get("request_delay_ms", 0) or 0
-    if delay_ms > 0:
+    delay_ms = _safe_int((config or {}).get("request_delay_ms", 0))
+    if delay_ms and delay_ms > 0:
         time.sleep(min(delay_ms, 5000) / 1000.0)
 
 
@@ -616,8 +732,10 @@ class MySubsProvider:
             browser=("firefox", "chrome"),
             options=Options(latest_versions=True),
         ).text
+        self._opener = urllib.request.build_opener(_MySubsRedirectHandler())
 
     def _http_get(self, url, timeout=HTTP_TIMEOUT_SECONDS, referer=None):
+        _require_mysubs_url(url)
         headers = {
             "User-Agent": self._user_agent,
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -626,8 +744,11 @@ class MySubsProvider:
         if referer:
             headers["Referer"] = referer
         request = urllib.request.Request(url, headers=headers)
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            return response.read()
+        with self._opener.open(request, timeout=timeout) as response:
+            body = response.read(MAX_RESPONSE_BYTES + 1)
+        if len(body) > MAX_RESPONSE_BYTES:
+            raise ValueError(f"my_subs response exceeded {MAX_RESPONSE_BYTES} bytes")
+        return body
 
     def search(self, video, languages, config):
         config = dict(config or {})
@@ -657,6 +778,9 @@ class MySubsProvider:
                 _sleep(config)
                 try:
                     detail_html = self._http_get(detail_url, referer=candidate["detail_url"])
+                except urllib.error.HTTPError as exc:
+                    exc.close()
+                    continue
                 except Exception:
                     continue
                 media_title = self._media_title(video, candidate)
@@ -685,6 +809,9 @@ class MySubsProvider:
             _sleep(config)
             try:
                 show_html = self._http_get(candidate["detail_url"])
+            except urllib.error.HTTPError as exc:
+                exc.close()
+                return None
             except Exception:
                 return None
             return find_episode_detail_url(
@@ -702,10 +829,11 @@ class MySubsProvider:
             return f"{title} ({year})" if year else title
         if kind == "episode":
             series = candidate.get("title") or _coerce_text(video.get("series")) or ""
-            try:
-                return f"{series} S{int(video.get('season')):02d}E{int(video.get('episode')):02d}"
-            except (TypeError, ValueError):
-                return series
+            season = _safe_int(video.get("season"))
+            episode = _safe_int(video.get("episode"))
+            if season is not None and episode is not None:
+                return f"{series} S{season:02d}E{episode:02d}"
+            return series
         return candidate.get("title") or "My-Subs subtitle"
 
     def _result_from_entry(self, video, entry):
@@ -735,6 +863,13 @@ class MySubsProvider:
         }
         if country:
             provider_payload["country_alpha2"] = country
+        if (video or {}).get("kind") == "episode":
+            season = _safe_int(video.get("season"))
+            episode = _safe_int(video.get("episode"))
+            if season is not None:
+                provider_payload["season"] = season
+            if episode is not None:
+                provider_payload["episode"] = episode
         return {
             "provider": PROVIDER_ID,
             "id": f"my-subs-{download_id}-{lang_suffix}",
@@ -746,7 +881,7 @@ class MySubsProvider:
             "score_without_hash": score,
             "score_out_of": 100,
             "hash_verifiable": False,
-            "hearing_impaired_verifiable": True,
+            "hearing_impaired_verifiable": bool(entry.get("hearing_impaired_verifiable")),
             "hearing_impaired": entry["hearing_impaired"],
             "page_link": entry["page_url"],
             "display": {
@@ -765,13 +900,22 @@ class MySubsProvider:
         download_url = payload.get("download_url")
         if not download_url:
             raise ValueError("my_subs download requires download_url")
+        _require_mysubs_url(download_url)
         page_url = payload.get("page_url")
+        if page_url:
+            _require_mysubs_url(page_url)
         body = self._http_get(download_url, referer=page_url)
         if _looks_like_html(body):
             final_url = extract_download_url(body, download_url)
             if not final_url:
                 raise ValueError("my_subs download gate did not expose REAL_URL")
+            _require_mysubs_url(final_url)
             body = self._http_get(final_url, referer=download_url)
+            if _looks_like_html(body):
+                raise ValueError("my_subs download returned HTML instead of subtitle")
+        archive = _archive_payload(body, payload)
+        if archive is not None:
+            return archive
         return _content_payload(body)
 
 
@@ -785,16 +929,16 @@ def _content_payload(body):
             "encoding": "utf-8",
             "empty": True,
         }
-    try:
-        body.decode("utf-8")
-        encoding = "utf-8"
-    except UnicodeDecodeError:
-        encoding = "latin-1"
-    return {
+    payload = {
         "content_b64": _base64.b64encode(body).decode("ascii"),
         "content_sha256": _hashlib.sha256(body).hexdigest(),
         "content_type": "application/x-subrip",
         "format": "srt",
-        "encoding": encoding,
         "empty": False,
     }
+    try:
+        body.decode("utf-8")
+        payload["encoding"] = "utf-8"
+    except UnicodeDecodeError:
+        pass
+    return payload

@@ -27,6 +27,7 @@ def _new_user_agent():
 PROVIDER_ID = "subf2m"
 BASE_URL = "https://subf2m.co"
 HTTP_TIMEOUT_SECONDS = 15
+MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 MAX_TITLE_PATHS = 3
 MAX_TITLE_QUERIES = 4
 MAX_SLUG_CANDIDATES = 4
@@ -121,10 +122,12 @@ _SCROLLLIST_RE = re.compile(
     re.I | re.S,
 )
 _LI_RE = re.compile(rb"<li\b[^>]*>(?P<body>.*?)</li>", re.I | re.S)
-_COMMENT_RE = re.compile(
-    rb"<div\b[^>]*class=['\"][^'\"]*\bcomment-col\b[^'\"]*['\"][^>]*>.*?<p\b[^>]*>(?P<body>.*?)</p>",
-    re.I | re.S,
+_COMMENT_DIV_RE = re.compile(
+    rb"<div\b[^<>]*class=['\"][^'\"<>]*\bcomment-col\b[^'\"<>]*['\"][^<>]*>",
+    re.I,
 )
+_P_OPEN_RE = re.compile(rb"<p\b[^<>]*>", re.I)
+_P_CLOSE_RE = re.compile(rb"</p\s*>", re.I)
 _DOWNLOAD_LINK_RE = re.compile(
     rb"<a\b(?=[^>]*class=['\"][^'\"]*\bdownload\b)(?=[^>]*href=['\"](?P<href>[^'\"]+)['\"])[^>]*>",
     re.I | re.S,
@@ -291,31 +294,60 @@ def parse_download_url(body, page_url):
     return urllib.parse.urljoin(page_url, html.unescape(_decode(match.group("href"))))
 
 
-def _require_subf2m_url(url):
+def _require_subf2m_url(url, allow_cdn=False):
     try:
         parts = urllib.parse.urlsplit(str(url or ""))
         port = parts.port
     except ValueError as exc:
         raise ValueError("subf2m URL must use https://subf2m.co") from exc
     host = (parts.hostname or "").lower()
+    allowed_host = host == "subf2m.co" or host.endswith(".subf2m.co") or (
+        allow_cdn and (host == "isubcdn.com" or host.endswith(".isubcdn.com"))
+    )
     if (
         parts.scheme.lower() != "https"
         or port not in (None, 443)
         or parts.username is not None
         or parts.password is not None
-        or not (host == "subf2m.co" or host.endswith(".subf2m.co"))
+        or not allowed_host
     ):
         raise ValueError("subf2m URL must use https://subf2m.co")
     return str(url)
 
 
 class _SubF2MRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Follow HTTPS redirects only within subf2m.co."""
+    """Follow HTTPS redirects within subf2m.co and to isubcdn.com on downloads."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        orig = urllib.parse.urlsplit(req.full_url)
+        orig_host = (orig.hostname or "").lower()
+        allow_cdn = (
+            "/download" in orig.path.lower()
+            or orig_host == "isubcdn.com"
+            or orig_host.endswith(".isubcdn.com")
+        )
         resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
-        _require_subf2m_url(resolved)
-        return super().redirect_request(req, fp, code, msg, headers, resolved)
+        try:
+            _require_subf2m_url(resolved, allow_cdn=allow_cdn)
+        except Exception:
+            if fp is not None:
+                fp.close()
+            raise
+        redirected = super().redirect_request(req, fp, code, msg, headers, resolved)
+        if redirected is not None:
+            dest = urllib.parse.urlsplit(resolved)
+            if (orig.scheme.lower(), orig_host, orig.port or 443) != (
+                dest.scheme.lower(),
+                (dest.hostname or "").lower(),
+                dest.port or 443,
+            ):
+                for hdr_map in (redirected.headers, redirected.unredirected_hdrs):
+                    for key in [
+                        k for k in list(hdr_map)
+                        if k.lower() in {"cookie", "authorization", "proxy-authorization"}
+                    ]:
+                        del hdr_map[key]
+        return redirected
 
 
 class SubF2MProvider:
@@ -357,6 +389,8 @@ class SubF2MProvider:
                 # remembered: when every query fails, the title can still be
                 # resolved directly through its slug, and the original error
                 # stands when that also comes back empty.
+                if isinstance(error, urllib.error.HTTPError):
+                    error.close()
                 search_errors.append(error)
                 continue
             rows = parse_search_results(search_body)
@@ -373,6 +407,7 @@ class SubF2MProvider:
                     try:
                         page_body = self._http_get(page_url, referer=search_url, config=config)
                     except urllib.error.HTTPError as error:
+                        error.close()
                         if error.code in {403, 404}:
                             continue
                         raise
@@ -428,6 +463,7 @@ class SubF2MProvider:
                     try:
                         page_body = self._http_get(page_url, referer=BASE_URL, config=config)
                     except urllib.error.HTTPError as error:
+                        error.close()
                         if error.code in {403, 404}:
                             continue
                         raise
@@ -470,14 +506,17 @@ class SubF2MProvider:
                             f"{BASE_URL}/subtitles/{slug}", referer=BASE_URL, config=config
                         )
                     except urllib.error.HTTPError as error:
+                        error.close()
                         if error.code not in {403, 404}:
                             raise
                     if base_body is not None and _base_page_identity_confirmed(base_body, video):
                         resolved = True
-        except (urllib.error.HTTPError, urllib.error.URLError, OSError):
+        except (urllib.error.HTTPError, urllib.error.URLError, OSError) as exc:
             # The slug pages could not be reached either, so the site as a
             # whole is unavailable and the original failure is the one to
             # report and throttle on.
+            if isinstance(exc, urllib.error.HTTPError):
+                exc.close()
             raise original_error
         if results:
             return _sort_results(results)
@@ -505,25 +544,34 @@ class SubF2MProvider:
         return build_download_payload(body, payload)
 
     def _http_get(self, url, timeout=HTTP_TIMEOUT_SECONDS, referer=None, config=None):
-        url = _require_subf2m_url(url)
+        host = (urllib.parse.urlsplit(str(url or "")).hostname or "").lower()
+        is_cdn = host == "isubcdn.com" or host.endswith(".isubcdn.com")
+        url = _require_subf2m_url(url, allow_cdn=is_cdn and bool(referer))
         config = dict(config or {})
         headers = {
             "User-Agent": _user_agent(config, self._user_agent),
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             "Accept-Language": "en-US,en;q=0.9",
         }
-        if referer:
+        if referer and not is_cdn:
             headers["Referer"] = referer
         if config.get("verify_ssl") is False:
             logger.warning("subf2m verify_ssl=False is ignored; TLS certificate verification is always enforced")
-        request = urllib.request.Request(url, headers=headers)
         last_error = None
         for attempt in range(3):
+            request = urllib.request.Request(url, headers=headers)
             try:
                 with self._opener.open(request, timeout=timeout) as response:
-                    return response.read()
+                    try:
+                        body = response.read(MAX_RESPONSE_BYTES + 1)
+                    except TypeError:
+                        body = response.read()
+                    if len(body) > MAX_RESPONSE_BYTES:
+                        raise ValueError("subf2m response exceeded maximum size")
+                    return body
             except urllib.error.HTTPError as error:
                 last_error = error
+                error.close()
                 if error.code not in {404, 503} or attempt == 2:
                     raise
                 time.sleep(3)
@@ -660,10 +708,20 @@ def build_download_payload(body, payload=None):
         # and detects the encoding via Subtitle.normalize().
         with zipfile.ZipFile(io.BytesIO(body)) as archive:
             member = select_subtitle_file(archive.namelist(), payload)
-        return _archive_payload(body, member=member)
+        if member is not None:
+            return _archive_payload(body, member=member)
+        return _archive_payload(
+            body,
+            episode=_non_negative_int(payload.get("episode")),
+            season=_non_negative_int(payload.get("season")),
+        )
     if _is_rar_archive(body) or _is_7z_archive(body):
         # rar/7z cannot be listed with the stdlib, so let the host pick by guessit.
-        return _archive_payload(body, episode=_safe_int(payload.get("episode")))
+        return _archive_payload(
+            body,
+            episode=_non_negative_int(payload.get("episode")),
+            season=_non_negative_int(payload.get("season")),
+        )
     # Direct, non-archive subtitle body.
     extension = _subtitle_extension(payload.get("filename", "")) or "srt"
     return _content_payload(body, extension)
@@ -671,16 +729,44 @@ def build_download_payload(body, payload=None):
 
 def select_subtitle_file(names, payload=None):
     payload = payload or {}
-    candidates = [name for name in names if _subtitle_extension(name)]
-    if not candidates:
+    subtitles = []
+    for name in names:
+        norm = str(name or "").replace("\\", "/")
+        parts = norm.split("/")
+        base = parts[-1]
+        if (
+            norm.endswith("/")
+            or any(part.lower() == "__macosx" for part in parts)
+            or base.startswith(".")
+            or not _subtitle_extension(base)
+        ):
+            continue
+        subtitles.append(name)
+    if not subtitles:
         raise ValueError("subf2m archive contains no supported subtitle files")
-    season = _safe_int(payload.get("season"))
-    episode = _safe_int(payload.get("episode"))
+    want_forced = bool(payload.get("forced"))
+    candidates = []
+    excluded_forced = []
+    for name in subtitles:
+        base_stem = os.path.splitext(name.replace("\\", "/").rsplit("/", 1)[-1])[0]
+        if not want_forced and _looks_forced(base_stem):
+            excluded_forced.append(name)
+        else:
+            candidates.append(name)
+    if not candidates:
+        raise ValueError("subf2m archive contains no matching non-forced subtitle files")
+    season = _non_negative_int(payload.get("season"))
+    episode = _non_negative_int(payload.get("episode"))
     if episode is not None:
         scored = [(_episode_file_score(name, season, episode), index, name) for index, name in enumerate(candidates)]
         best_score, _index, best_name = max(scored, key=lambda item: (item[0], -item[1]))
         if best_score > 0:
             return best_name
+        if any(_episode_file_score(name, season, episode) > 0 for name in excluded_forced):
+            raise ValueError("subf2m archive contains only forced subtitles for the requested episode")
+        if len(candidates) == 1 and not _episode_pairs(candidates[0].replace("\\", "/").rsplit("/", 1)[-1]):
+            return candidates[0]
+        return None
     return sorted(candidates, key=_file_preference_key)[0]
 
 
@@ -692,8 +778,14 @@ def _parse_item(item, alpha3, video, imdb_matched=False):
             if text:
                 releases.append(text)
     release_text = "\n".join(part for part in releases if part)
-    comment_match = _COMMENT_RE.search(item or b"")
-    comment = _strip_tags(comment_match.group("body")) if comment_match else ""
+    comment = ""
+    div_match = _COMMENT_DIV_RE.search(item or b"")
+    if div_match:
+        p_open = _P_OPEN_RE.search(item, div_match.end())
+        if p_open:
+            p_close = _P_CLOSE_RE.search(item, p_open.end())
+            if p_close:
+                comment = _strip_tags(item[p_open.end():p_close.start()])
     if comment:
         releases.append(comment)
     release_info = "\n".join(part for part in releases if part)
@@ -1018,7 +1110,7 @@ def _slug(value, max_length=80):
     return (slug[:max_length].strip("-") or "subtitle")
 
 
-def _archive_payload(body, member=None, episode=None):
+def _archive_payload(body, member=None, episode=None, season=None):
     data = body or b""
     payload = {
         "archive_b64": base64.b64encode(data).decode("ascii"),
@@ -1028,6 +1120,8 @@ def _archive_payload(body, member=None, episode=None):
         payload["member"] = member
     else:
         payload["episode"] = episode
+        if season is not None:
+            payload["season"] = season
     return payload
 
 
@@ -1115,10 +1209,25 @@ def _coerce_text(value):
 
 
 def _safe_int(value):
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            parsed = _safe_int(item)
+            if parsed is not None:
+                return parsed
+        return None
     try:
         return int(value)
     except (TypeError, ValueError):
         return None
+
+
+def _non_negative_int(value):
+    parsed = _safe_int(value)
+    if parsed is None or parsed < 0:
+        return None
+    return parsed
 
 
 def _dedupe(values):

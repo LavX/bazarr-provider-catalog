@@ -1479,11 +1479,14 @@ class PrijevodiOnlineProvider:
             with self._opener.open(request, timeout=timeout) as response:
                 return response.status, response.headers, _read_capped(response)
         except urllib.error.HTTPError as error:
+            code, resp_headers = error.code, error.headers
             try:
                 data = _read_capped(error)
             except Exception:
                 data = b""
-            return error.code, error.headers, data
+            finally:
+                error.close()
+            return code, resp_headers, data
 
     def _pace(self, reserve=True):
         now = self._monotonic()
@@ -1740,13 +1743,17 @@ class PrijevodiOnlineProvider:
                 except KeyError:  # pragma: no cover, already gone
                     pass
             domain = str(cookie.get("domain") or COOKIE_DOMAIN)
-            if not domain.lstrip(".").endswith(SITE_DOMAIN):
+            bare_domain = domain.lstrip(".").lower()
+            if bare_domain != SITE_DOMAIN and not bare_domain.endswith("." + SITE_DOMAIN):
                 domain = COOKIE_DOMAIN
             session.jar.set_cookie(_jar_cookie(name, value, domain=domain, path=str(cookie.get("path") or "/")))
 
     def _flaresolverr_transport(self, payload):
         """POST one command to FlareSolverr and return the parsed JSON."""
         endpoint = self._call.flaresolverr_url
+        parsed = urllib.parse.urlsplit(str(endpoint or ""))
+        if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+            raise CloudflareBlockedError("FlareSolverr URL must use http:// or https://")
         timeout_ms = _as_int(payload.get("maxTimeout")) or self._call.flaresolverr_timeout_ms
         request = urllib.request.Request(
             endpoint,
@@ -1758,6 +1765,8 @@ class PrijevodiOnlineProvider:
             with urllib.request.urlopen(request, timeout=timeout_ms / 1000 + SOLVER_TRANSPORT_BUFFER_SECONDS) as response:
                 raw = response.read(MAX_RESPONSE_BYTES)
         except Exception as error:
+            if isinstance(error, urllib.error.HTTPError):
+                error.close()
             raise CloudflareBlockedError(f"FlareSolverr request failed ({type(error).__name__})") from error
         try:
             return json.loads(raw.decode("utf-8"))
@@ -2218,6 +2227,11 @@ class PrijevodiOnlineProvider:
                 raise ServiceUnavailable(_api_changed(f"/translations/{kind}/download"))
             if code == "VALIDATION_ERROR":
                 raise ValueError("Prijevodi-Online rejected the download request as invalid; the provider needs an update")
+            if code == "Tracking/TicketInvalid":
+                raise ServiceUnavailable(
+                    "Prijevodi-Online requires a browser download ticket for this download; "
+                    "direct downloads are currently unavailable"
+                )
             raise _DownloadRefused(status, code, envelope["message"])
         if status in (401, 402, 403):
             raise _DownloadRefused(status)
@@ -2785,7 +2799,11 @@ def _extract_cookies(jar, url, pairs):
 
 def _has_session_cookie(jar):
     return any(
-        cookie.domain.lstrip(".").endswith(SITE_DOMAIN) and not DROPPED_COOKIE_RE.match(cookie.name)
+        (
+            cookie.domain.lstrip(".").lower() == SITE_DOMAIN
+            or cookie.domain.lstrip(".").lower().endswith("." + SITE_DOMAIN)
+        )
+        and not DROPPED_COOKIE_RE.match(cookie.name)
         for cookie in jar
     )
 
@@ -2861,7 +2879,11 @@ def _download_payload(body, payload):
         if member is not None:
             archive["member"] = member
         else:
-            archive["episode"] = payload.get("episode")
+            season = _as_int(payload.get("season"))
+            if season is not None and season >= 0:
+                archive["season"] = season
+            episode = _as_int(payload.get("episode"))
+            archive["episode"] = episode if (episode is not None and episode >= 0) else None
         return archive
     if _json_dict(body) is not None:
         raise ValueError("Prijevodi-Online returned an unexpected JSON answer instead of the subtitle")
@@ -2869,7 +2891,7 @@ def _download_payload(body, payload):
 
 
 def _is_archive_body(body):
-    return _is_rar_archive(body) or zipfile.is_zipfile(io.BytesIO(body or b""))
+    return _is_rar_archive(body) or _is_7z_archive(body) or zipfile.is_zipfile(io.BytesIO(body or b""))
 
 
 def _is_rar_archive(body):
@@ -2879,22 +2901,47 @@ def _is_rar_archive(body):
     )
 
 
-def _subtitle_members(body):
-    if _is_rar_archive(body) or not zipfile.is_zipfile(io.BytesIO(body)):
-        return None
+def _is_7z_archive(body):
+    return bool(body) and body.startswith(b"7z\xbc\xaf\x27\x1c")
+
+
+def _inspect_subtitle_members(body):
+    if _is_rar_archive(body) or _is_7z_archive(body) or not zipfile.is_zipfile(io.BytesIO(body)):
+        return None, []
     with zipfile.ZipFile(io.BytesIO(body)) as archive:
-        return [
-            name
-            for name in archive.namelist()
-            if not name.endswith("/")
-            and _subtitle_extension(name)
-            and not name.rsplit("/", 1)[-1].startswith(".")
-            and not name.startswith("__MACOSX/")
-        ]
+        all_subs = []
+        for name in archive.namelist():
+            norm = name.replace("\\", "/")
+            parts = norm.split("/")
+            base = parts[-1]
+            if (
+                norm.endswith("/")
+                or not _subtitle_extension(base)
+                or base.startswith(".")
+                or any(part.lower() == "__macosx" for part in parts)
+            ):
+                continue
+            all_subs.append(name)
+    non_forced = []
+    excluded_forced = []
+    for name in all_subs:
+        stem = os.path.splitext(name.replace("\\", "/").rsplit("/", 1)[-1])[0]
+        if "forced" in _tokens(stem):
+            excluded_forced.append(name)
+        else:
+            non_forced.append(name)
+    if all_subs and not non_forced:
+        raise ValueError("Prijevodi-Online archive contains only forced subtitles")
+    return non_forced, excluded_forced
+
+
+def _subtitle_members(body):
+    members, _excluded = _inspect_subtitle_members(body)
+    return members
 
 
 def _single_subtitle_member(body):
-    members = _subtitle_members(body)
+    members, _excluded = _inspect_subtitle_members(body)
     if members is not None and len(members) == 1:
         return members[0]
     return None
@@ -2903,12 +2950,17 @@ def _single_subtitle_member(body):
 def _select_release_member(body, payload):
     """Pin the zip member for the requested season and episode, then by release overlap.
 
-    Returns None for rar (not listable here), a single member, an absent
-    episode, or no unique winner, so the host picks by episode instead.
+    Returns None for rar (not listable here), a lone unforced single-member
+    archive, an absent episode, or no unique winner, so the host picks by
+    episode instead. When forced members were filtered out, a single remaining
+    eligible member is pinned after validating episode scope so the host does
+    not receive the unfiltered forced track.
     """
     payload = payload or {}
-    members = _subtitle_members(body)
-    if members is None or len(members) < 2:
+    members, excluded_forced = _inspect_subtitle_members(body)
+    if members is None or not members:
+        return None
+    if len(members) < 2 and not excluded_forced:
         return None
     season = _as_int(payload.get("season"))
     episode = _as_int(payload.get("episode"))
@@ -2917,14 +2969,17 @@ def _select_release_member(body, payload):
         episode_pool = [name for name in members if _member_matches_episode(name, season, episode)]
         if episode_pool:
             # A lone SxxExx match is a confident pin: the host's episode-only
-            # pick is season-blind in a pack that repeats episode numbers.
+            # pick is season-blind in a pack that repeats episode numbers, and
+            # also prevents a filtered forced sibling from leaking to the host.
             if len(episode_pool) == 1:
                 return episode_pool[0]
             pool = episode_pool
+        elif excluded_forced and any(_member_matches_episode(name, season, episode) for name in excluded_forced):
+            raise ValueError("Prijevodi-Online archive contains only forced subtitles for the requested episode")
         elif any(_member_has_episode_marker(name) for name in members):
             return None
-    if len(pool) < 2:
-        return None
+    if len(pool) == 1:
+        return pool[0] if excluded_forced else None
     wanted = set()
     for value in payload.get("releases") or []:
         wanted.update(_tokens(value))

@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "b7247a2c3b47dcdb53646ec15a4f369e29e2290a39795f305df6ec8665fd9df2",
+  "bundle_sha256": "2febec1b355825cafb0747478e5b5289eb2f2fd094ac5681867cf9fb645205e6",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -90,7 +90,7 @@
   "entry_class": "PrijevodiOnlineProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "2697318e207af26c7488267caea1fee3a63df2518b388e1b97175071b5382244"
+    "provider.py": "78570620a92fc0466bfa6c8aa5c16a6b822b1a29755691f104325a0885ac4379"
   },
   "flaresolverr": true,
   "languages": [
@@ -123,5 +123,5 @@
     "episode",
     "movie"
   ],
-  "version": "0.3.3"
+  "version": "0.3.4"
 }

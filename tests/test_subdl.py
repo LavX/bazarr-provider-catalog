@@ -27,13 +27,14 @@ def _load_provider_module():
 
 
 def _route_downloads_through_urlopen(testcase, module):
-    # Byte downloads use their own opener so redirects can be checked. These tests
-    # stub urllib.request.urlopen, so send that opener's requests there as well.
+    # Byte downloads and API calls use their own openers so redirects can be checked.
+    # Tests stub urllib.request.urlopen, so send those openers' requests there as well.
     opener = type("Opener", (), {})()
     opener.open = lambda request, timeout=None: module.urllib.request.urlopen(request, timeout=timeout)
-    patcher = patch.object(module, "_download_opener", lambda: opener)
-    patcher.start()
-    testcase.addCleanup(patcher.stop)
+    for attr in ("_download_opener", "_api_opener"):
+        patcher = patch.object(module, attr, lambda: opener)
+        patcher.start()
+        testcase.addCleanup(patcher.stop)
 
 
 def _subdl_response(*items):
@@ -980,8 +981,10 @@ class _FakeResponse:
     def __init__(self, body):
         self._body = body
 
-    def read(self):
-        return self._body
+    def read(self, size=-1):
+        if size is None or size < 0:
+            return self._body
+        return self._body[:size]
 
     def __enter__(self):
         return self
@@ -1324,12 +1327,13 @@ class SubDLSemanticHTTPErrorTests(unittest.TestCase):
 class SubDLAITranslationSearchTests(unittest.TestCase):
     def setUp(self):
         self.mod = _load_provider_module()
+        _route_downloads_through_urlopen(self, self.mod)
 
     def test_manifest_exposes_opt_in_settings_and_worker_timeout(self):
         manifest = json.loads((PROVIDER_DIR / "provider.json").read_text())
         schema = manifest["config_schema"]["properties"]
 
-        self.assertEqual(manifest["version"], "0.2.9")
+        self.assertEqual(manifest["version"], "0.2.10")
         self.assertIs(schema["ai_translate"]["default"], False)
         self.assertIn("SubDL publishes each translation as a regular subtitle", schema["ai_translate"]["title"])
         self.assertIs(schema["include_ai_translated"]["default"], False)
@@ -2158,6 +2162,7 @@ class _FakeTranslationHTTPResponse:
 class SubDLAITranslationDownloadTests(unittest.TestCase):
     def setUp(self):
         self.mod = _load_provider_module()
+        _route_downloads_through_urlopen(self, self.mod)
         self.provider = self.mod.SubDLProvider()
         self.api_key = "translation-test-secret"
         self.config = {"api_key": self.api_key, "ai_translate": True,
@@ -2778,6 +2783,7 @@ class SubDLAITranslationLifecycleTests(unittest.TestCase):
         self.assertEqual([item["id"] for item in results], ["Movie.fr.srt"])
     def setUp(self):
         self.mod = _load_provider_module()
+        _route_downloads_through_urlopen(self, self.mod)
         self.provider = self.mod.SubDLProvider()
         self.key = "lifecycle-secret-key"
         self.config = {"api_key": self.key, "ai_translate": True,
@@ -4308,6 +4314,7 @@ class SubDLAlternativeTitleTests(unittest.TestCase):
 class SubDLProtocolAndProRegressionTests(unittest.TestCase):
     def setUp(self):
         self.mod = _load_provider_module()
+        _route_downloads_through_urlopen(self, self.mod)
 
     def _assert_valid_candidate(self, candidate, secret=None):
         self.assertIsInstance(candidate, dict)
@@ -4733,6 +4740,69 @@ class SubDLProtocolAndProRegressionTests(unittest.TestCase):
         )
         self.assertEqual(base64.b64decode(srt_result["content_b64"]), raw_srt)
         self.assertEqual(srt_result["format"], "srt")
+
+
+class SubDLHardeningTests(unittest.TestCase):
+    def setUp(self):
+        self.mod = _load_provider_module()
+
+    def test_language_matches_checks_country_alpha2_for_por_and_zho(self):
+        self.assertFalse(
+            self.mod._language_matches([{"alpha3": "por"}], "por", country_alpha2="BR")
+        )
+        self.assertTrue(
+            self.mod._language_matches([{"alpha3": "por", "country_alpha2": "BR"}], "por", country_alpha2="BR")
+        )
+        self.assertTrue(
+            self.mod._language_matches([{"alpha3": "por", "country_alpha2": "PT"}], "por")
+        )
+        self.assertFalse(
+            self.mod._language_matches([{"alpha3": "por", "country_alpha2": "PT"}], "por", country_alpha2="BR")
+        )
+        self.assertFalse(
+            self.mod._language_matches([{"alpha3": "zho"}], "zho", country_alpha2="TW")
+        )
+        self.assertTrue(
+            self.mod._language_matches([{"alpha3": "zho", "country_alpha2": "CN"}], "zho")
+        )
+        self.assertFalse(
+            self.mod._language_matches([{"alpha3": "zho", "country_alpha2": "CN"}], "zho", country_alpha2="TW")
+        )
+        self.assertTrue(
+            self.mod._language_matches([{"alpha3": "zho", "script": "Hans"}], "zho")
+        )
+        self.assertTrue(
+            self.mod._language_matches([{"alpha3": "zho", "script": "Hant"}], "zho", country_alpha2="TW")
+        )
+        self.assertFalse(
+            self.mod._language_matches([{"alpha3": "zho", "script": "Hant"}], "zho")
+        )
+        self.assertTrue(
+            self.mod._language_matches([{"alpha3": "eng", "country_alpha2": "US"}], "eng")
+        )
+
+    def test_api_redirect_handler_blocks_off_host_redirects(self):
+        handler = self.mod._ApiRedirectHandler()
+        req = self.mod.urllib.request.Request("https://api.subdl.com/api/v1/subtitles?api_key=secret")
+        self.assertIsNone(handler.redirect_request(req, None, 302, "Found", {}, "https://evil.example/leak"))
+        self.assertIsNone(handler.redirect_request(req, None, 302, "Found", {}, "http://api.subdl.com/api/v1/subtitles"))
+        ok = handler.redirect_request(req, None, 302, "Found", {}, "https://api.subdl.com/api/v2/subtitles")
+        self.assertIsNotNone(ok)
+
+    def test_zip_excludes_macosx_hidden_forced_and_handles_multi_episode_list(self):
+        archive = _zip_bytes({
+            "__MACOSX/._Movie.srt": b"mac",
+            "dir\\.hidden.srt": b"hid",
+            "Movie.Forced.srt": b"forced",
+            "Movie.srt": b"main",
+        })
+        self.assertEqual(self.mod._select_zip_member(archive, {"kind": "movie"}), "Movie.srt")
+        reqs = self.mod.build_search_requests(
+            {"kind": "episode", "series": "Show", "series_imdb_id": "tt0944947", "season": 1, "episode": [3, 4]},
+            [{"alpha3": "eng"}],
+            "key",
+        )
+        self.assertEqual(reqs[0][1]["episode_number"], 3)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "f588f078a2dde9d062b6621060e9a5315195e6ee54cad52fccf12d18f6684079",
+  "bundle_sha256": "283323ea978ec1b624c1d684e885d3632d993d92fbc3b81461b84799b5b0976d",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -30,7 +30,7 @@
   "entry_class": "RegieLiveProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "1268be0481605f1f1cb41f30ea6009b592875df0be5345dfc43672ed186a2836"
+    "provider.py": "227682558f0341d4d5520e707856001c09a0fdd06e5cde5191fdb8826a28eb07"
   },
   "languages": [
     "ron"
@@ -52,5 +52,5 @@
     "movie",
     "episode"
   ],
-  "version": "0.1.5"
+  "version": "0.1.6"
 }

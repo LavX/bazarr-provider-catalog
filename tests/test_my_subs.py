@@ -459,6 +459,128 @@ class MySubsProviderDownloadTests(unittest.TestCase):
         self.assertEqual(base64.b64decode(result["content_b64"]), SRT_FIXTURE)
         self.assertEqual(result["content_sha256"], hashlib.sha256(SRT_FIXTURE).hexdigest())
 
+    def test_download_omits_encoding_for_non_utf8_bytes(self):
+        provider = self.mod.MySubsProvider()
+        cp1250_body = "1\n00:00:01,000 --> 00:00:02,000\nZażółć gęślą jaźń\n".encode("cp1250")
+        provider._http_get = lambda url, timeout=15, referer=None: cp1250_body
+        result = provider.download(
+            {"download_url": "https://my-subs.co/downloads/token"},
+            language={"alpha3": "pol"},
+            config={},
+        )
+        self.assertNotIn("encoding", result)
+        self.assertEqual(base64.b64decode(result["content_b64"]), cp1250_body)
+
+    def test_download_rejects_html_after_real_url_and_handles_archives(self):
+        import io
+        import zipfile
+
+        provider = self.mod.MySubsProvider()
+        responses = {
+            "https://my-subs.co/downloads/gate": GATE_FIXTURE,
+            "https://my-subs.co/download-277418": b"<!DOCTYPE html><html><body>blocked</body></html>",
+        }
+        provider._http_get = lambda url, timeout=15, referer=None: responses[url]
+        with self.assertRaisesRegex(ValueError, "HTML"):
+            provider.download(
+                {"download_url": "https://my-subs.co/downloads/gate"},
+                language={"alpha3": "eng"},
+                config={},
+            )
+
+        zip_buf = io.BytesIO()
+        with zipfile.ZipFile(zip_buf, "w") as archive:
+            archive.writestr("__MACOSX/._ep.srt", b"junk")
+            archive.writestr("Show.S01E01.forced.srt", b"forced")
+            archive.writestr("Show.S01E01.srt", SRT_FIXTURE)
+        responses["https://my-subs.co/download-277418"] = zip_buf.getvalue()
+        zip_res = provider.download(
+            {"download_url": "https://my-subs.co/downloads/gate", "season": 1, "episode": 1},
+            language={"alpha3": "eng"},
+            config={},
+        )
+        self.assertEqual(zip_res["member"], "Show.S01E01.srt")
+
+        rar_bytes = b"Rar!\x1a\x07\x00" + b"\x00" * 32
+        responses["https://my-subs.co/download-277418"] = rar_bytes
+        rar_res = provider.download(
+            {"download_url": "https://my-subs.co/downloads/gate", "season": 2, "episode": 5},
+            language={"alpha3": "eng"},
+            config={},
+        )
+        self.assertEqual(rar_res["season"], 2)
+        self.assertEqual(rar_res["episode"], 5)
+
+        sevenz_bytes = b"7z\xbc\xaf\x27\x1c" + b"\x00" * 32
+        responses["https://my-subs.co/download-277418"] = sevenz_bytes
+        sevenz_res = provider.download(
+            {"download_url": "https://my-subs.co/downloads/gate", "season": 1, "episode": 3},
+            language={"alpha3": "eng"},
+            config={},
+        )
+        self.assertEqual(sevenz_res["season"], 1)
+        self.assertEqual(sevenz_res["episode"], 3)
+
+    def test_download_rejects_untrusted_urls_and_handles_string_delay_and_forced(self):
+        provider = self.mod.MySubsProvider()
+        with self.assertRaisesRegex(ValueError, "untrusted URL"):
+            provider.download(
+                {"download_url": "https://evil.example/downloads/token"},
+                language={"alpha3": "eng"},
+                config={},
+            )
+        # Forced requests return empty without hitting network.
+        provider._http_get = lambda *a, **kw: self.fail("forced search should not hit network")
+        self.assertEqual(
+            provider.search(
+                {"kind": "movie", "title": "Avatar", "year": 2009},
+                [{"alpha3": "eng", "forced": True}],
+                {"request_delay_ms": "0"},
+            ),
+            [],
+        )
+
+    def test_movie_entries_report_hi_verifiable_false_and_linear_parsing_handles_class_first(self):
+        html_body = (
+            b'<a class="list-group-item" href="/downloads/tok1">'
+            b'<span class="flag-icon flag-icon-gb" title="English"></span>'
+            b"<strong>BluRay</strong>"
+            b'<div class="pull-right"><b>12</b><span class="glyphicon glyphicon-download-alt"></span></div>'
+            b"</a>"
+        )
+        entries = self.mod.parse_subtitle_entries(
+            html_body,
+            page_url="https://my-subs.co/film-versions-1-test-subtitles",
+            media_title="Test Movie",
+        )
+        self.assertEqual(len(entries), 1)
+        self.assertFalse(entries[0]["hearing_impaired_verifiable"])
+        provider = self.mod.MySubsProvider()
+        candidate = provider._result_from_entry({"kind": "movie", "title": "Test Movie"}, entries[0])
+        self.assertFalse(candidate["hearing_impaired_verifiable"])
+
+    def test_multi_episode_list_and_string_delay(self):
+        self.assertEqual(
+            self.mod.build_queries({"kind": "episode", "series": "Chernobyl", "season": 1, "episode": [1, 2]}),
+            ["Chernobyl", "Chernobyl S01E01"],
+        )
+        self.mod._sleep({"request_delay_ms": "0"})
+        self.mod._sleep({"request_delay_ms": "bad"})
+
+    def test_parse_movie_entries_is_linear_on_unclosed_anchor_tags(self):
+        import time
+
+        adversarial = b'<a href="/downloads/1" ' * 3000
+        started = time.monotonic()
+        entries = self.mod._parse_movie_entries(
+            adversarial,
+            page_url="https://my-subs.co/film-versions-1-test-subtitles",
+            media_title="Test Movie",
+        )
+        elapsed = time.monotonic() - started
+        self.assertEqual(entries, [])
+        self.assertLess(elapsed, 0.1)
+
 
 if __name__ == "__main__":
     unittest.main()
