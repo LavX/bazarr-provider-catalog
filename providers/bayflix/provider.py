@@ -12,11 +12,13 @@ import json
 import math
 import os
 import re
+import stat
 import time
 import unicodedata
 import urllib.parse
 import urllib.request
 import zipfile
+import zlib
 
 import ua_generator
 from ua_generator.options import Options
@@ -32,8 +34,10 @@ DOWNLOAD_TIMEOUT_SECONDS = 30
 # 32 MiB by the host, so larger bodies could never be accepted.
 MAX_SEARCH_BYTES = 4 * 1024 * 1024
 MAX_DOWNLOAD_BYTES = 32 * 1024 * 1024
-# Mirror the host's archive member-count limit so oversized ZIPs fail early.
+# Mirror the host's archive limits so oversized or unsafe ZIPs fail early.
 MAX_ARCHIVE_MEMBERS = 5000
+MAX_ARCHIVE_MEMBER_BYTES = 16 * 1024 * 1024
+MAX_ARCHIVE_TOTAL_BYTES = 64 * 1024 * 1024
 SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".vtt", ".sub")
 LANGUAGE_ALPHA3 = "bul"
 LANGUAGE_ALPHA2 = "bg"
@@ -889,6 +893,57 @@ def _is_forced_member(name):
     return os.path.splitext(base)[0].endswith("forced")
 
 
+def _is_safe_archive_member_name(name):
+    if not isinstance(name, str) or not name or "\x00" in name:
+        return False
+    normalized = name.replace("\\", "/")
+    if normalized.startswith("/") or ".." in normalized.split("/"):
+        return False
+    return not (len(normalized) >= 2 and normalized[0].isalpha() and normalized[1] == ":")
+
+
+def _repack_zip_members(bundle, member_names, url):
+    """Build an in-memory ZIP containing only the selected safe members."""
+    for info in bundle.infolist():
+        if stat.S_ISLNK(info.external_attr >> 16):
+            raise ValueError(f"Bayflix download {url} carries a symbolic link member")
+
+    output = io.BytesIO()
+    total_bytes = 0
+    seen = set()
+    with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as filtered:
+        for name in member_names:
+            if name in seen:
+                continue
+            seen.add(name)
+            if not _is_safe_archive_member_name(name):
+                raise ValueError(f"Bayflix download {url} carries an unsafe archive member path")
+            info = bundle.getinfo(name)
+            if info.file_size > MAX_ARCHIVE_MEMBER_BYTES:
+                raise ValueError(f"Bayflix download {url} member exceeds size limit")
+            if total_bytes + info.file_size > MAX_ARCHIVE_TOTAL_BYTES:
+                raise ValueError(f"Bayflix download {url} decompresses past size limit")
+            read_limit = min(MAX_ARCHIVE_MEMBER_BYTES, MAX_ARCHIVE_TOTAL_BYTES - total_bytes)
+            try:
+                with bundle.open(info, "r") as handle:
+                    data = handle.read(read_limit + 1)
+            except (zipfile.BadZipFile, zlib.error, RuntimeError, OSError) as exc:
+                raise ValueError(
+                    f"Bayflix download {url} carries an unreadable archive member"
+                ) from exc
+            if len(data) > MAX_ARCHIVE_MEMBER_BYTES:
+                raise ValueError(f"Bayflix download {url} member exceeds size limit")
+            total_bytes += len(data)
+            if total_bytes > MAX_ARCHIVE_TOTAL_BYTES:
+                raise ValueError(f"Bayflix download {url} decompresses past size limit")
+            filtered.writestr(name, data)
+
+    repacked = output.getvalue()
+    if len(repacked) > MAX_DOWNLOAD_BYTES:
+        raise ValueError(f"Bayflix download {url} repacked archive exceeds size limit")
+    return repacked
+
+
 def _select_release_member(names, payload):
     """Pick the archive member whose release attributes best match the video."""
     payload = payload or {}
@@ -1116,40 +1171,63 @@ class BayflixProvider:
         raise ValueError(f"Bayflix download {url} is not a supported archive or subtitle")
 
     def _build_zip_archive_payload(self, body, url, payload):
-        archive = {
-            "archive_b64": base64.b64encode(body).decode("ascii"),
-            "archive_sha256": hashlib.sha256(body).hexdigest(),
-        }
         with zipfile.ZipFile(io.BytesIO(body)) as bundle:
             member_names = bundle.namelist()
             if len(member_names) > MAX_ARCHIVE_MEMBERS:
                 raise ValueError(f"Bayflix download {url} carries too many members")
             names = [name for name in member_names if _is_subtitle_member(name)]
-        if not names:
-            raise ValueError(f"Bayflix download {url} carries no subtitle member")
+            if not names:
+                raise ValueError(f"Bayflix download {url} carries no subtitle member")
 
-        eligible = [name for name in names if not _is_forced_member(name)]
-        if not eligible:
-            raise ValueError(f"Bayflix download {url} carries no non-forced subtitle member")
+            eligible = []
+            excluded = []
+            for name in names:
+                if _is_forced_member(name):
+                    excluded.append(name)
+                else:
+                    eligible.append(name)
+            if not eligible:
+                raise ValueError(f"Bayflix download {url} carries no non-forced subtitle member")
 
-        if payload.get("kind") == "episode":
-            season = _non_negative_int(payload.get("season"))
-            episode = _non_negative_int(payload.get("episode"))
-            wanted = (season, episode) if season is not None and episode is not None else None
-            if wanted is not None:
-                matched = [
-                    name for name in eligible if _episode_tuple(_member_basename(name)) == wanted
-                ]
-                if matched:
-                    archive["member"] = _select_release_member(matched, payload)
-                    return archive
+            archive_body = body
+            member = None
+            season = None
+            episode = None
+            if payload.get("kind") == "episode":
+                season = _non_negative_int(payload.get("season"))
+                episode = _non_negative_int(payload.get("episode"))
+                wanted = (season, episode) if season is not None and episode is not None else None
+                if wanted is not None:
+                    matched = [
+                        name
+                        for name in eligible
+                        if _episode_tuple(_member_basename(name)) == wanted
+                    ]
+                    if matched:
+                        member = _select_release_member(matched, payload)
+                    elif any(
+                        _episode_tuple(_member_basename(name)) == wanted for name in excluded
+                    ):
+                        raise ValueError(
+                            f"Bayflix download {url} carries no non-forced subtitle member "
+                            f"for S{season:02d}E{episode:02d}"
+                        )
+                if member is None and excluded:
+                    archive_body = _repack_zip_members(bundle, eligible, url)
+            else:
+                member = _select_release_member(eligible, payload)
+
+        archive = {
+            "archive_b64": base64.b64encode(archive_body).decode("ascii"),
+            "archive_sha256": hashlib.sha256(archive_body).hexdigest(),
+        }
+        if member is not None:
+            archive["member"] = member
+        else:
             if season is not None:
                 archive["season"] = season
             if episode is not None:
                 archive["episode"] = episode
-            return archive
-
-        archive["member"] = _select_release_member(eligible, payload)
         return archive
 
     def _http_get(self, url, timeout=HTTP_TIMEOUT_SECONDS, max_bytes=MAX_SEARCH_BYTES):
