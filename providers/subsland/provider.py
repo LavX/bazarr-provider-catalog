@@ -815,10 +815,15 @@ def _is_subtitle_member(name):
 
 
 def _is_forced_member(name):
-    base = str(name or "").replace("\\", "/").rsplit("/", 1)[-1]
-    stem = os.path.splitext(base)[0].lower()
-    tokens = [chunk for chunk in _TOKEN_SPLIT_RE.split(stem) if chunk]
-    return "forced" in tokens
+    normalized = str(name or "").replace("\\", "/")
+    parts = [part for part in normalized.split("/") if part]
+    if not parts:
+        return False
+    segments = [*parts[:-1], os.path.splitext(parts[-1])[0]]
+    return any(
+        "forced" in [chunk for chunk in _TOKEN_SPLIT_RE.split(segment.lower()) if chunk]
+        for segment in segments
+    )
 
 
 def _extract_episode_tags(text):

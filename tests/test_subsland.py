@@ -618,6 +618,31 @@ class SubslandDownloadAndArchiveTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "only forced"):
             provider2.download(self._movie_payload(), {"alpha3": "bul"}, VALID_CONFIG)
 
+        # Directory-level forced markers (including backslash separators) are excluded too.
+        dir_forced = _make_zip(
+            [
+                "Forced/Dune.2021.srt",
+                "Subs\\Forced_BG\\Dune.2021.srt",
+                "Full/Dune.2021.srt",
+            ]
+        )
+        provider3, _ = self._provider_with_download(
+            self.mod.HttpResponse(200, dir_forced, {"Content-Type": "application/zip"})
+        )
+        res3 = provider3.download(self._movie_payload(), {"alpha3": "bul"}, VALID_CONFIG)
+        self.assertEqual(res3["member"], "Full/Dune.2021.srt")
+        sdk_cli._validate_archive_download("subsland", res3)
+
+        dir_forced_only = _make_zip(["Forced/Dune.2021.srt"])
+        provider4, _ = self._provider_with_download(
+            self.mod.HttpResponse(200, dir_forced_only, {"Content-Type": "application/zip"})
+        )
+        with self.assertRaisesRegex(ValueError, "only forced"):
+            provider4.download(self._movie_payload(), {"alpha3": "bul"}, VALID_CONFIG)
+
+        # Non-forced words containing "forced" (e.g. "Enforced") are not false-matched.
+        self.assertFalse(self.mod._is_forced_member("Enforced/Dune.2021.srt"))
+
     def test_episode_validated_before_sole_member_pinning(self):
         # Forced filtering leaves only S01E01 while S01E02 was requested: must NOT pin S01E01!
         mismatched = _make_zip(
