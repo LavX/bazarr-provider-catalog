@@ -20,6 +20,7 @@ download raises a named error only when the user has to act.
 
 import base64
 import contextlib
+import datetime
 import email.message
 import hashlib
 import hmac
@@ -61,6 +62,10 @@ USER_AGENT = (
     "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 BazarrProviderHub"
 )
 ACCEPT_LANGUAGE = "hr-HR,hr;q=0.9,sr;q=0.8,en-US;q=0.7,en;q=0.6"
+FINGERPRINT_HEADER = "X-PO-Fingerprint"
+VISITOR_COOKIE_NAME = "po_visitor"
+MAX_TICKET_CHARS = 4096
+BLOCK_CAUSES = frozenset({"tor", "vpn", "hosting", "downloadRate", "registration", "manual", "other"})
 LOGGER = logging.getLogger("prijevodionline")
 
 API_TIMEOUT_SECONDS = 10
@@ -407,7 +412,7 @@ class _TTLCache:
 class _Session:
     """One identity's cookie jar, User-Agent and permission snapshot."""
 
-    __slots__ = ("digest", "mode", "jar", "user_agent", "snapshot")
+    __slots__ = ("digest", "mode", "jar", "user_agent", "snapshot", "member_id")
 
     def __init__(self, digest, mode, user_agent=USER_AGENT):
         self.digest = digest
@@ -415,6 +420,7 @@ class _Session:
         self.jar = CookieJar()
         self.user_agent = user_agent
         self.snapshot = None
+        self.member_id = None
 
     def __repr__(self):
         return "<Session redacted>"
@@ -445,7 +451,7 @@ class _Identity:
     def account_key(self):
         """The site's member id, so that state about purchases outlives a fresh
         cookie or a switch between the cookie and the password for one account."""
-        member_id = self.snapshot.get("member_id")
+        member_id = self.snapshot.get("member_id") or self.session.member_id
         return ("member", member_id) if member_id else ("digest", self.digest)
 
     @property
@@ -1075,6 +1081,10 @@ def classify_confirm_outcome(status, body, exc=None, headers=None):
     if 200 <= status < 300:
         data = _json_dict(body)
         purchase = data.get("purchase") if isinstance(data, dict) else None
+        if not isinstance(purchase, dict) and isinstance(data, dict):
+            confirmation = data.get("confirmation")
+            if isinstance(confirmation, dict) and confirmation.get("result") == "purchased":
+                purchase = confirmation.get("purchase")
         if isinstance(purchase, dict):
             purchase_id = purchase.get("id")
             cost = purchase.get("tokenCost")
@@ -1102,7 +1112,9 @@ class PrijevodiOnlineProvider:
         # Test seams: every request goes through _send, and the clock and the
         # sleep are instance attributes so TTLs and pacing are testable.
         self._user_agent = _new_user_agent()
+        self._client_id = _client_host_id()
         self._monotonic = time.monotonic
+        self._wall_time = time.time
         self._sleep = time.sleep
         self._opener = urllib.request.build_opener(_NoRedirectHandler())
         clock = lambda: self._monotonic()  # noqa: E731, follows a patched clock
@@ -1352,6 +1364,7 @@ class PrijevodiOnlineProvider:
         self._sessions.pop(session.digest, None)
         session.jar.clear()
         session.snapshot = None
+        session.member_id = None
 
     def _snapshot_fresh(self, session):
         snapshot = session.snapshot
@@ -1360,6 +1373,8 @@ class PrijevodiOnlineProvider:
     def _ensure_snapshot(self, session, force=False):
         if force or not self._snapshot_fresh(session):
             session.snapshot = self._auth_me(session)
+            if session.snapshot.get("member"):
+                session.member_id = session.snapshot.get("member_id")
         return session.snapshot
 
     def _ensure_member(self, session, force=False):
@@ -1533,7 +1548,18 @@ class PrijevodiOnlineProvider:
             reset = rate["reset"] if rate["reset"] is not None else DEFAULT_RETRY_AFTER_SECONDS
             self._rate_reset_at = self._monotonic() + reset
 
-    def _exchange(self, session, method, url, body, accept, timeout, reserve=True):
+    def _exchange(
+        self,
+        session,
+        method,
+        url,
+        body,
+        accept,
+        timeout,
+        reserve=True,
+        extra_headers=None,
+        keep_visitor_cookie=False,
+    ):
         """Pace, stamp the identity's cookies and User-Agent, and send once."""
         self._pace(reserve)
         remaining = self._remaining()
@@ -1549,6 +1575,8 @@ class PrijevodiOnlineProvider:
         if method == "POST":
             headers["Origin"] = SITE_ORIGIN
             headers["Referer"] = SITE_ORIGIN + "/"
+        if extra_headers:
+            headers.update(extra_headers)
         cookie = _cookie_header(session.jar, url)
         if cookie:
             headers["Cookie"] = cookie
@@ -1557,10 +1585,12 @@ class PrijevodiOnlineProvider:
         pairs = _header_pairs(raw_headers)
         header_map = {str(name).lower(): value for name, value in pairs}
         self._record_rate(header_map)
-        # Visitors send no cookies but Cloudflare's own, so only an account
-        # session keeps what the site sets.
+        # Visitors keep only Cloudflare clearance and the site's download
+        # visitor cookie when issuing tickets, never arbitrary session cookies.
         if session.mode != "anonymous":
             _extract_cookies(session.jar, url, pairs)
+        elif keep_visitor_cookie:
+            _extract_visitor_cookies(session.jar, url, pairs)
         return int(status), header_map, data or b""
 
     def _request(
@@ -1574,6 +1604,8 @@ class PrijevodiOnlineProvider:
         timeout=API_TIMEOUT_SECONDS,
         attempts=HTTP_ATTEMPTS,
         solve=True,
+        extra_headers=None,
+        keep_visitor_cookie=False,
     ):
         """Send with bounded retries on transport errors, 5xx and short 429 waits."""
         url = _api_url(path, query)
@@ -1585,7 +1617,16 @@ class PrijevodiOnlineProvider:
         while attempt < attempts:
             attempt += 1
             try:
-                status, headers, raw = self._exchange(session, method, url, body, accept, timeout)
+                status, headers, raw = self._exchange(
+                    session,
+                    method,
+                    url,
+                    body,
+                    accept,
+                    timeout,
+                    extra_headers=extra_headers,
+                    keep_visitor_cookie=keep_visitor_cookie,
+                )
             except _DeadlineExceeded:
                 raise
             except (OSError, http.client.HTTPException) as error:
@@ -2203,36 +2244,207 @@ class PrijevodiOnlineProvider:
                 return classify_access(item, kind, identity.snapshot, ()) == "owned"
         return False
 
-    def _fetch_file(self, session, payload, kind):
-        """GET the file and interpret the answer; raises _DownloadRefused on a refusal."""
+    def _download_fingerprint(self, session):
+        """Stable, deterministic 64-hex SHA-256 fingerprint for download gates.
+
+        Derived from this host and the site's numeric member id (or anonymous)
+        so it never rotates across requests or restarts and never embeds secrets.
+        """
+        snapshot = session.snapshot or {}
+        member_id = snapshot.get("member_id") if snapshot.get("member") else session.member_id
+        subject = f"member:{member_id}" if _is_plain_int(member_id) and member_id > 0 else "anonymous"
+        material = f"bazarr-provider-hub\0prijevodionline\0v1\0{self._client_id}\0{subject}"
+        return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+    def _seconds_until_iso(self, value, default=3 * 3600):
+        target = _parse_iso_timestamp(value)
+        if target is None:
+            return default
+        delta = target - self._wall_time()
+        if delta <= 0:
+            return DEFAULT_RETRY_AFTER_SECONDS
+        return max(1, min(86400, math.ceil(delta)))
+
+    def _raise_download_error_envelope(self, status, raw, route_label):
+        envelope = parse_error(raw)
+        if not envelope:
+            return
+        code = envelope["code"]
+        if code == "Translation/NotFound":
+            raise ValueError("the subtitle was removed from Prijevodi-Online")
+        if code == "Copyright/InfringementNotice":
+            title = envelope["data"].get("title")
+            title = _clean_text(title) if isinstance(title, str) else ""
+            raise DownloadBlocked(
+                "Prijevodi-Online withholds this subtitle after a copyright notice"
+                + (f" ({self._scrub(title, limit=120)})" if title else "")
+            )
+        if code == "NOT_FOUND" and "route not found" in envelope["message"].lower():
+            raise ServiceUnavailable(_api_changed(route_label))
+        if code == "VALIDATION_ERROR":
+            raise ValueError("Prijevodi-Online rejected the download request as invalid; the provider needs an update")
+        if code == "Tracking/TicketInvalid":
+            raise ServiceUnavailable(
+                "Prijevodi-Online requires a valid download ticket for this download; "
+                "direct downloads are currently unavailable"
+            )
+        if code == "Tracking/SiteBlocked":
+            raise ServiceUnavailable("Prijevodi-Online blocked access from this address")
+        if code == "Purchase/MovieCap":
+            wait = self._seconds_until_iso(envelope["data"].get("resetsAt"), default=3 * 3600)
+            raise APIThrottled(
+                "Prijevodi-Online movie download limit reached.",
+                retry_after=wait,
+            )
+        if code == "Purchase/Blocked":
+            raise ServiceUnavailable("Prijevodi-Online blocked downloads for this account")
+        raise _DownloadRefused(status, code, envelope["message"])
+
+    def _format_blocked_refusal(self, reason, refusal):
+        parts = []
+        cause = refusal.get("cause")
+        cause_text = cause.strip() if isinstance(cause, str) else ""
+        if cause_text in BLOCK_CAUSES and cause_text != "other":
+            parts.append(cause_text)
+        if reason == "temporarily_blocked":
+            raw_ends_at = refusal.get("endsAt")
+            ends_at = _clean_text(raw_ends_at)[:40] if isinstance(raw_ends_at, str) else ""
+            if ends_at:
+                parts.append(f"until {ends_at}")
+        raw_message = refusal.get("message")
+        detail = _clean_text(raw_message) if isinstance(raw_message, str) else ""
+        if detail:
+            parts.append(self._scrub(detail, limit=120))
+        suffix = f" ({'; '.join(parts)})" if parts else ""
+        prefix = (
+            "Prijevodi-Online temporarily blocked downloads"
+            if reason == "temporarily_blocked"
+            else "Prijevodi-Online blocked downloads"
+        )
+        return f"{prefix}{suffix}"
+
+    def _raise_ticket_refusal(self, refusal):
+        if not isinstance(refusal, dict):
+            raise ServiceUnavailable(_api_changed("/downloads/ticket"))
+        reason = str(refusal.get("reason") or "").strip()
+        if reason == "cooldown":
+            wait = _parse_retry_after_seconds(refusal.get("retryAfterSeconds"))
+            if wait is None:
+                wait = DEFAULT_RETRY_AFTER_SECONDS
+            raise APIThrottled(
+                f"Prijevodi-Online download cooldown active; wait {wait}s before downloading again",
+                retry_after=wait,
+            )
+        if reason in ("daily_cap", "movie_cap"):
+            wait = self._seconds_until_iso(refusal.get("resetsAt"), default=3 * 3600)
+            hint = "" if refusal.get("signedIn") is True else " Sign in with an account for higher limits."
+            label = "daily" if reason == "daily_cap" else "movie"
+            raise APIThrottled(f"Prijevodi-Online {label} download limit reached.{hint}", retry_after=wait)
+        if reason == "captcha_required":
+            raise ServiceUnavailable("Prijevodi-Online requested a CAPTCHA verification for this download")
+        if reason in ("blocked", "temporarily_blocked"):
+            raise ServiceUnavailable(self._format_blocked_refusal(reason, refusal))
+        if reason == "consent_required":
+            raise ServiceUnavailable("Prijevodi-Online requires download protection consent for this download")
+        if reason == "bulk_not_allowed":
+            raise ValueError("Prijevodi-Online rejected the download ticket as a bulk request")
+        safe_reason = reason if reason and ERROR_CODE_RE.match(reason) else "unknown"
+        raise ServiceUnavailable(f"Prijevodi-Online refused the download ticket ({safe_reason})")
+
+    def _record_ticket_spend(self, identity, payload, kind, tokens_spent):
+        """Record an unexpected token spend reported by POST /api/v1/downloads/ticket."""
+        account_key = identity.account_key
+        ledger_key = (account_key, kind, payload["translation_id"])
+        self._ledger.set(ledger_key, "confirmed", LEDGER_TTL_SECONDS)
+        identity.session.snapshot = None
+        self._translations_cache.drop_where(lambda item: item[1] == identity.digest)
+        noun = "series" if kind == "series" else "movie"
+        self._log(
+            logging.ERROR,
+            "Prijevodi-Online spent %s via download ticket on %s subtitle %d without a purchase confirmation",
+            tokens_text(tokens_spent),
+            noun,
+            payload["translation_id"],
+        )
+        self._overcharged.set(account_key, True, LEDGER_TTL_SECONDS)
+
+    def _parse_ticket_response(self, status, raw):
+        if 300 <= status < 400:
+            raise ServiceUnavailable(_api_changed("/downloads/ticket"))
+        self._raise_download_error_envelope(status, raw, "/downloads/ticket")
+        if status in (401, 402, 403):
+            raise _DownloadRefused(status)
+        if _is_html_body(raw):
+            raise ServiceUnavailable(_api_changed("/downloads/ticket"))
+        if not 200 <= status < 300:
+            raise ValueError(f"Prijevodi-Online download ticket answered HTTP {status}")
+        data = _json_dict(raw)
+        if data is None:
+            raise ServiceUnavailable(_api_changed("/downloads/ticket"))
+        return data.get("download") if isinstance(data.get("download"), dict) else data
+
+    def _request_download_ticket(self, identity, payload, kind):
+        """Request a one-minute single-use download ticket via POST /api/v1/downloads/ticket."""
+        session = identity.session
+        section = "series" if kind == "series" else "movie"
+        status, _headers, raw = self._request(
+            session,
+            "POST",
+            "/downloads/ticket",
+            json_body={"section": section, "translationIds": [payload["translation_id"]]},
+            timeout=API_TIMEOUT_SECONDS,
+            attempts=1,
+            solve=False,
+            extra_headers={FINGERPRINT_HEADER: self._download_fingerprint(session)},
+            keep_visitor_cookie=True,
+        )
+        download_obj = self._parse_ticket_response(status, raw)
+        raw_spent = download_obj.get("tokensSpent")
+        tokens_spent = raw_spent if _is_plain_int(raw_spent) and raw_spent > 0 else 0
+        member_spent = (identity.member or identity.mode != "anonymous") and tokens_spent > 0
+        if member_spent:
+            self._record_ticket_spend(identity, payload, kind, tokens_spent)
+        outcome = download_obj.get("outcome")
+        if outcome == "refused":
+            self._raise_recorded_ticket_refusal(download_obj.get("refusal"), tokens_spent if member_spent else 0)
+        if outcome != "ticket":
+            raise ServiceUnavailable(_api_changed("/downloads/ticket"))
+        ticket_text = _valid_ticket(download_obj.get("ticket"))
+        if not ticket_text:
+            raise ServiceUnavailable(_api_changed("/downloads/ticket"))
+        return ticket_text, tokens_spent
+
+    def _raise_recorded_ticket_refusal(self, refusal, spent_tokens):
+        try:
+            self._raise_ticket_refusal(refusal)
+        except Exception as refusal_exc:
+            if spent_tokens > 0:
+                refusal_exc.args = (
+                    f"Prijevodi-Online spent {tokens_text(spent_tokens)} via download ticket, "
+                    f"then refused the download; Bazarr will not buy this subtitle again. {refusal_exc}",
+                )
+            raise
+
+    def _fetch_file(self, session, payload, kind, ticket):
+        """GET the file with a download ticket; raises _DownloadRefused on a refusal."""
         route = f"/translations/{kind}/{payload['translation_id']}/download"
+        fingerprint = self._download_fingerprint(session)
+        # Tickets are single-use: do not replay the same ticket after a 5xx or
+        # dropped connection, or a consumed ticket turns a transient error into
+        # Tracking/TicketInvalid.
         status, headers, raw = self._request(
-            session, "GET", route, accept="*/*", timeout=DOWNLOAD_TIMEOUT_SECONDS
+            session,
+            "GET",
+            route,
+            query={"ticket": ticket},
+            accept="*/*",
+            timeout=DOWNLOAD_TIMEOUT_SECONDS,
+            attempts=1,
+            extra_headers={FINGERPRINT_HEADER: fingerprint},
         )
         if 300 <= status < 400:
             raise ServiceUnavailable(_api_changed(f"/translations/{kind}/download"))
-        envelope = parse_error(raw)
-        if envelope:
-            code = envelope["code"]
-            if code == "Translation/NotFound":
-                raise ValueError("the subtitle was removed from Prijevodi-Online")
-            if code == "Copyright/InfringementNotice":
-                title = envelope["data"].get("title")
-                title = _clean_text(title) if isinstance(title, str) else ""
-                raise DownloadBlocked(
-                    "Prijevodi-Online withholds this subtitle after a copyright notice"
-                    + (f" ({self._scrub(title, limit=120)})" if title else "")
-                )
-            if code == "NOT_FOUND" and "route not found" in envelope["message"].lower():
-                raise ServiceUnavailable(_api_changed(f"/translations/{kind}/download"))
-            if code == "VALIDATION_ERROR":
-                raise ValueError("Prijevodi-Online rejected the download request as invalid; the provider needs an update")
-            if code == "Tracking/TicketInvalid":
-                raise ServiceUnavailable(
-                    "Prijevodi-Online requires a browser download ticket for this download; "
-                    "direct downloads are currently unavailable"
-                )
-            raise _DownloadRefused(status, code, envelope["message"])
+        self._raise_download_error_envelope(status, raw, f"/translations/{kind}/download")
         if status in (401, 402, 403):
             raise _DownloadRefused(status)
         if _is_html_body(raw):
@@ -2243,7 +2455,8 @@ class PrijevodiOnlineProvider:
 
     def _download_anonymous(self, identity, payload, kind):
         try:
-            return self._fetch_file(identity.session, payload, kind)
+            ticket, _spent = self._request_download_ticket(identity, payload, kind)
+            return self._fetch_file(identity.session, payload, kind, ticket)
         except _DownloadRefused as refusal:
             if refusal.html:
                 # The app shell where a file belongs is a changed route, not a
@@ -2261,32 +2474,60 @@ class PrijevodiOnlineProvider:
                 raise AccountLoginFailed(_login_message(identity.failure)) from None
             raise AccountRequired(ANONYMOUS_REFUSED_MESSAGE) from None
 
+    def _handle_member_refusal(self, identity, payload, config, refusal, effective_purchased):
+        if refusal.status in (401, 403) or (refusal.code or "").startswith("Auth/"):
+            self._after_auth_refusal(identity, config, refusal.message)
+        asks_tokens = refusal.status == 402 or (refusal.code or "").startswith("Tokens/")
+        if asks_tokens and payload["access"] == "owned" and not effective_purchased:
+            # Listed as bought, yet the site wants tokens. Owned items are
+            # never bought, so this is refused rather than quoted.
+            raise PaidDownloadRefused(
+                "Prijevodi-Online listed this subtitle as bought, but asked for tokens to download it; "
+                "nothing was spent. Check Purchases on prijevodi-online.org"
+            ) from None
+        if refusal.status == 402 and effective_purchased:
+            raise ValueError(
+                "Prijevodi-Online: the purchase went through, but the site then asked for tokens "
+                "to download it; try the download again later. Bazarr will not buy this subtitle again"
+            ) from None
+        if refusal.code == "Tokens/InsufficientBalance" and not effective_purchased:
+            identity.session.snapshot = None
+            raise InsufficientTokens(
+                "Prijevodi-Online: the account does not have enough tokens; nothing was spent"
+            ) from None
+        if refusal.status == 402:
+            raise PaidDownloadRefused(
+                "Prijevodi-Online asks for tokens for this subtitle; nothing was spent"
+            ) from None
+        if refusal.html:
+            raise ValueError("Prijevodi-Online returned a web page instead of the subtitle") from None
+        raise ValueError(
+            f"Prijevodi-Online refused the download ({refusal.code or 'HTTP ' + str(refusal.status)})"
+        ) from None
+
     def _download_member(self, identity, payload, kind, config, purchased=False):
+        ticket_spent = 0
         try:
-            return self._fetch_file(identity.session, payload, kind)
-        except _DownloadRefused as refusal:
-            if refusal.status in (401, 403) or (refusal.code or "").startswith("Auth/"):
-                self._after_auth_refusal(identity, config, refusal.message)
-            asks_tokens = refusal.status == 402 or (refusal.code or "").startswith("Tokens/")
-            if asks_tokens and payload["access"] == "owned" and not purchased:
-                # Listed as bought, yet the site wants tokens. Owned items are
-                # never bought, so this is refused rather than quoted.
-                raise PaidDownloadRefused(
-                    "Prijevodi-Online listed this subtitle as bought, but asked for tokens to download it; "
-                    "nothing was spent. Check Purchases on prijevodi-online.org"
-                ) from None
-            if refusal.status == 402 and purchased:
-                raise ValueError(
-                    "Prijevodi-Online: the purchase went through, but the site then asked for tokens "
-                    "to download it; try the download again later. Bazarr will not buy this subtitle again"
-                ) from None
-            if refusal.status == 402:
-                raise PaidDownloadRefused(
-                    "Prijevodi-Online asks for tokens for this subtitle; nothing was spent"
-                ) from None
-            if refusal.html:
-                raise ValueError("Prijevodi-Online returned a web page instead of the subtitle") from None
-            raise ValueError(f"Prijevodi-Online refused the download ({refusal.code or 'HTTP ' + str(refusal.status)})") from None
+            try:
+                ticket, ticket_spent = self._request_download_ticket(identity, payload, kind)
+                return self._fetch_file(identity.session, payload, kind, ticket)
+            except _DownloadRefused as refusal:
+                self._handle_member_refusal(identity, payload, config, refusal, purchased or ticket_spent > 0)
+        except _SessionRenewed:
+            raise
+        except Exception as failure:
+            text = str(failure)
+            if (
+                ticket_spent > 0
+                and not purchased
+                and "via download ticket" not in text
+                and "purchase went through" not in text
+            ):
+                failure.args = (
+                    f"Prijevodi-Online spent {tokens_text(ticket_spent)} via download ticket, "
+                    f"but the download failed; try it again later. Bazarr will not buy this subtitle again. {text}",
+                )
+            raise
 
     def _after_auth_refusal(self, identity, config, message):
         """One re-check after a 401/403 on an account call. Always raises.
@@ -2486,8 +2727,14 @@ class PrijevodiOnlineProvider:
             # Outside the retry loop and never through FlareSolverr: a
             # confirmation is sent once and never replayed.
             status, headers, raw = self._exchange(
-                session, "POST", API_ROOT + "/purchases/confirm",
-                json.dumps({"token": token}).encode("utf-8"), "application/json", timeout, reserve=False,
+                session,
+                "POST",
+                API_ROOT + "/purchases/confirm",
+                json.dumps({"token": token}).encode("utf-8"),
+                "application/json",
+                timeout,
+                reserve=False,
+                extra_headers={FINGERPRINT_HEADER: self._download_fingerprint(session)},
             )
         except Exception as caught:  # classified below, never retried
             error = caught
@@ -2795,6 +3042,61 @@ def _extract_cookies(jar, url, pairs):
             message[name] = value
     if message.keys():
         jar.extract_cookies(_CookieResponse(message), urllib.request.Request(url))
+
+
+def _extract_visitor_cookies(jar, url, pairs):
+    temp = CookieJar()
+    _extract_cookies(temp, url, pairs)
+    for cookie in temp:
+        bare_domain = cookie.domain.lstrip(".").lower()
+        if cookie.name == VISITOR_COOKIE_NAME and (
+            bare_domain == SITE_DOMAIN or bare_domain.endswith("." + SITE_DOMAIN)
+        ):
+            jar.set_cookie(cookie)
+
+
+def _client_host_id():
+    try:
+        host = socket.gethostname()
+    except OSError:
+        host = ""
+    return str(host or "").strip() or "default"
+
+
+def _valid_ticket(value):
+    text = value.strip() if isinstance(value, str) else ""
+    if not text or len(text) > MAX_TICKET_CHARS or any(not (0x21 <= ord(ch) <= 0x7E) for ch in text):
+        return None
+    return text
+
+
+def _parse_retry_after_seconds(value):
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        seconds = float(value.strip()) if isinstance(value, str) else float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(seconds) or seconds <= 0:
+        return None
+    return max(1, min(86400, math.ceil(seconds)))
+
+
+def _parse_iso_timestamp(value):
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text or len(text) > 64:
+        return None
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+    return parsed.timestamp()
 
 
 def _has_session_cookie(jar):
