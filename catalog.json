@@ -7135,7 +7135,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "3c6423414727f7f09a9197c28b1880dab1ac4dcf3d1535c9e479b6b2baafb227",
+        "bundle_sha256": "ece5c49b7c2cf1aec25f0d7e070fceceb0f175d9cc67cba6f2ffed5fa2d77a0b",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -7175,7 +7175,7 @@
         "entry_class": "SubslandProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "7cbd0a0455f398713245ffb6f124f2288380e2eeb7db57d4f6b11b6bbca001e9"
+          "provider.py": "a73d51f21ec7b5509d9e64549957b6f660a639a78a7d3c5b97b138ec5b8f3360"
         },
         "languages": [
           "bul",

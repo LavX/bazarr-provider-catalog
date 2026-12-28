@@ -895,12 +895,29 @@ def _build_zip_archive_payload(body, payload, want_forced=False):
                 if not _is_safe_member_name(info.filename):
                     raise ValueError("subsland archive contains an unsafe member path")
 
-            sub_members = [
+            idx_stems = {
+                info.filename.replace("\\", "/").lower()[:-4]
+                for info in infos
+                if not info.is_dir()
+                and not info.filename.endswith(("/", "\\"))
+                and not _is_hidden_or_macos_member(info.filename)
+                and info.filename.lower().endswith(".idx")
+            }
+
+            raw_sub_members = [
                 info.filename
                 for info in infos
                 if not info.is_dir()
                 and not info.filename.endswith(("/", "\\"))
                 and _is_subtitle_member(info.filename)
+            ]
+            sub_members = [
+                name
+                for name in raw_sub_members
+                if not (
+                    name.lower().endswith(".sub")
+                    and name.replace("\\", "/").lower()[:-4] in idx_stems
+                )
             ]
             if not sub_members:
                 raise ValueError("subsland archive contains no supported subtitle files")
@@ -913,7 +930,7 @@ def _build_zip_archive_payload(body, payload, want_forced=False):
                 eligible = [name for name in sub_members if not _is_forced_member(name)]
                 if not eligible:
                     raise ValueError("subsland archive contains only forced subtitles")
-            had_filtered = len(eligible) < len(sub_members)
+            had_filtered = (len(eligible) < len(sub_members)) or (len(sub_members) < len(raw_sub_members))
 
             release_tokens = _release_tokens(payload.get("release_info"))
             archive_body = body
@@ -924,7 +941,15 @@ def _build_zip_archive_payload(body, payload, want_forced=False):
 
             if is_episode:
                 member, archive_body = _choose_episode_zip_member(
-                    bundle, body, sub_members, eligible, had_filtered, season, episode, release_tokens
+                    bundle,
+                    body,
+                    sub_members,
+                    eligible,
+                    had_filtered,
+                    season,
+                    episode,
+                    release_tokens,
+                    want_forced=want_forced,
                 )
             else:
                 member = _select_best_member(eligible, release_tokens)
@@ -948,7 +973,17 @@ def _matches_requested_episode(tags, season, episode):
     return False
 
 
-def _choose_episode_zip_member(bundle, raw_body, all_members, eligible, had_filtered, season, episode, release_tokens):
+def _choose_episode_zip_member(
+    bundle,
+    raw_body,
+    all_members,
+    eligible,
+    had_filtered,
+    season,
+    episode,
+    release_tokens,
+    want_forced=False,
+):
     """Validate episode membership before pinning any sole remaining ZIP member."""
     if season is not None or episode is not None:
         matched = [
@@ -964,7 +999,8 @@ def _choose_episode_zip_member(bundle, raw_body, all_members, eligible, had_filt
 
         if any(_member_episode_tags(name) for name in all_members):
             if had_filtered:
-                raise ValueError("subsland archive contains no non-forced subtitle for requested episode")
+                label = "forced" if want_forced else "non-forced"
+                raise ValueError(f"subsland archive contains no {label} subtitle for requested episode")
             return None, raw_body
 
     if len(eligible) == 1 and (not any(_member_episode_tags(name) for name in all_members)):

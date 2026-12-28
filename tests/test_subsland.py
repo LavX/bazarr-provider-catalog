@@ -663,6 +663,61 @@ class SubslandDownloadAndArchiveTests(unittest.TestCase):
         res4 = provider4.download(self._episode_payload(season=1, episode=2), {"alpha3": "bul"}, VALID_CONFIG)
         self.assertEqual(res4["member"], "Season1_S01E02/Show.S01E02.srt")
 
+        # Forced-requested mismatch reports "no forced subtitle" accurately.
+        forced_mismatch = _make_zip(
+            {
+                "Show.S01E01.forced.srt": b"wrong ep forced",
+                "Show.S01E02.srt": SRT_BODY,
+            }
+        )
+        provider5, _ = self._provider_with_download(
+            self.mod.HttpResponse(200, forced_mismatch, {"Content-Type": "application/zip"})
+        )
+        with self.assertRaisesRegex(ValueError, "no forced subtitle for requested episode"):
+            provider5.download(
+                self._episode_payload(season=1, episode=2),
+                {"alpha3": "bul", "forced": True},
+                VALID_CONFIG,
+            )
+
+    def test_zip_excludes_paired_vobsub_sub_idx_but_allows_standalone_text_sub(self):
+        # Paired .sub + .idx is binary VobSub and must be skipped in favor of .srt.
+        paired_with_srt = _make_zip(
+            {
+                "Dune.2021.idx": b"# VobSub index file, v7\n",
+                "Dune.2021.sub": b"\x00\x00\x01\xba\x44\x00",
+                "Dune.2021.srt": SRT_BODY,
+            }
+        )
+        provider, _ = self._provider_with_download(
+            self.mod.HttpResponse(200, paired_with_srt, {"Content-Type": "application/zip"})
+        )
+        res = provider.download(self._movie_payload(), {"alpha3": "bul"}, VALID_CONFIG)
+        self.assertEqual(res["member"], "Dune.2021.srt")
+        sdk_cli._validate_archive_download("subsland", res)
+
+        # Case-insensitive paired VobSub only (with subdirectories / backslashes) is rejected.
+        vobsub_only = _make_zip(
+            {
+                "Subs\\Dune.2021.IDX": b"# VobSub index file, v7\n",
+                "Subs/Dune.2021.sub": b"\x00\x00\x01\xba\x44\x00",
+            }
+        )
+        provider2, _ = self._provider_with_download(
+            self.mod.HttpResponse(200, vobsub_only, {"Content-Type": "application/zip"})
+        )
+        with self.assertRaisesRegex(ValueError, "no supported subtitle files"):
+            provider2.download(self._movie_payload(), {"alpha3": "bul"}, VALID_CONFIG)
+
+        # Standalone text MicroDVD .sub without a matching .idx is still accepted.
+        microdvd = _make_zip({"Dune.2021.sub": b"{1}{50}Hello\r\n"})
+        provider3, _ = self._provider_with_download(
+            self.mod.HttpResponse(200, microdvd, {"Content-Type": "application/zip"})
+        )
+        res3 = provider3.download(self._movie_payload(), {"alpha3": "bul"}, VALID_CONFIG)
+        self.assertEqual(res3["member"], "Dune.2021.sub")
+        sdk_cli._validate_archive_download("subsland", res3)
+
     def test_rar_and_7z_and_non_negative_season_episode(self):
         for label, raw in (
             ("rar4", b"Rar!\x1a\x07\x00" + b"\x00" * 32),
