@@ -1536,6 +1536,34 @@ class Subs4FreeFlareSolverrAndParsingTests(unittest.TestCase):
         )
         self.assertIn("title", alt_matches)
 
+        # 4. Non-integer or boolean video year with page_year must not raise ValueError
+        for bad_year in ("1999-ish", "unknown", True, False):
+            with self.subTest(bad_year=bad_year):
+                bad_matches = self.mod.derive_matches(
+                    {"kind": "movie", "title": "Dune", "year": bad_year},
+                    rows[0],
+                )
+                self.assertIn("title", bad_matches)
+                self.assertNotIn("year", bad_matches)
+
+        # 5. Boolean flaresolverr_timeout_ms falls back to DEFAULT instead of coercing to int(True)==1
+        self.assertEqual(
+            self.mod._flaresolverr_timeout_ms({"flaresolverr_timeout_ms": True}),
+            self.mod.DEFAULT_FLARESOLVERR_TIMEOUT_MS,
+        )
+        self.assertEqual(
+            self.mod._flaresolverr_timeout_ms({"flaresolverr_timeout_ms": False}),
+            self.mod.DEFAULT_FLARESOLVERR_TIMEOUT_MS,
+        )
+        self.assertEqual(
+            self.mod._flaresolverr_timeout_ms({"flaresolverr_timeout_ms": "bad"}),
+            self.mod.DEFAULT_FLARESOLVERR_TIMEOUT_MS,
+        )
+        self.assertEqual(
+            self.mod._flaresolverr_timeout_ms({"flaresolverr_timeout_ms": 15000}),
+            15000,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

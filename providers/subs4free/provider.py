@@ -388,6 +388,15 @@ def _is_html_body(body):
     )
 
 
+def _parse_int(value):
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def derive_matches(video, item):
     video = video or {}
     release = item.get("release_info") if isinstance(item, dict) else item
@@ -406,7 +415,12 @@ def derive_matches(video, item):
             matches.append("title")
             break
     year = video.get("year")
-    if year and (str(year) in release_tokens or (page_year is not None and int(page_year) == int(year))):
+    parsed_year = _parse_int(year)
+    parsed_page_year = _parse_int(page_year)
+    if year and not isinstance(year, bool) and (
+        str(year) in release_tokens
+        or (parsed_year is not None and parsed_page_year is not None and parsed_page_year == parsed_year)
+    ):
         matches.append("year")
     if _coerce_text(video.get("resolution")) and _normalize(video.get("resolution")) in release_tokens:
         matches.append("resolution")
@@ -620,10 +634,9 @@ def _flaresolverr_url(config):
 
 
 def _flaresolverr_timeout_ms(config):
-    try:
-        raw = int((config or {}).get("flaresolverr_timeout_ms") or DEFAULT_FLARESOLVERR_TIMEOUT_MS)
-    except (TypeError, ValueError):
-        raw = DEFAULT_FLARESOLVERR_TIMEOUT_MS
+    value = (config or {}).get("flaresolverr_timeout_ms")
+    parsed = _parse_int(value)
+    raw = parsed if parsed else DEFAULT_FLARESOLVERR_TIMEOUT_MS
     return min(max(raw, MIN_FLARESOLVERR_TIMEOUT_MS), MAX_FLARESOLVERR_TIMEOUT_MS)
 
 
