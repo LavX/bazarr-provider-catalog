@@ -737,6 +737,18 @@ class OpenSubtitlesComProvider:
         body = self._http_get_bytes(link, {"User-Agent": USER_AGENT}, timeout=HTTP_TIMEOUT_SECONDS)
         return _download_payload(body, payload, link)
 
+    def select_archive_member(self, provider_payload, language, members, config):
+        """Select the archive member for host-listed RAR/7z archives."""
+        del config
+        payload = dict(provider_payload or {})
+        if isinstance(language, dict) and language and not payload.get("language"):
+            payload["language"] = language
+        try:
+            member = _select_archive_member_from_entries(members or [], payload)
+        except ValueError:
+            return {"member": None, "decision": "reject"}
+        return {"member": member, "decision": "pin"}
+
     def _ensure_login(self, config):
         if self.token and (time.time() - self.token_started) < TOKEN_TTL_SECONDS:
             return
@@ -1183,6 +1195,9 @@ def _episode_targets(payload):
     wanted_e = _non_negative_int(payload.get("episode"))
     if wanted_e is not None and (wanted_s, wanted_e) not in targets:
         targets.append((wanted_s, wanted_e))
+    abs_e = _positive_int(payload.get("absolute_episode"))
+    if abs_e is not None and (1, abs_e) not in targets:
+        targets.append((1, abs_e))
     return targets
 
 
@@ -1227,18 +1242,15 @@ def _download_payload(body, payload, link):
             "member": member,
         }
     if _is_rar_archive(body) or _is_7z_archive(body):
-        # rar/7z cannot be listed cheaply with stdlib, so let the host pick by episode.
-        resolved_season = _non_negative_int(payload.get("resolved_season"))
-        resolved_episode = _non_negative_int(payload.get("resolved_episode"))
-        if resolved_episode is not None:
-            season = resolved_season
-            episode = resolved_episode
-        else:
-            season = _non_negative_int(payload.get("season"))
-            episode = _non_negative_int(payload.get("episode"))
+        # rar/7z cannot be listed with stdlib; ask the host to list members and
+        # call select_archive_member so forced filtering and both resolved and
+        # seasonal episode targets behave identically to ZIP archives.
+        season = _non_negative_int(payload.get("season"))
+        episode = _non_negative_int(payload.get("episode"))
         return {
             "archive_b64": base64.b64encode(body).decode("ascii"),
             "archive_sha256": hashlib.sha256(body).hexdigest(),
+            "select_member": True,
             "season": season,
             "episode": episode,
         }
@@ -1247,16 +1259,16 @@ def _download_payload(body, payload, link):
     return _content_payload(_normalize_line_endings(body), DOWNLOAD_SUB_FORMAT or _format_from_filename(link))
 
 
-def _select_zip_member(body, payload=None):
+def _select_archive_member_from_entries(entries, payload=None):
     payload = payload or {}
     lang_info = payload.get("language")
     wants_forced = bool(lang_info.get("forced")) if isinstance(lang_info, dict) else bool(payload.get("forced"))
     targets = _episode_targets(payload)
-    with zipfile.ZipFile(io.BytesIO(body)) as archive:
-        entries = archive.namelist()
     names = []
     for entry in entries:
-        clean = str(entry or "").replace("\\", "/")
+        if not isinstance(entry, str):
+            continue
+        clean = entry.replace("\\", "/")
         if not clean or clean.endswith("/") or not _subtitle_extension(clean):
             continue
         if any(s == "__MACOSX" or s.startswith(".") for s in clean.split("/") if s):
@@ -1280,6 +1292,12 @@ def _select_zip_member(body, payload=None):
             raise ValueError("opensubtitlescom archive does not match requested episode")
     names.sort(key=lambda name: (not name.lower().endswith(".srt"), len(name), name.lower()))
     return names[0]
+
+
+def _select_zip_member(body, payload=None):
+    with zipfile.ZipFile(io.BytesIO(body)) as archive:
+        entries = archive.namelist()
+    return _select_archive_member_from_entries(entries, payload)
 
 
 def _is_rar_archive(body):

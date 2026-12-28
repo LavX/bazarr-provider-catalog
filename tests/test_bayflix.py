@@ -776,6 +776,64 @@ class DownloadTests(BayflixTestCase):
         )
         self.assertEqual(enforced_res["member"], "Enforced/Show.S01E01.srt")
 
+    def test_movie_zip_rejects_multipart_disc_sets_and_keeps_single_releases(self):
+        srt = b"1\n00:00:01,000 --> 00:00:02,000\nLine\n"
+        cd_pair = _zip_bytes({"Movie.CD1.srt": srt, "Movie.CD2.srt": srt})
+        disc_pair = _zip_bytes({"Movie.Disc1.srt": srt, "Movie.Disc2.srt": srt})
+        part_pair = _zip_bytes({"Movie.Part.1.srt": srt, "Movie.Part.2.srt": srt})
+        dir_cd_pair = _zip_bytes({"CD1/Movie.srt": srt, "CD2/Movie.srt": srt})
+        mixed_zip = _zip_bytes(
+            {
+                "Movie.DVDRip.CD1.srt": srt,
+                "Movie.DVDRip.CD2.srt": srt,
+                "Movie.1080p.BluRay.srt": srt,
+            }
+        )
+        sequel_part_two = _zip_bytes(
+            {
+                "Dune.Part.2.2024.1080p.WEB-DL.srt": srt,
+                "Dune.Part.2.2024.1080p.BluRay.srt": srt,
+            }
+        )
+        provider, _ = self._provider_with_stub(
+            {
+                "https://bayflix.sb/api/subtitles/download/cd-pair": cd_pair,
+                "https://bayflix.sb/api/subtitles/download/disc-pair": disc_pair,
+                "https://bayflix.sb/api/subtitles/download/part-pair": part_pair,
+                "https://bayflix.sb/api/subtitles/download/dir-cd-pair": dir_cd_pair,
+                "https://bayflix.sb/api/subtitles/download/mixed": mixed_zip,
+                "https://bayflix.sb/api/subtitles/download/part-two": sequel_part_two,
+            }
+        )
+
+        for file_id in ("cd-pair", "disc-pair", "part-pair", "dir-cd-pair"):
+            with self.subTest(rejected=file_id):
+                with self.assertRaisesRegex(ValueError, "multipart"):
+                    provider.download(
+                        {"provider": "bayflix", "file_id": file_id, "kind": "movie"},
+                        {"alpha3": "bul"},
+                        {},
+                    )
+
+        mixed_res = provider.download(
+            {"provider": "bayflix", "file_id": "mixed", "kind": "movie"},
+            {"alpha3": "bul"},
+            {},
+        )
+        self.assertEqual(mixed_res["member"], "Movie.1080p.BluRay.srt")
+
+        sequel_res = provider.download(
+            {
+                "provider": "bayflix",
+                "file_id": "part-two",
+                "kind": "movie",
+                "video": {"source": "Blu-ray"},
+            },
+            {"alpha3": "bul"},
+            {},
+        )
+        self.assertEqual(sequel_res["member"], "Dune.Part.2.2024.1080p.BluRay.srt")
+
     def test_rejects_bad_payloads_and_invalid_responses(self):
         url = "https://bayflix.sb/api/subtitles/download/bad-1"
         forced_only_zip = _zip_bytes({"Dune.2021.forced.srt": b"1\n00:00:01,000 --> 00:00:02,000\nHi\n"})

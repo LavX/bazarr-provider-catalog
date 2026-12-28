@@ -2098,14 +2098,72 @@ class OpenSubtitlesComTmdbAndAlternativeTitleTests(unittest.TestCase):
             payload,
             "https://dl.opensubtitles.com/reborn.rar",
         )
-        self.assertEqual(rar_res["season"], 1)
-        self.assertEqual(rar_res["episode"], 102)
+        self.assertTrue(rar_res["select_member"])
+        self.assertEqual(rar_res["season"], 5)
+        self.assertEqual(rar_res["episode"], 1)
+
+        seven_z_res = self.mod._download_payload(
+            b"7z\xbc\xaf\x27\x1c\x00\x04x",
+            payload,
+            "https://dl.opensubtitles.com/reborn.7z",
+        )
+        self.assertTrue(seven_z_res["select_member"])
+        self.assertEqual(seven_z_res["season"], 5)
+        self.assertEqual(seven_z_res["episode"], 1)
+
+        # Host select_archive_member callback matches either resolved (S01E102) or seasonal (S05E01).
+        self.assertEqual(
+            provider.select_archive_member(
+                payload,
+                {"alpha3": "eng", "forced": False},
+                ["Reborn.S01E101.en.srt", "Reborn.S01E102.en.srt"],
+                {},
+            ),
+            {"member": "Reborn.S01E102.en.srt", "decision": "pin"},
+        )
+        self.assertEqual(
+            provider.select_archive_member(
+                payload,
+                {"alpha3": "eng", "forced": False},
+                ["Reborn.S05E01.en.srt", "Reborn.S05E02.en.srt"],
+                {},
+            ),
+            {"member": "Reborn.S05E01.en.srt", "decision": "pin"},
+        )
+        self.assertEqual(
+            provider.select_archive_member(
+                payload,
+                {"alpha3": "eng", "forced": False},
+                ["Reborn.S01E01.en.srt", "Reborn.S01E103.en.srt"],
+                {},
+            ),
+            {"member": None, "decision": "reject"},
+        )
+        self.assertEqual(
+            provider.select_archive_member(
+                payload,
+                {"alpha3": "eng", "forced": False},
+                ["Reborn.S01E102.forced.en.srt"],
+                {},
+            ),
+            {"member": None, "decision": "reject"},
+        )
+        self.assertEqual(
+            provider.select_archive_member(
+                {"season": 5, "episode": 1, "absolute_episode": 102},
+                {"alpha3": "eng", "forced": True},
+                ["Reborn.S01E102.forced.en.srt"],
+                {},
+            ),
+            {"member": "Reborn.S01E102.forced.en.srt", "decision": "pin"},
+        )
 
         negative_resolved = self.mod._download_payload(
             b"Rar!\x1a\x07\x00x",
             {"season": 5, "episode": 1, "resolved_season": -1, "resolved_episode": -2},
             "https://dl.opensubtitles.com/reborn.rar",
         )
+        self.assertTrue(negative_resolved["select_member"])
         self.assertEqual(negative_resolved["season"], 5)
         self.assertEqual(negative_resolved["episode"], 1)
 
