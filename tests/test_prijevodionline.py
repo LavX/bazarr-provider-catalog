@@ -3006,6 +3006,24 @@ class TicketAndHardeningTests(ProviderTestCase):
         ).encode("utf-8")
         self.assertEqual(self.mod.classify_confirm_outcome(200, wrapped_confirm), ("bought", {"id": 888, "tokenCost": 2}))
 
+    def test_ticketed_download_never_replays_single_use_ticket_on_transient_failure(self):
+        route = API + "/translations/series/120299/download"
+        consumed_err = api_error(403, "Tracking/TicketInvalid", "Download ticket refused: used")
+        for first_failure, expected_detail in (
+            ((502, {}, b"bad gateway"), "HTTP 502"),
+            (ConnectionResetError("connection reset"), "ConnectionResetError"),
+        ):
+            site = anonymous_site()
+            site.on("GET", route, first_failure, consumed_err)
+            provider = self.provider(site)
+            with self.assertRaises(self.mod.ServiceUnavailable) as caught:
+                provider.download(self.payload(access="free", list_price=0), HRV, {})
+            self.assertIn(expected_detail, str(caught.exception))
+            self.assertNotIn("download ticket", str(caught.exception))
+            self.assertEqual(site.count("POST", API + "/downloads/ticket"), 1)
+            self.assertEqual(site.count("GET", route), 1)
+            self.assertEqual(self.clock.sleeps, [])
+
     def test_flaresolverr_scheme_and_cookie_domain_hardening(self):
         provider = self.mod.PrijevodiOnlineProvider()
         provider._call = type(

@@ -2429,6 +2429,9 @@ class PrijevodiOnlineProvider:
         """GET the file with a download ticket; raises _DownloadRefused on a refusal."""
         route = f"/translations/{kind}/{payload['translation_id']}/download"
         fingerprint = self._download_fingerprint(session)
+        # Tickets are single-use: do not replay the same ticket after a 5xx or
+        # dropped connection, or a consumed ticket turns a transient error into
+        # Tracking/TicketInvalid.
         status, headers, raw = self._request(
             session,
             "GET",
@@ -2436,6 +2439,7 @@ class PrijevodiOnlineProvider:
             query={"ticket": ticket},
             accept="*/*",
             timeout=DOWNLOAD_TIMEOUT_SECONDS,
+            attempts=1,
             extra_headers={FINGERPRINT_HEADER: fingerprint},
         )
         if 300 <= status < 400:
