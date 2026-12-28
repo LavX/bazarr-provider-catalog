@@ -1,8 +1,8 @@
 {
   "channel": "beta",
-  "expires": "2027-03-28T13:51:19Z",
+  "expires": "2027-03-28T15:57:16Z",
   "name": "Bazarr Provider Catalog",
-  "not_before": "2026-12-28T13:51:19Z",
+  "not_before": "2026-12-28T15:57:16Z",
   "plugins": [],
   "providers": [
     {
@@ -1063,7 +1063,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "51555caf3f2559ea6dfab9d3c5daba962ca1e254955c6165c2d921f0d0984123",
+        "bundle_sha256": "47ae23840f7a1c2a2f1fa84b4beed488fed22d400f5da59f1e0970d64711acba",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -1093,7 +1093,7 @@
         "entry_class": "BayflixProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "965a0f079251ea06d60372e3c649faa45237458623d05ee2d17f0a050ccf0d23"
+          "provider.py": "221945ce1e12d0f8f08e43009504d06509f478c1a7ac0096c5a7136071db17a1"
         },
         "languages": [
           "bul"
@@ -1115,7 +1115,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.2"
+        "version": "0.1.3"
       }
     },
     {
@@ -4175,7 +4175,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "25224eb99c31cdb4a46e68ed784bd477d0efdc5c1c2e824dea5b6f2e56b646f6",
+        "bundle_sha256": "8b6e48aa1ce9747f8dcc85daf622c1ccc1714a7f8dcc9296ad0b7c56d4a6f44e",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -4514,7 +4514,7 @@
         "entry_class": "OpenSubtitlesOrgProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "c6ac5a510b065e53466ae9f40b7ccacc9467434b9f2759b6db0ffeda96660655"
+          "provider.py": "6791d1bbaea71133fb217fa56d7cb32843e109929609314698664f63f316c5d5"
         },
         "flaresolverr": true,
         "languages": [
@@ -4957,13 +4957,13 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.20"
+        "version": "0.1.21"
       }
     },
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "d11b9215f76b77c647d527a317ffcc758bcc3c4a2fc6a6eeee908aeeb8a3214b",
+        "bundle_sha256": "2baf8b45d0d798e2e14bf926fc2fa34f90d592c9b157095eadbb412f7b13f611",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -5013,7 +5013,7 @@
         "entry_class": "OpenSubtitlesComProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "c54165674fcf18dd9dfabf27505e13e2610f4dafd1e57234ceddad2b52abd02a"
+          "provider.py": "39004e64466a25109ba76d155db04f0ce1c295d7585b7e69c1e62f2a2c04e4ef"
         },
         "languages": [
           "abk",
@@ -5134,7 +5134,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.15"
+        "version": "0.1.16"
       }
     },
     {
@@ -8516,7 +8516,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "5963c76b9e6ee326a16936014a8d8dab97f016c52f91ef08c76c47e1f1368270",
+        "bundle_sha256": "f950541d76f1116bb4feeef3ac7a3f7ccb2489a19cd16264803ed9c9193b57a7",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -8538,6 +8538,12 @@
               "default": "",
               "description": "Optional FlareSolverr /v1 endpoint used only when ai-cloudscraper still receives a Cloudflare challenge.",
               "title": "FlareSolverr URL",
+              "type": "string"
+            },
+            "proxy_url": {
+              "default": "",
+              "description": "Optional HTTP(S) proxy used for every turkcealtyazi.org request, e.g. http://127.0.0.1:8888. Egressing through a region the site does not challenge avoids Cloudflare blocks entirely, including archive downloads that page-based solvers cannot return.",
+              "title": "Proxy URL",
               "type": "string"
             },
             "request_delay_ms": {
@@ -8842,7 +8848,7 @@
         "entry_class": "TurkceAltyaziOrgProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "5c3008b68f27d73ade62172872b45b31e84032df0055030c86cfa652faa02e2d"
+          "provider.py": "0000ca46923f0b783694a16ec3b79fcf4a0a0021dd71c6a78cac78afbd2557d0"
         },
         "flaresolverr": true,
         "languages": [
@@ -8868,13 +8874,13 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.14"
+        "version": "0.1.15"
       }
     },
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "de19527ae60f48ebae8b94249d0ae1310bdcdd2eec54d9391e7b513cdc39afec",
+        "bundle_sha256": "e514d6fb8fc35030472cf3d79ac671b81e648ba622621adb64a87961893f1f63",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -8904,7 +8910,7 @@
         "entry_class": "TvSubtitlesProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "e41400142f50ade7ac7f30071e6511fc0ae9d27cf188b8910e8f0126194f58c9"
+          "provider.py": "1f81a16bff848944adeefc21eb5ba4ebcd26f7b25d65620321cff84472cda935"
         },
         "languages": [
           "ara",
@@ -8947,7 +8953,7 @@
         "supported_media": [
           "episode"
         ],
-        "version": "0.1.7"
+        "version": "0.1.8"
       }
     },
     {
@@ -10503,6 +10509,6 @@
     }
   ],
   "schema_version": 2,
-  "signed_version": 1798465879,
-  "source_commit": "dd24acf7a7e8284b0fac3532c05b58e0158840f8"
+  "signed_version": 1798473436,
+  "source_commit": "0c178da64c3379ce173d47e129995e400195dab6"
 }
