@@ -150,7 +150,8 @@ _SEASON_ORDINAL = re.compile(r"\b((?:[a-z]{1,12}[ -])?[a-z]{1,16}|\d{1,2}(?:st|n
 # A season that a name gives before a separate episode number: "S2 - 05", "Season 2 Episode 5"
 _NAME_SEASON = re.compile(r"(?<![a-z0-9])s(?:eason[ ._-]{0,2})?(\d{1,2})(?![a-z0-9])", re.I)
 # Normalized names that may start counting again, without telling the season: "Foo The Final Season", "Foo II"
-_UNKNOWN_SEASON = re.compile(r"\bseason\b|(?<=\S )(?:i{2,3}|iv|vi{0,3}|ix|[2-9])$")
+_UNKNOWN_SEASON_WORD = re.compile(r"\bseason\b")
+_UNKNOWN_SEASON_SUFFIX = re.compile(r"(?<=\S )(?:i{2,3}|iv|vi{0,3}|ix|[2-9])$")
 _LATER_PART = re.compile(r"\b(?:part|cour) (?:i{2,3}|iv|vi{0,3}|ix|[2-9])\b|\b(?:2nd|second) (?:part|cour)\b")
 _YEAR = re.compile(r"\((?:19|20)\d{2}\)")
 _SEASON_EPISODE = re.compile(
@@ -196,7 +197,8 @@ _PLACEHOLDER_TITLE = re.compile(r"(?:(?:episode|part|chapter) ?)?\d{0,6}|tb[ad]"
 _WS_RE = re.compile(r"\s+")
 _NON_ALNUM_RE = re.compile(r"[\W_]+", re.UNICODE)
 _TRAILING_SEASON_NUM_RE = re.compile(r"\s{1,4}season\s{1,4}\d{1,2}$", re.I)
-_LEADING_PLAIN_RE = re.compile(r"\s{0,4}(\d{1,3})()(?=\s{0,4}(?:[-_.]|$|[a-z]{2}$))", re.I)
+_LEADING_PLAIN_SEP_RE = re.compile(r"\s{0,4}(\d{1,3})()(?=\s{0,4}[-_.])", re.I)
+_LEADING_PLAIN_END_RE = re.compile(r"\s{0,4}(\d{1,3})()(?=\s{0,4}(?:[a-z]{2})?$)", re.I)
 
 
 def _norm_words(text):
@@ -316,7 +318,9 @@ class _ParsedName:
     def _may_start_again(text, series, season):
         """Whether the text names a part or a season that may count from 1 again, without telling which season it is."""
         normalized = _norm_words(text)
-        found = _LATER_PART.search(normalized) or (season is None and _UNKNOWN_SEASON.search(normalized))
+        found = _LATER_PART.search(normalized)
+        if not found and season is None:
+            found = _UNKNOWN_SEASON_WORD.search(normalized) or _UNKNOWN_SEASON_SUFFIX.search(normalized)
         # "Season of the Witch" has the word in its own name.
         return bool(found) and f" {found.group()} " not in f" {_norm_words(series)} "
 
@@ -324,7 +328,7 @@ class _ParsedName:
     def _plain_number(text, series):
         """The episode number in names such as 'LoGH001', '01en' or '03 - Walk of Doom', and the half ('12B')."""
         text = _PARENTHESES.sub(lambda m: " " * len(m.group()), text)
-        leading = _LEADING_PLAIN_RE.match(text)
+        leading = _LEADING_PLAIN_SEP_RE.match(text) or _LEADING_PLAIN_END_RE.match(text)
         # The first number of "24 - 05" and "2.Broke.Girls.05" belongs to the series.
         if leading and not (_norm_words(series) and _norm_words(text).startswith(f"{_norm_words(series)} ")):
             return leading
@@ -497,43 +501,25 @@ class SubsarrProvider:
                 continue
 
             # The year is not part of the search: Subsarr has none for the imported subtitles.
-            items = []
+            imdb_items = []
             for stored_name in stored_names:
                 if imdb_id:
-                    items.extend(self._search_all(base_url, config, language=stored_name, imdb_id=imdb_id))
+                    imdb_items.extend(self._search_all(base_url, config, language=stored_name, imdb_id=imdb_id))
 
-            # Fall back to the title if there is nothing for the IMDb id. The slug is indexed, a text query is not.
-            if not items:
+            selection = _select_matching_items(imdb_items, video, is_episode, lang_group)
+
+            # Fall back to the title slug if IMDb yielded no usable match for the requested
+            # episode or language variant. The slug is indexed, a text query is not.
+            if not selection:
+                slug_items = []
                 for stored_name in stored_names:
                     for slug in slugs:
                         found = self._search_all(base_url, config, language=stored_name, slug=slug)
-                        items.extend(item for item in found if not (imdb_id and item.get("imdb_id")))
-
-            items = [
-                item
-                for item in items
-                if _is_valid_item(item)
-                and str(item.get("format") or "srt").lower() in SUBTITLE_FORMATS
-                and not _PARTIAL.search(str(item.get("filename") or ""))
-            ]
-            if is_episode:
-                # Not simply video.season/video.episode: a file whose number is not the one of the video
-                # must not claim a match it did not earn.
-                selection = [(p.item, *p.matched_numbers(video)) for p in _select_episode(items, video)]
-            else:
-                selection = [
-                    (item, None, None)
-                    for item in items
-                    if not _DISC.search(str(item.get("filename") or ""))
-                ]
+                        slug_items.extend(item for item in found if not (imdb_id and item.get("imdb_id")))
+                selection = _select_matching_items(slug_items, video, is_episode, lang_group)
 
             row_language = (lang_group["alpha3"], lang_group)
             for item, file_season, file_episode in selection:
-                is_hi = bool(item.get("hi", False))
-                # A regular request accepts HI too. Bazarr prefers the others, and drops HI if the profile excludes it.
-                if not lang_group["want_regular"] and not (is_hi and lang_group["want_hi"]):
-                    continue
-
                 imdb_match = bool(imdb_id) and item.get("imdb_id") == imdb_id
                 result = self._result(
                     video,
@@ -787,6 +773,33 @@ def _is_valid_item(item):
     if item_id is None or isinstance(item_id, bool) or not str(item_id).strip():
         return False
     return bool(str(item.get("download_url") or "").strip())
+
+
+def _select_matching_items(raw_items, video, is_episode, lang_group):
+    """Filter raw search rows by format, partial/disc rules, episode match, and HI preference."""
+    items = [
+        item
+        for item in raw_items
+        if _is_valid_item(item)
+        and str(item.get("format") or "srt").lower() in SUBTITLE_FORMATS
+        and not _PARTIAL.search(str(item.get("filename") or ""))
+    ]
+    if is_episode:
+        # Not simply video.season/video.episode: a file whose number is not the one of the video
+        # must not claim a match it did not earn.
+        selection = [(p.item, *p.matched_numbers(video)) for p in _select_episode(items, video)]
+    else:
+        selection = [
+            (item, None, None)
+            for item in items
+            if not _DISC.search(str(item.get("filename") or ""))
+        ]
+    # A regular request accepts HI too. Bazarr prefers the others, and drops HI if the profile excludes it.
+    return [
+        entry
+        for entry in selection
+        if lang_group["want_regular"] or (bool(entry[0].get("hi", False)) and lang_group["want_hi"])
+    ]
 
 
 def _base_url(config):

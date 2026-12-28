@@ -922,6 +922,14 @@ class SubXUpstreamParityTests(unittest.TestCase):
                 raw,
             )
 
+        aka_movie = {"kind": "movie", "title": "AKA", "year": 2023}
+        self.assertTrue(
+            self.mod._title_search_item_ok(self._item("AKA (2023)", year=2023), aka_movie, "movie", ["AKA"])
+        )
+        self.assertTrue(
+            self.mod._title_search_item_ok(self._item("AKA (2023) - 1080p", year=2023), aka_movie, "movie", ["AKA"])
+        )
+
         ep = {"kind": "episode", "series": "Game of Thrones", "season": 3, "episode": 10}
         for raw, expected in (
             ("Game of Thrones S03E10", True),

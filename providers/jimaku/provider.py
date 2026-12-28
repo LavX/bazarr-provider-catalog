@@ -517,7 +517,6 @@ def _compact_token(value):
 
 
 def derive_matches(video, entry, filename, episode=None):
-    del episode
     video = video or {}
     entry = entry or {}
     filename = filename or ""
@@ -561,6 +560,20 @@ def derive_matches(video, entry, filename, episode=None):
             # The absolute number identifies the episode, so the season is inferred when the filename names none.
             if guessed_season is None:
                 matches.append("season")
+
+        # Preserve AniDB season-offset numbering translation (e.g. S02E05 + offset 12 -> S01E17 / E17).
+        if "episode" not in matches:
+            effective_episode = _safe_int(episode)
+            offset_episode = _episode_offset_candidate(video)
+            if (
+                offset_episode is not None
+                and effective_episode == offset_episode
+                and guessed_episode == effective_episode
+                and guessed_season in (None, 1, video_season)
+            ):
+                matches.append("episode")
+                if "season" not in matches and guessed_season in (None, 1):
+                    matches.append("season")
 
     video_year = _safe_int(video.get("year"))
     if video_year is not None and guess.get("year") == video_year:

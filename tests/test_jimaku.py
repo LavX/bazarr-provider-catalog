@@ -297,6 +297,13 @@ class JimakuProviderSearchTests(unittest.TestCase):
 
         self.assertEqual(calls, ["entries/search?anilist_id=154587", "entries/123/files?episode=17"])
         self.assertEqual(results[0]["provider_payload"]["episode"], 17)
+        self.assertIn("episode", results[0]["matches"])
+        self.assertIn("season", results[0]["matches"])
+        # Wrong episode or conflicting season still does not match offset translation.
+        wrong_ep = self.mod.derive_matches(VIDEO_OFFSET, ENTRY_ANILIST[0], "Sousou.no.Frieren.S01E18.JA.srt", 17)
+        wrong_season = self.mod.derive_matches(VIDEO_OFFSET, ENTRY_ANILIST[0], "Sousou.no.Frieren.S03E17.JA.srt", 17)
+        self.assertNotIn("episode", wrong_ep)
+        self.assertNotIn("episode", wrong_season)
 
     def test_episode_file_retry_without_episode_only_returns_archives(self):
         provider = self.mod.JimakuProvider()

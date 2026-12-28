@@ -146,10 +146,16 @@ def _title_search_item_ok(item, video, video_type, wanted_titles):
         if video_year and item_year and item_year != video_year:
             return False
         base = _MOVIE_DASH_RE.split(raw, maxsplit=1)[0]
+        # Check complete year-stripped titles before splitting on "aka" so titles like "AKA (2023)" match.
         names = {
+            _norm_title(_YEAR_PAREN_RE.sub(" ", raw)),
+            _norm_title(_YEAR_PAREN_RE.sub(" ", base)),
+        }
+        names.update(
             _norm_title(_YEAR_PAREN_RE.sub(" ", part))
             for part in _AKA_RE.split(base)
-        }
+        )
+        names.discard("")
         return bool(wanted & names)
 
     match = _EPISODE_MARKER_RE.search(raw)

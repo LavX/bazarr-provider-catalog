@@ -2730,7 +2730,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "24524f3c6a88054d15df1c0c8f03b378ba9235f445689b3a474721bf6cd0a83c",
+        "bundle_sha256": "ff5205d3639862ba3af045e06524ca9263a96da85486a56fda75a239ef6e421c",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -2815,7 +2815,7 @@
         "entry_class": "JimakuProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "9d4b228aa324f0ed7c17054382475715cd0acdd032ce874dc83a688e774f32f1"
+          "provider.py": "ae704168d4b9ab9ed3eac13de8d2fac88f1aaa695ed6551711938548ba520f10"
         },
         "languages": [
           "jpn"
@@ -6858,7 +6858,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "11a9954be42353e74fe6e013f5b0a248f6118f647ddcb9bf784b7f7b5df16dae",
+        "bundle_sha256": "931dcddc0e365265fdfd81f9f247e199bd231480285f25849607b35ca04dbf96",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -6888,7 +6888,7 @@
         "entry_class": "SubsarrProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "7d7d9db49e4896799943d31377df24bb40aa8606e60ed207b04bd3c3a53ef0da"
+          "provider.py": "6fb378996a078d60f98b7036533b600d35f70f6fd961a0c4da035bf1eabf6ebc"
         },
         "languages": [
           "abk",
@@ -7971,7 +7971,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "759b0603f6eb16b7990af2b83e3cc73706ac7bc09907fbd6e32733f3d5ec66a2",
+        "bundle_sha256": "584e8b5118542c730d4c5bf9991afc3a2c235f9986b0abfc90e7eff402cdf37f",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -8002,7 +8002,7 @@
         "entry_class": "SubXProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "9fd708fd33cb3456eaf6edcf2e143f9f3a201aa6a37374d85ef9c4ba82131031"
+          "provider.py": "4c9877e1a4b691abfbd0484f2c311e78399552a56b24ea765f22f24276b7cc91"
         },
         "languages": [
           "spa"

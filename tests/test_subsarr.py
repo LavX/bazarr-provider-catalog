@@ -244,6 +244,19 @@ class SubsarrProviderTests(unittest.TestCase):
         self.assertNotIn("series_imdb_id", results[0]["matches"])
         self.assertIn("series", results[0]["matches"])
 
+    def test_imdb_results_for_other_episode_still_trigger_title_slug_fallback(self):
+        # IMDb returns Season 1 rows only; searching Season 2 must fall back to the untagged V2 season slug.
+        server = _FakeSubsarrServer(
+            [
+                _item("Kim Possible - S01E01 - Crush.srt", title="Kim Possible - First Season", imdb_id="tt0278866", slug="kim-possible"),
+                _item("Kim Possible - S02E05 - Vir-Tu-Ron.srt", title="Kim Possible Second Season", imdb_id="", slug="kim-possible-second-season"),
+            ]
+        )
+        results = self._find(server, _episode(2, 5, "Vir-Tu-Ron", imdb_id="tt0278866"))
+        self.assertEqual([r["filename"] for r in results], ["Kim Possible - S02E05 - Vir-Tu-Ron.srt"])
+        self.assertTrue({"series", "season", "episode"}.issubset(results[0]["matches"]))
+        self.assertTrue(any("slug" in search for search in server.searches))
+
     def test_archives_previews_and_partial_subtitles_are_skipped(self):
         server = _FakeSubsarrServer(
             [
