@@ -297,6 +297,13 @@ class JimakuProviderSearchTests(unittest.TestCase):
 
         self.assertEqual(calls, ["entries/search?anilist_id=154587", "entries/123/files?episode=17"])
         self.assertEqual(results[0]["provider_payload"]["episode"], 17)
+        self.assertIn("episode", results[0]["matches"])
+        self.assertIn("season", results[0]["matches"])
+        # Wrong episode or conflicting season still does not match offset translation.
+        wrong_ep = self.mod.derive_matches(VIDEO_OFFSET, ENTRY_ANILIST[0], "Sousou.no.Frieren.S01E18.JA.srt", 17)
+        wrong_season = self.mod.derive_matches(VIDEO_OFFSET, ENTRY_ANILIST[0], "Sousou.no.Frieren.S03E17.JA.srt", 17)
+        self.assertNotIn("episode", wrong_ep)
+        self.assertNotIn("episode", wrong_season)
 
     def test_episode_file_retry_without_episode_only_returns_archives(self):
         provider = self.mod.JimakuProvider()
@@ -793,3 +800,142 @@ class JimakuDownloadTests(unittest.TestCase):
         ):
             self.assertEqual(provider._http_get("entries/search", config={"api_key": "k"}, api=True), b"[]")
         self.assertTrue(err429.fp.closed)
+
+
+class JimakuMatchAndScoreTests(unittest.TestCase):
+    def setUp(self):
+        self.mod = _load_provider_module()
+        self.entry = {
+            "id": 42,
+            "name": "Usagi Drop",
+            "english_name": "Bunny Drop",
+            "japanese_name": "うさぎドロップ",
+        }
+
+    def _episode(self, **overrides):
+        video = {
+            "kind": "episode",
+            "series": "Usagi Drop",
+            "season": 1,
+            "episode": 1,
+            "year": 2011,
+        }
+        video.update(overrides)
+        return video
+
+    def test_absolute_episode_matches_when_filename_uses_absolute_numbering(self):
+        video = self._episode(season=2, episode=1, absolute_episode=13)
+        matches = self.mod.derive_matches(video, self.entry, "[Group] Usagi Drop - 13 [1080p].srt")
+
+        self.assertIn("episode", matches)
+        self.assertIn("season", matches)
+
+    def test_standard_episode_match_does_not_infer_season(self):
+        video = self._episode(season=1, episode=1)
+        matches = self.mod.derive_matches(video, self.entry, "Usagi Drop - E01 [TV].srt")
+
+        self.assertIn("episode", matches)
+        self.assertNotIn("season", matches)
+
+    def test_absolute_episode_ignored_when_guessed_season_conflicts(self):
+        video = self._episode(season=2, episode=1, absolute_episode=13)
+        matches = self.mod.derive_matches(video, self.entry, "Usagi Drop S01E13.srt")
+
+        self.assertNotIn("episode", matches)
+        self.assertNotIn("season", matches)
+
+    def test_absolute_episode_ignored_when_video_has_no_absolute_episode(self):
+        video = self._episode(season=2, episode=1, absolute_episode=None)
+        matches = self.mod.derive_matches(video, self.entry, "[Group] Usagi Drop - 13 [1080p].srt")
+
+        self.assertNotIn("episode", matches)
+
+    def test_standard_episode_still_matches(self):
+        video = self._episode(season=1, episode=1)
+        matches = self.mod.derive_matches(video, self.entry, "Usagi Drop - S01E01.srt")
+
+        self.assertIn("series", matches)
+        self.assertIn("season", matches)
+        self.assertIn("episode", matches)
+
+    def test_source_and_release_attributes_differentiate_scores(self):
+        video = self._episode(
+            season=1,
+            episode=1,
+            source="Blu-ray",
+            resolution="1080p",
+            video_codec="H.264",
+            release_group="Pog42",
+        )
+        bd_exact = self.mod.derive_matches(
+            video,
+            self.entry,
+            "[Pog42][Usagi_Drop][01][BDRIP][1920x1080_10bpp][AVC_FLAC].jp.srt",
+        )
+        bd_other_group = self.mod.derive_matches(
+            video,
+            self.entry,
+            "[A.I.R.nesSub][Usagi_Drop][01][BDRIP][1920x1080_10bpp][AVC_FLAC].jp.srt",
+        )
+        tv = self.mod.derive_matches(video, self.entry, "Usagi Drop - E01 [TV].srt")
+
+        self.assertIn("source", bd_other_group)
+        self.assertIn("resolution", bd_other_group)
+        self.assertIn("video_codec", bd_other_group)
+        self.assertNotIn("release_group", bd_other_group)
+        self.assertIn("release_group", bd_exact)
+        self.assertNotIn("source", tv)
+        self.assertGreater(self.mod.compute_score(bd_exact), self.mod.compute_score(bd_other_group))
+        self.assertGreater(self.mod.compute_score(bd_other_group), self.mod.compute_score(tv))
+
+    def test_srt_files_keep_audio_codec_priority_over_ass(self):
+        video = self._episode(season=1, episode=1)
+        srt_matches = self.mod.derive_matches(video, self.entry, "Usagi Drop - E01.srt")
+        ass_matches = self.mod.derive_matches(video, self.entry, "Usagi Drop - E01.ass")
+
+        self.assertIn("audio_codec", srt_matches)
+        self.assertNotIn("audio_codec", ass_matches)
+        self.assertGreater(self.mod.compute_score(srt_matches), self.mod.compute_score(ass_matches))
+
+    def test_search_sorts_differentiated_candidates_by_release_match(self):
+        provider = self.mod.JimakuProvider()
+        responses = {
+            "entries/search?anilist_id=10162": [self.entry],
+            "entries/42/files?episode=1": [
+                {
+                    "name": "Usagi Drop - E01 [TV].ass",
+                    "size": 12000,
+                    "url": "https://jimaku.cc/files/tv.ass",
+                },
+                {
+                    "name": "[A.I.R.nesSub][Usagi_Drop][01][BDRIP][1920x1080_10bpp][AVC_FLAC].jp.srt",
+                    "size": 15000,
+                    "url": "https://jimaku.cc/files/bd.srt",
+                },
+                {
+                    "name": "[Pog42][Usagi_Drop][01][BDRIP][1920x1080_10bpp][AVC_FLAC].jp.srt",
+                    "size": 15000,
+                    "url": "https://jimaku.cc/files/pog42.srt",
+                },
+            ],
+        }
+        provider._get_json = lambda path, params=None, config=None: responses[self.mod.api_path(path, params)]
+        video = self._episode(
+            anilist_id=10162,
+            source="Blu-ray",
+            resolution="1080p",
+            video_codec="H.264",
+            release_group="Pog42",
+        )
+        results = provider.search(video, [{"alpha3": "jpn"}], {"api_key": "secret"})
+
+        self.assertEqual(
+            [row["filename"] for row in results],
+            [
+                "[Pog42][Usagi_Drop][01][BDRIP][1920x1080_10bpp][AVC_FLAC].jp.srt",
+                "[A.I.R.nesSub][Usagi_Drop][01][BDRIP][1920x1080_10bpp][AVC_FLAC].jp.srt",
+                "Usagi Drop - E01 [TV].ass",
+            ],
+        )
+        scores = [row["score"] for row in results]
+        self.assertEqual(len(set(scores)), 3)

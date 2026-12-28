@@ -277,7 +277,246 @@ def _episode_offset_candidate(video):
     return None
 
 
-def derive_matches(video, entry, filename, episode):
+_SEASON_ONLY_RE = re.compile(
+    r"(?<![a-z0-9])(?:s0*(?P<s1>\d{1,2})|season[\s._-]{0,3}0*(?P<s2>\d{1,2})"
+    r"|(?P<s3>\d{1,2})(?:st|nd|rd|th)[\s._-]{0,3}season)(?![a-z0-9])",
+    re.I,
+)
+_EXPLICIT_EP_RE = re.compile(
+    r"(?<![a-z0-9])e(?:p(?:isode)?)?[\s._-]{0,2}0*(?P<episode>\d{1,4})(?:v\d{1,2})?(?![a-z0-9])",
+    re.I,
+)
+_DASH_EP_RE = re.compile(
+    r"(?:^|[\s_])-\s{1,3}0*(?P<episode>\d{1,4})(?:v\d{1,2})?(?=$|[\s.\[\(_-])",
+    re.I,
+)
+_BRACKET_EP_RE = re.compile(r"[\[\(]0*(?P<episode>\d{1,4})(?:v\d{1,2})?[\]\)]", re.I)
+_YEAR_RE = re.compile(r"(?<![0-9x])((?:19|20)\d{2})(?![0-9x])", re.I)
+_LEADING_GROUP_RE = re.compile(r"^\[([^\[\]]{1,48})\]")
+_TRAILING_GROUP_RE = re.compile(r"-([a-z0-9][a-z0-9._]{1,32})$", re.I)
+_NON_GROUP_TOKENS = frozenset(
+    {
+        "dl",
+        "rip",
+        "ray",
+        "bdrip",
+        "brrip",
+        "webrip",
+        "webdl",
+        "hdtv",
+        "dvdrip",
+        "remux",
+        "x264",
+        "x265",
+        "h264",
+        "h265",
+        "avc",
+        "hevc",
+        "aac",
+        "flac",
+        "ac3",
+        "dts",
+        "10bit",
+        "8bit",
+        "10bpp",
+        "ja",
+        "jp",
+        "jpn",
+        "en",
+        "eng",
+        "srt",
+        "ass",
+        "ssa",
+        "sub",
+        "vtt",
+        "zip",
+        "rar",
+        "7z",
+    }
+)
+_RESOLUTION_MAP = (
+    (re.compile(r"(?<![a-z0-9])(?:2160[pi]|3840x2160|4k|uhd)(?![a-z0-9])", re.I), "2160p"),
+    (re.compile(r"(?<![a-z0-9])(?:1080[pi]|1920x1080)(?![a-z0-9])", re.I), "1080p"),
+    (re.compile(r"(?<![a-z0-9])(?:720[pi]|1280x720)(?![a-z0-9])", re.I), "720p"),
+    (re.compile(r"(?<![a-z0-9])576[pi](?![a-z0-9])", re.I), "576p"),
+    (re.compile(r"(?<![a-z0-9])(?:480[pi]|848x480|640x480)(?![a-z0-9])", re.I), "480p"),
+)
+_SOURCE_MAP = (
+    (
+        re.compile(
+            r"(?<![a-z0-9])(?:blu[\s._-]?ray|bd[\s._-]?rip|br[\s._-]?rip|bdremux|bdmv|bd)(?![a-z0-9])",
+            re.I,
+        ),
+        "blu-ray",
+    ),
+    (re.compile(r"(?<![a-z0-9])web(?:[\s._-]?(?:dl|rip))?(?![a-z0-9])", re.I), "web"),
+    (re.compile(r"(?<![a-z0-9])(?:hdtv|pdtv|sdtv|tvrip|dsr)(?![a-z0-9])", re.I), "hdtv"),
+    (re.compile(r"(?<![a-z0-9])dvd(?:[\s._-]?(?:rip|remux))?(?![a-z0-9])", re.I), "dvd"),
+    (re.compile(r"(?<![a-z0-9])tv(?![a-z0-9])", re.I), "tv"),
+)
+_VIDEO_CODEC_MAP = (
+    (re.compile(r"(?<![a-z0-9])(?:[hx][ ._-]?265|hevc)(?![a-z0-9])", re.I), "h265"),
+    (re.compile(r"(?<![a-z0-9])(?:[hx][ ._-]?264|avc)(?![a-z0-9])", re.I), "h264"),
+    (re.compile(r"(?<![a-z0-9])av1(?![a-z0-9])", re.I), "av1"),
+    (re.compile(r"(?<![a-z0-9])xvid(?![a-z0-9])", re.I), "xvid"),
+    (re.compile(r"(?<![a-z0-9])divx(?![a-z0-9])", re.I), "divx"),
+    (re.compile(r"(?<![a-z0-9])mpeg[\s._-]?2(?![a-z0-9])", re.I), "mpeg2"),
+)
+_STREAMING_SERVICE_MAP = (
+    (re.compile(r"(?<![a-z0-9])(?:netflix|nf)(?![a-z0-9])", re.I), "netflix"),
+    (re.compile(r"(?<![a-z0-9])(?:crunchyroll|cr)(?![a-z0-9])", re.I), "crunchyroll"),
+    (re.compile(r"(?<![a-z0-9])(?:amazon|amzn)(?![a-z0-9])", re.I), "amazon"),
+    (re.compile(r"(?<![a-z0-9])(?:disney\+?|dsnp)(?![a-z0-9])", re.I), "disney"),
+    (re.compile(r"(?<![a-z0-9])hidive(?![a-z0-9])", re.I), "hidive"),
+    (re.compile(r"(?<![a-z0-9])hulu(?![a-z0-9])", re.I), "hulu"),
+    (re.compile(r"(?<![a-z0-9])abema(?![a-z0-9])", re.I), "abema"),
+    (re.compile(r"(?<![a-z0-9])(?:bilibili|bili)(?![a-z0-9])", re.I), "bilibili"),
+)
+
+
+def _match_canonical(text, table):
+    value = _coerce_text(text) or ""
+    if not value:
+        return None
+    for pattern, canonical in table:
+        if pattern.search(value):
+            return canonical
+    return None
+
+
+def _strip_subtitle_suffixes(filename):
+    stem = str(filename or "").strip()
+    lower = stem.lower()
+    for ext in (*SUBTITLE_EXTENSIONS, *ACCEPTED_ARCHIVE_EXTENSIONS):
+        if lower.endswith(ext):
+            stem = stem[: -len(ext)]
+            break
+    # Drop trailing language tag like ".jp" or ".ja" before scene-group detection.
+    parts = stem.rsplit(".", 1)
+    if len(parts) == 2 and parts[1].lower() in LANGUAGE_SQUASH:
+        stem = parts[0]
+    return stem
+
+
+def _guess_release_group(filename):
+    text = str(filename or "").strip()
+    leading = _LEADING_GROUP_RE.match(text)
+    if leading:
+        candidate = leading.group(1).strip()
+        if candidate and candidate.lower() not in _NON_GROUP_TOKENS:
+            return candidate
+    stem = _strip_subtitle_suffixes(text)
+    trailing = _TRAILING_GROUP_RE.search(stem)
+    if trailing:
+        candidate = trailing.group(1).strip()
+        if candidate.lower() not in _NON_GROUP_TOKENS and not candidate.isdigit():
+            return candidate
+    return None
+
+
+def _guess_episode_number(filename):
+    for pattern in (_SXXEYY_RE, _NXNN_RE):
+        match = pattern.search(filename)
+        if match:
+            return _safe_int(match.group("season")), _safe_int(match.group("episode"))
+
+    season = None
+    season_match = _SEASON_ONLY_RE.search(filename)
+    if season_match:
+        for group_name in ("s1", "s2", "s3"):
+            if season_match.group(group_name):
+                season = _safe_int(season_match.group(group_name))
+                break
+
+    explicit = _EXPLICIT_EP_RE.search(filename)
+    if explicit:
+        return season, _safe_int(explicit.group("episode"))
+
+    dash = _DASH_EP_RE.search(filename)
+    if dash:
+        ep = _safe_int(dash.group("episode"))
+        if ep is not None and not (1900 <= ep <= 2099):
+            return season, ep
+
+    for bracket in _BRACKET_EP_RE.finditer(filename):
+        ep = _safe_int(bracket.group("episode"))
+        if ep is not None and not (1900 <= ep <= 2099):
+            return season, ep
+
+    return season, None
+
+
+def _guess_filename(filename, is_movie=False):
+    text = str(filename or "")
+    guess = {}
+    if not is_movie:
+        season, episode = _guess_episode_number(text)
+        if season is not None:
+            guess["season"] = season
+        if episode is not None:
+            guess["episode"] = episode
+    year_match = _YEAR_RE.search(text)
+    if year_match:
+        guess["year"] = int(year_match.group(1))
+    source = _match_canonical(text, _SOURCE_MAP)
+    if source:
+        guess["source"] = source
+    resolution = _match_canonical(text, _RESOLUTION_MAP)
+    if resolution:
+        guess["resolution"] = resolution
+    video_codec = _match_canonical(text, _VIDEO_CODEC_MAP)
+    if video_codec:
+        guess["video_codec"] = video_codec
+    streaming_service = _match_canonical(text, _STREAMING_SERVICE_MAP)
+    if streaming_service:
+        guess["streaming_service"] = streaming_service
+    release_group = _guess_release_group(text)
+    if release_group:
+        guess["release_group"] = release_group
+    return guess
+
+
+def _matches_absolute_episode(video, guess):
+    """Tell whether a filename guess matches the video by absolute episode number.
+
+    Anime filenames often use absolute numbering, so the guessed episode is compared with
+    video["absolute_episode"]. The guessed season, when present, must agree with
+    video["season"] to avoid matching an absolute number that belongs to another season.
+    """
+    absolute_episode = _safe_int((video or {}).get("absolute_episode"))
+    guessed_episode = (guess or {}).get("episode")
+    if (
+        not absolute_episode
+        or absolute_episode <= 0
+        or not isinstance(guessed_episode, int)
+        or isinstance(guessed_episode, bool)
+    ):
+        return False
+
+    guessed_season = (guess or {}).get("season")
+    video_season = _safe_int((video or {}).get("season"))
+    if guessed_season is not None and video_season is not None and guessed_season != video_season:
+        return False
+
+    return guessed_episode == absolute_episode
+
+
+def _name_candidates(primary, alternatives):
+    values = []
+    if primary:
+        values.append(primary)
+    if isinstance(alternatives, str):
+        values.append(alternatives)
+    elif isinstance(alternatives, (list, tuple)):
+        values.extend(alternatives)
+    return [value for value in values if _coerce_text(value)]
+
+
+def _compact_token(value):
+    return re.sub(r"[^a-z0-9]+", "", (_coerce_text(value) or "").lower())
+
+
+def derive_matches(video, entry, filename, episode=None):
     video = video or {}
     entry = entry or {}
     filename = filename or ""
@@ -287,42 +526,104 @@ def derive_matches(video, entry, filename, episode):
         if item
     )
     matches = []
-    if video.get("kind") == "movie":
-        if _contains_all_tokens(names, video.get("title")) or _contains_all_tokens(filename, video.get("title")):
+    is_movie = video.get("kind") == "movie"
+    is_episode = video.get("kind") == "episode"
+
+    if is_movie:
+        candidates = _name_candidates(video.get("title"), video.get("alternative_titles"))
+        if any(_contains_all_tokens(names, c) or _contains_all_tokens(filename, c) for c in candidates):
             matches.append("title")
-    elif video.get("kind") == "episode":
-        if _contains_all_tokens(names, video.get("series")) or _contains_all_tokens(filename, video.get("series")):
+    elif is_episode:
+        candidates = _name_candidates(video.get("series"), video.get("alternative_series"))
+        if any(_contains_all_tokens(names, c) or _contains_all_tokens(filename, c) for c in candidates):
             matches.append("series")
-        if video.get("season") is not None:
+
+    guess = _guess_filename(filename, is_movie=is_movie)
+
+    if is_episode:
+        video_season = _safe_int(video.get("season"))
+        video_episode = _safe_int(video.get("episode"))
+        guessed_season = guess.get("season")
+        guessed_episode = guess.get("episode")
+
+        if video_season is not None and guessed_season == video_season:
             matches.append("season")
-        if episode is not None:
+        if (
+            video_episode is not None
+            and guessed_episode == video_episode
+            and (guessed_season is None or video_season is None or guessed_season == video_season)
+        ):
             matches.append("episode")
-    year = video.get("year")
-    if year and str(year) in _tokens(filename):
+
+        if "episode" not in matches and _matches_absolute_episode(video, guess):
+            matches.append("episode")
+            # The absolute number identifies the episode, so the season is inferred when the filename names none.
+            if guessed_season is None:
+                matches.append("season")
+
+        # Preserve AniDB season-offset numbering translation (e.g. S02E05 + offset 12 -> S01E17 / E17).
+        if "episode" not in matches:
+            effective_episode = _safe_int(episode)
+            offset_episode = _episode_offset_candidate(video)
+            if (
+                offset_episode is not None
+                and effective_episode == offset_episode
+                and guessed_episode == effective_episode
+                and guessed_season in (None, 1, video_season)
+            ):
+                matches.append("episode")
+                if "season" not in matches and guessed_season in (None, 1):
+                    matches.append("season")
+
+    video_year = _safe_int(video.get("year"))
+    if video_year is not None and guess.get("year") == video_year:
         matches.append("year")
-    matches.append("movie" if video.get("kind") == "movie" else "episode")
-    release_group = _coerce_text(video.get("release_group"))
-    if release_group and _contains_all_tokens(filename, release_group):
+
+    video_source = _match_canonical(video.get("source"), _SOURCE_MAP)
+    if video_source and guess.get("source") == video_source:
+        matches.append("source")
+
+    video_resolution = _match_canonical(video.get("resolution"), _RESOLUTION_MAP)
+    if video_resolution and guess.get("resolution") == video_resolution:
+        matches.append("resolution")
+
+    video_codec = _match_canonical(video.get("video_codec"), _VIDEO_CODEC_MAP)
+    if video_codec and guess.get("video_codec") == video_codec:
+        matches.append("video_codec")
+
+    video_service = _match_canonical(video.get("streaming_service"), _STREAMING_SERVICE_MAP)
+    if video_service and guess.get("streaming_service") == video_service:
+        matches.append("streaming_service")
+
+    video_group = _compact_token(video.get("release_group"))
+    guessed_group = _compact_token(guess.get("release_group"))
+    if video_group and (
+        guessed_group == video_group
+        or (not guessed_group and _contains_all_tokens(filename, video.get("release_group")))
+    ):
         matches.append("release_group")
+
+    # Prioritize .srt by repurposing the audio_codec match.
     if filename.lower().endswith(".srt"):
         matches.append("audio_codec")
     return list(dict.fromkeys(matches))
 
 
 def compute_score(matches):
-    matches = set(matches or [])
-    score = 60
-    if "title" in matches or "series" in matches:
-        score += 20
-    if "year" in matches:
-        score += 10
-    if "season" in matches:
-        score += 5
-    if "episode" in matches:
-        score += 5
-    if "audio_codec" in matches:
-        score += 3
-    return min(score, 100)
+    weights = {
+        "title": 50,
+        "series": 30,
+        "year": 10,
+        "season": 10,
+        "episode": 15,
+        "source": 10,
+        "release_group": 10,
+        "resolution": 5,
+        "video_codec": 4,
+        "streaming_service": 3,
+        "audio_codec": 3,
+    }
+    return min(sum(weights.get(match, 0) for match in set(matches or [])), 100)
 
 
 class JimakuProvider:
@@ -617,7 +918,7 @@ def _safe_int(value):
 
 
 # Left boundary (?<![a-z0-9]) stops "s01e05" matching inside a glued token like "abcs01e05".
-_SXXEYY_RE = re.compile(r"(?<![a-z0-9])s0*(?P<season>\d{1,2})[\s._-]*e0*(?P<episode>\d{1,3})(?!\d)", re.I)
+_SXXEYY_RE = re.compile(r"(?<![a-z0-9])s0*(?P<season>\d{1,2})[\s._-]{0,4}e0*(?P<episode>\d{1,3})(?!\d)", re.I)
 _NXNN_RE = re.compile(r"(?<![a-z0-9])(?P<season>\d{1,2})x0*(?P<episode>\d{1,3})(?!\d)", re.I)
 
 

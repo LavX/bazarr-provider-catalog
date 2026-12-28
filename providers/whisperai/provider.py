@@ -1,10 +1,12 @@
 """Whisper web-service provider for the Bazarr+ Provider Hub catalog."""
 
 import base64
+from collections import OrderedDict
 import hashlib
 import json
 import os
 import subprocess
+import threading
 import urllib.parse
 import urllib.request
 import uuid
@@ -12,9 +14,15 @@ import uuid
 PROVIDER_ID = "whisperai"
 PCM_MIME_TYPE = "application/octet-stream"
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
-# Whisper /detect-language only inspects the start of the clip, so cap the
-# detection extraction instead of decoding/uploading the whole file.
-DETECT_SAMPLE_SECONDS = 30
+# whisper-asr-webservice /detect-language uses only the first 30 s of audio, or
+# the first 30 s of speech when its VAD filter is on, so language detection
+# encodes a bounded window instead of the whole track.
+DEFAULT_DETECT_SECONDS = 300
+MIN_DETECT_SECONDS = 30
+DETECT_SAMPLE_SECONDS = DEFAULT_DETECT_SECONDS
+MAX_DETECTION_CACHE_ENTRIES = 2048
+_DETECTION_CACHE = OrderedDict()
+_DETECTION_CACHE_LOCK = threading.Lock()
 # Languages OpenAI Whisper can transcribe. The alpha-2 keys and English
 # labels are reproduced from the MIT-licensed whisper.tokenizer.LANGUAGES
 # mapping in openai/whisper (whisper/tokenizer.py): Whisper emits exactly
@@ -486,14 +494,32 @@ class WhisperAIProvider:
         )
         return _download_response(body or b"")
 
+    @staticmethod
+    def _file_signature(path):
+        """Return (size, mtime_ns) of a local file, or None when it cannot be stat'd."""
+        try:
+            stat = os.stat(path)
+        except OSError:
+            return None
+        return (stat.st_size, stat.st_mtime_ns)
+
     def _detect_language(self, path, config):
+        # Read the signature before encoding so a file modified during detection
+        # is stored under the old signature and re-detected on the next pass.
+        signature = self._file_signature(path)
+        if signature is not None:
+            cached = _cache_get_detected(path, signature)
+            if cached is not None:
+                return cached
         audio = self.audio_runner(
             path,
             config["ffmpeg_path"],
             None,
             int(config["response_timeout_seconds"]),
-            max_duration_seconds=DETECT_SAMPLE_SECONDS,
+            max_duration_seconds=int(config["detect_seconds"]),
         )
+        if audio is None:
+            return None
         params = {"encode": "false"}
         if _as_bool(config.get("pass_video_name")):
             params["video_file"] = path
@@ -509,7 +535,27 @@ class WhisperAIProvider:
             raise WhisperAIError("Whisper language detection returned invalid JSON") from exc
         if not isinstance(payload, dict):
             raise WhisperAIError("Whisper language detection returned invalid JSON")
-        return normalize_language(payload.get("language_code"))
+        detected = normalize_language(payload.get("language_code"))
+        if detected is not None and signature is not None:
+            _cache_set_detected(path, signature, detected)
+        return detected
+
+
+def _cache_get_detected(path, signature):
+    with _DETECTION_CACHE_LOCK:
+        entry = _DETECTION_CACHE.get(path)
+        if entry is not None and entry[:2] == signature:
+            _DETECTION_CACHE.move_to_end(path)
+            return entry[2]
+    return None
+
+
+def _cache_set_detected(path, signature, language):
+    with _DETECTION_CACHE_LOCK:
+        _DETECTION_CACHE[path] = (signature[0], signature[1], language)
+        _DETECTION_CACHE.move_to_end(path)
+        while len(_DETECTION_CACHE) > MAX_DETECTION_CACHE_ENTRIES:
+            _DETECTION_CACHE.popitem(last=False)
 
 
 def _candidate(video, path, requested_language, plan):
@@ -596,8 +642,22 @@ def _require_config(config):
     config["ffmpeg_path"] = str(config["ffmpeg_path"]).strip()
     config["response_timeout_seconds"] = _int_config(config, "response_timeout_seconds", 30)
     config["transcription_timeout_seconds"] = _int_config(config, "transcription_timeout_seconds", 600)
+    config["detect_seconds"] = _detect_seconds_config(config)
     config["pass_video_name"] = _as_bool(config.get("pass_video_name"))
     return config
+
+
+def _detect_seconds_config(config):
+    raw = (config or {}).get("detect_seconds")
+    if isinstance(raw, bool) or raw in (None, ""):
+        return DEFAULT_DETECT_SECONDS
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_DETECT_SECONDS
+    if value == 0:
+        return DEFAULT_DETECT_SECONDS
+    return max(MIN_DETECT_SECONDS, min(value, 86400))
 
 
 def _int_config(config, key, default):

@@ -909,6 +909,24 @@ class TsukiHimeProviderTests(unittest.TestCase):
         self.assertEqual(base64.b64decode(result["content_b64"]), shift_jis_bytes)
         self.assertIsNone(result["encoding"])
 
+    def test_episode_that_anidb_lists_as_a_special_is_skipped(self):
+        for episode_no in (None, [None], "S1", "C1"):
+            with self.subTest(series_anidb_episode_no=episode_no):
+                provider, calls = self._provider({})
+                video = {
+                    "kind": "episode",
+                    "series": "One Piece",
+                    "season": 0,
+                    "episode": 1,
+                    "year": 1999,
+                    "series_anidb_id": 69,
+                    "series_anidb_episode_id": 312669,
+                    "series_anidb_episode_no": episode_no,
+                    "name": "One.Piece.S00E01.mkv",
+                }
+                self.assertEqual(provider.search(video, [{"alpha3": "eng"}], {}), [])
+                self.assertEqual(calls, [])
+
 
 if __name__ == "__main__":
     unittest.main()

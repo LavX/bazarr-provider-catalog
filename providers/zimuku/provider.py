@@ -92,6 +92,7 @@ _ROMAN_SEASONS = {
 _SEASON_CN_RE = re.compile(r"第\s{0,4}([0-9零一二三四五六七八九十]{1,6})\s{0,4}[季期]")
 _SEASON_QI_RE = re.compile(r"(?<![0-9A-Za-z])(\d{1,2})\s{0,4}期")
 _SEASON_EN_RE = re.compile(r"\b(?:season\s{0,4}|s)(\d{1,2})\b", re.I)
+_SEASON_ORDINAL_EN_RE = re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)\s{0,4}season\b", re.I)
 _DIR_SEASON_EN_RE = re.compile(r"(?<![0-9A-Za-z])(?:season[\s._-]{0,4}|s)0*(\d{1,2})(?![0-9A-Za-z])", re.I)
 _DIR_MULTI_SEASON_RE = re.compile(r"(?<![0-9A-Za-z])(?:season[\s._-]{0,4}|s)0*(\d{1,2})\s{0,4}[-~～+]\s{0,4}(?:(?:season[\s._-]{0,4}|s)0*)?(\d{1,2})(?![0-9A-Za-z])", re.I)
 _SEASON_ROMAN_RE = re.compile(
@@ -575,18 +576,37 @@ class ZimukuProvider:
         query = _query_for_title(title, video)
         search_url = f"{SEARCH_URL}?q={urllib.parse.quote_plus(query)}"
         search_response = self._bypass_get(search_url, config)
+        title_rows = self._collect_search_rows(
+            search_response,
+            search_url,
+            video,
+            requested,
+            config,
+            has_prior_hits=has_prior_hits,
+        )
         if (
-            video.get("kind") == "episode"
+            not title_rows
+            and video.get("kind") == "episode"
             and video.get("season")
             and query != title
-            and not _has_search_items(search_response.content)
         ):
             # Zimuku lists anime under Chinese/Japanese titles without "S02",
-            # and the ".S02" suffix turns a matching title into zero results.
-            # Seasons are still filtered below from the result titles.
+            # and the ".S02" suffix can turn a matching title into zero results
+            # or only unrelated season hits. Seasons are still filtered below.
             _sleep(config)
             search_url = f"{SEARCH_URL}?q={urllib.parse.quote_plus(title)}"
             search_response = self._bypass_get(search_url, config)
+            title_rows = self._collect_search_rows(
+                search_response,
+                search_url,
+                video,
+                requested,
+                config,
+                has_prior_hits=has_prior_hits,
+            )
+        return title_rows
+
+    def _collect_search_rows(self, search_response, search_url, video, requested, config, has_prior_hits=False):
         title_rows = []
         seen_local = set()
         for row in parse_search_subtitle_rows(search_response.content, video):
@@ -1000,6 +1020,8 @@ def _item_matches_video(title, video):
     if not item_tokens:
         return True
     for candidate in _title_candidates(video):
+        if _has_non_ascii_letter(candidate) and _title_in_entry(title, [candidate]):
+            return True
         candidate_tokens = _title_latin_tokens(candidate)
         if candidate_tokens:
             if item_tokens == candidate_tokens:
@@ -1026,7 +1048,7 @@ def _only_season_tail(tokens):
             continue
         if token.isdigit() and len(token) <= 2:
             continue
-        if re.fullmatch(r"s\d{1,2}", token):
+        if re.fullmatch(r"s\d{1,2}|\d{1,2}(?:st|nd|rd|th)", token):
             continue
         return False
     return True
@@ -1144,6 +1166,9 @@ def _season_from_title(title):
     if match:
         return int(match.group(1))
     match = _SEASON_EN_RE.search(text)
+    if match:
+        return int(match.group(1))
+    match = _SEASON_ORDINAL_EN_RE.search(text)
     if match:
         return int(match.group(1))
     match = _SEASON_ROMAN_RE.search(text)
@@ -1613,6 +1638,10 @@ def _explicit_season_in_segment(segment):
             if parsed not in seasons:
                 seasons.append(parsed)
         for match in _DIR_SEASON_EN_RE.finditer(text):
+            parsed = int(match.group(1))
+            if parsed not in seasons:
+                seasons.append(parsed)
+        for match in _SEASON_ORDINAL_EN_RE.finditer(text):
             parsed = int(match.group(1))
             if parsed not in seasons:
                 seasons.append(parsed)

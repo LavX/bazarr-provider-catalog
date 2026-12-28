@@ -1640,6 +1640,66 @@ class ZimukuCrossTitleMergeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 provider._http_get_response("https://zimuku.org/file.zip")
 
+    def test_anime_ordinal_season_mixed_script_inline_and_wrong_season_retry_offline(self):
+        self.assertEqual(self.mod._season_from_title("从零开始的异世界生活 Re:ゼロから始める異世界生活 2nd Season (2020)"), 2)
+        self.assertEqual(self.mod._season_from_title("药屋少女的呢喃 3rd Season (2025)"), 3)
+
+        # Inline anime search row with mixed-script alias (ASCII prefix + Japanese kana + 2nd Season)
+        inline_html = (
+            '<div class="item"><p class="tt clearfix">'
+            '<a href="/subs/22.html"><b>从零开始的异世界生活 Re:ゼロから始める異世界生活 2nd Season (2020)</b></a></p>'
+            '<div class="sublist"><table><tbody><tr><td>'
+            '<img alt="简体" src="/images/v2/flag/china.gif">'
+            '<a href="/detail/2201.html" title="[Group][从零开始的异世界生活 第二季][01-13][1080P].sc.zip">'
+            '<b>[Group][从零开始的异世界生活 第二季][01-13][1080P].sc.zip</b></a>'
+            '</td></tr></tbody></table></div></div>'
+        ).encode("utf-8")
+        video = {
+            "kind": "episode",
+            "series": "Re:ZERO -Starting Life in Another World-",
+            "season": 2,
+            "episode": 5,
+            "alternative_series": ["Re:ゼロから始める異世界生活"],
+        }
+        rows = self.mod.parse_search_subtitle_rows(inline_html, video)
+        self.assertEqual([r["detail_url"] for r in rows], ["https://zimuku.org/detail/2201.html"])
+        self.assertEqual(rows[0]["season"], 2)
+
+        # When ".S03" returns only Season 1 items (0 matching Season 3 rows), retry bare title.
+        provider = self.mod.ZimukuProvider()
+        base = "https://zimuku.org"
+        pages = {
+            f"{base}/search?q=Example+Show.S03": (
+                '<div class="item"><p class="tt clearfix"><a href="/subs/1"><b>Example Show (2016)</b></a></p></div>'
+            ),
+            f"{base}/search?q=Example+Show": (
+                '<div class="item"><p class="tt clearfix">'
+                '<a href="/subs/3"><b>示例番剧 第三季 Example Show 3rd Season (2024)</b></a></p></div>'
+            ),
+            f"{base}/subs/3": (
+                '<table><tbody><tr><td><a href="/detail/303.html">[Group][示例番剧 第三季][01-12][1080P].zip</a></td>'
+                '<td class="tac lang"><img src="/china.png"></td></tr></tbody></table>'
+            ),
+        }
+        searched = []
+
+        def stub(url, timeout=30, referer=None, allow_redirects=True):
+            del timeout, referer, allow_redirects
+            if "/search?q=" in url:
+                searched.append(url)
+            return self.mod.HttpResponse(200, pages.get(url, "<html></html>").encode("utf-8"), {}, url)
+
+        provider._http_get_response = stub
+        results = provider.search(
+            {"kind": "episode", "series": "Example Show", "season": 3, "episode": 4},
+            [{"alpha3": "zho"}],
+            {"request_delay_ms": 0},
+        )
+        self.assertEqual(searched, [f"{base}/search?q=Example+Show.S03", f"{base}/search?q=Example+Show"])
+        self.assertEqual([r["provider_payload"]["detail_url"] for r in results], [f"{base}/detail/303.html"])
+        self.assertTrue({"series", "season", "episode"}.issubset(results[0]["matches"]))
+        self.assertEqual(results[0]["score"], 100)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -5,6 +5,7 @@ import io
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 PROVIDER_DIR = ROOT / "providers" / "subx"
@@ -749,6 +750,265 @@ class SubXHardeningTests(unittest.TestCase):
         with mock.patch.object(self.mod.urllib.request, "build_opener", return_value=_BigOpener()):
             with self.assertRaises(ValueError):
                 provider._http_request("https://subx-api.duckdns.org/api/subtitles/1/download", "k")
+
+
+class SubXUpstreamParityTests(unittest.TestCase):
+    def setUp(self):
+        self.mod = _load_provider_module()
+        self.mod._RATE_STATE.clear()
+        self._sleep_patch = mock.patch.object(self.mod.time, "sleep")
+        self.mock_sleep = self._sleep_patch.start()
+        self._min_interval_patch = mock.patch.object(self.mod, "_MIN_REQUEST_INTERVAL", 0.0)
+        self._min_interval_patch.start()
+
+    def tearDown(self):
+        self._min_interval_patch.stop()
+        self._sleep_patch.stop()
+        self.mod._RATE_STATE.clear()
+
+    @staticmethod
+    def _item(title, *, id_="abc", season=None, episode=None, year=None, description=""):
+        return {
+            "id": id_,
+            "page_url": f"https://subx-api.duckdns.org/sub/{id_}",
+            "title": title,
+            "season": season,
+            "episode": episode,
+            "year": year,
+            "imdb_id": None,
+            "description": description,
+            "uploader_name": "tester",
+            "video_type": "episode" if episode is not None else "movie",
+            "downloads": 0,
+        }
+
+    def test_movie_imdb_hit_skips_title_search_and_miss_falls_back_to_validated_title(self):
+        provider = self.mod.SubXProvider()
+        calls = []
+
+        def stub(path, params, api_key, timeout=10):
+            del path, api_key, timeout
+            calls.append(dict(params))
+            if "imdb_id" in params:
+                return {"items": [], "total": 0}
+            return {
+                "items": [
+                    self._item("The Antisocial Network (2024)", id_="wrong", year=2024),
+                    self._item("Dune: Part Two (2024)", id_="part2", year=2024),
+                    self._item("Dune (1984)", id_="old", year=1984),
+                    self._item("Dune (2021) FORZADO", id_="forced", year=2021),
+                    self._item("Dune (2021)", id_="right", year=2021),
+                ],
+                "total": 5,
+            }
+
+        provider._http_get_json = stub
+        results = provider.search(
+            {"kind": "movie", "title": "Dune", "year": 2021, "imdb_id": "tt1160419"},
+            [{"alpha3": "spa"}],
+            {"api_key": "k"},
+        )
+        self.assertEqual([r["provider_payload"]["subtitle_id"] for r in results], ["right"])
+        self.assertIn("imdb_id", calls[0])
+        self.assertIn("title", calls[1])
+        self.assertEqual(calls[1]["year"], 2021)
+
+    def test_episode_query_sends_season_episode_and_falls_back_to_season_pack(self):
+        provider = self.mod.SubXProvider()
+        calls = []
+
+        def stub(path, params, api_key, timeout=10):
+            del path, api_key, timeout
+            calls.append(dict(params))
+            if "episode" in params:
+                return {"items": [], "total": 0}
+            return {
+                "items": [self._item("Game of Thrones S03", id_="pack", season=3, episode=None)],
+                "total": 1,
+            }
+
+        provider._http_get_json = stub
+        results = provider.search(
+            {
+                "kind": "episode",
+                "series": "Game of Thrones",
+                "season": 3,
+                "episode": 10,
+                "imdb_id": "tt2178796",
+            },
+            [{"alpha3": "spa"}],
+            {"api_key": "k"},
+        )
+        self.assertEqual(calls[0]["season"], 3)
+        self.assertEqual(calls[0]["episode"], 10)
+        self.assertEqual(calls[0]["imdb_id"], "tt2178796")
+        self.assertEqual(calls[1]["season"], 3)
+        self.assertNotIn("episode", calls[1])
+        self.assertEqual([r["provider_payload"]["subtitle_id"] for r in results], ["pack"])
+        self.assertTrue(results[0]["provider_payload"]["season_pack"])
+        self.assertEqual(results[0]["provider_payload"]["episode"], 10)
+
+        # Empty-string episode/season on a season pack still falls back to video values
+        blank_pack_result = provider._result(
+            {"kind": "episode", "series": "Game of Thrones", "season": 3, "episode": 10},
+            self._item("Game of Thrones S03", id_="pack-blank", season="", episode=""),
+            [None],
+            season_pack=True,
+        )
+        self.assertEqual(blank_pack_result["provider_payload"]["season"], 3)
+        self.assertEqual(blank_pack_result["provider_payload"]["episode"], 10)
+
+    def test_episode_with_series_imdb_id_validates_title_search_and_without_does_not(self):
+        dark_results = [
+            self._item("His Dark Materials S02E06", id_="his-dark-materials", season=2, episode=6),
+            self._item("Home Before Dark S02E06", id_="home-before-dark", season=2, episode=6),
+            self._item("Dark Matter S02E06", id_="dark-matter", season=2, episode=6),
+            self._item("Dark S02E06", id_="dark", season=2, episode=6, year=2017),
+        ]
+        provider = self.mod.SubXProvider()
+        seen_params = []
+
+        def stub(path, params, api_key, timeout=10):
+            del path, api_key, timeout
+            seen_params.append(dict(params))
+            self.assertNotIn("imdb_id", params)
+            return {"items": dark_results, "total": len(dark_results)}
+
+        provider._http_get_json = stub
+        validated = provider.search(
+            {
+                "kind": "episode",
+                "series": "Dark",
+                "season": 2,
+                "episode": 6,
+                "year": 2017,
+                "series_imdb_id": "tt5753856",
+            },
+            [{"alpha3": "spa"}],
+            {"api_key": "k"},
+        )
+        self.assertEqual([r["provider_payload"]["subtitle_id"] for r in validated], ["dark"])
+        self.assertEqual(seen_params[0]["season"], 2)
+        self.assertEqual(seen_params[0]["episode"], 6)
+
+        unvalidated = provider.search(
+            {
+                "kind": "episode",
+                "series": "Dark",
+                "season": 2,
+                "episode": 6,
+                "year": 2017,
+            },
+            [{"alpha3": "spa"}],
+            {"api_key": "k"},
+        )
+        self.assertEqual(len(unvalidated), len(dark_results))
+
+    def test_title_validators_and_linear_time(self):
+        import time as _time
+
+        movie = {"kind": "movie", "title": "Dune", "year": 2021, "alternative_titles": ["Dune: Part One"]}
+        for raw, year, expected in (
+            ("Dune (2021)", 2021, True),
+            ("Dune (2021) aka Dune: Part One - 4K", 2021, True),
+            ("Dune: Part One (2021)", 2021, True),
+            ("The Antisocial Network (2024)", 2024, False),
+            ("Dune (1984)", 1984, False),
+            ("Dune (2021) FORZADO", 2021, False),
+        ):
+            self.assertIs(
+                self.mod._title_search_item_ok(self._item(raw, year=year), movie, "movie", ["Dune", "Dune: Part One"]),
+                expected,
+                raw,
+            )
+
+        aka_movie = {"kind": "movie", "title": "AKA", "year": 2023}
+        self.assertTrue(
+            self.mod._title_search_item_ok(self._item("AKA (2023)", year=2023), aka_movie, "movie", ["AKA"])
+        )
+        self.assertTrue(
+            self.mod._title_search_item_ok(self._item("AKA (2023) - 1080p", year=2023), aka_movie, "movie", ["AKA"])
+        )
+
+        ep = {"kind": "episode", "series": "Game of Thrones", "season": 3, "episode": 10}
+        for raw, expected in (
+            ("Game of Thrones S03E10", True),
+            ("Game of Thrones S03", True),
+            ("Game of Thrones (2011) S03 E01-10", True),
+            ("Game of Thrones: House of Cards S03E10", False),
+            ("Game of Thrones S03E10 FORZADO", False),
+        ):
+            self.assertIs(
+                self.mod._title_search_item_ok(self._item(raw), ep, "episode", ["Game of Thrones"]),
+                expected,
+                raw,
+            )
+
+        start = _time.perf_counter()
+        self.mod._title_search_item_ok(self._item("a" + (" " * 40000) + "x"), ep, "episode", ["Game of Thrones"])
+        self.assertLess(_time.perf_counter() - start, 0.1)
+
+    def test_retry_after_and_bounded_rate_limit_pacing(self):
+        import time as _time
+
+        for header, expected in (
+            ("45", 45),
+            ("0", 0),
+            (None, None),
+            ("Wed, 21 Oct 2026 07:28:00 GMT", None),
+            ("-5", None),
+        ):
+            headers = {"Retry-After": header} if header is not None else {}
+            self.assertEqual(self.mod._retry_after_seconds(headers), expected)
+
+        # Search 429 with long Retry-After (> _MAX_INLINE_WAIT) throttles immediately without sleeping
+        provider = self.mod.SubXProvider()
+        calls = []
+
+        def long_429(path, params, api_key, timeout=10):
+            del path, params, api_key, timeout
+            calls.append(1)
+            raise self.mod.RateLimited("throttled", retry_after=300)
+
+        provider._http_get_json = long_429
+        with self.assertRaisesRegex(self.mod.RateLimited, "Retry-After: 300"):
+            provider.search({"kind": "movie", "title": "Dune"}, [{"alpha3": "spa"}], {"api_key": "k"})
+        self.assertEqual(len(calls), 1)
+        self.mock_sleep.assert_not_called()
+
+        # Download 429 with short Retry-After retries once, then throttles on second 429
+        dl_calls = []
+
+        def short_then_long_429(path, api_key, timeout=30):
+            del path, api_key, timeout
+            dl_calls.append(1)
+            raise self.mod.RateLimited("throttled", retry_after=2 if len(dl_calls) == 1 else 90)
+
+        provider._http_get_bytes = short_then_long_429
+        with self.assertRaisesRegex(self.mod.RateLimited, "Retry-After: 90"):
+            provider.download(
+                {"download_url": "https://subx-api.duckdns.org/api/subtitles/1/download"},
+                {"alpha3": "spa"},
+                {"api_key": "k"},
+            )
+        self.assertEqual(len(dl_calls), 2)
+        self.mock_sleep.assert_called_once_with(2)
+
+        # Pacing caps window wait at _MAX_PACE_WAIT and separates search/download buckets
+        self.mock_sleep.reset_mock()
+        self.mod._record_rate_limit(
+            {"X-RateLimit-Limit": "100", "X-RateLimit-Remaining": "1", "X-RateLimit-Reset": str(int(_time.time()) + 500)},
+            "search",
+        )
+        self.mod._record_rate_limit(
+            {"X-RateLimit-Limit": "2", "X-RateLimit-Remaining": "2", "X-RateLimit-Reset": str(int(_time.time()) + 30)},
+            "download",
+        )
+        self.mod._pace_before_request("search")
+        self.mock_sleep.assert_called_once_with(self.mod._MAX_PACE_WAIT)
+        self.mock_sleep.reset_mock()
+        self.mod._pace_before_request("download")
+        self.mock_sleep.assert_not_called()
 
 
 if __name__ == "__main__":
