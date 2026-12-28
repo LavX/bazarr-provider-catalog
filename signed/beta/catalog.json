@@ -1,8 +1,8 @@
 {
   "channel": "beta",
-  "expires": "2027-03-27T14:20:00Z",
+  "expires": "2027-03-28T11:08:11Z",
   "name": "Bazarr Provider Catalog",
-  "not_before": "2026-12-27T14:20:00Z",
+  "not_before": "2026-12-28T11:08:11Z",
   "plugins": [],
   "providers": [
     {
@@ -2027,7 +2027,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "fa13221633570ece0493cf87d9344a8158d3e390f52a49db221e4b8533f5ad3b",
+        "bundle_sha256": "0ca47d187fb9ce3b3152d622f3ed32d4dcb88753284fb61b71da801bef2842b9",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -2057,7 +2057,7 @@
         "entry_class": "SubvaultProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "f852916766b7aeb292ec34b59f491311fe06c46c2cd8aba80ff300bee2fd58df"
+          "provider.py": "8bb24d4c4f918a80b08c1343a793012d6ec910df390f106aefc7abfab34be822"
         },
         "languages": [
           "ara",
@@ -2123,7 +2123,7 @@
         "supported_media": [
           "episode"
         ],
-        "version": "0.2.2"
+        "version": "0.2.3"
       }
     },
     {
@@ -2734,7 +2734,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "9eaf76cd85f8351963629a842965925460bbed013d146541d90ab860a707529d",
+        "bundle_sha256": "ff5205d3639862ba3af045e06524ca9263a96da85486a56fda75a239ef6e421c",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -2819,7 +2819,7 @@
         "entry_class": "JimakuProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "9fe8809d72a2b848678c0899b418d59b96c3c121c092c677cd15904e1a6a69a9"
+          "provider.py": "ae704168d4b9ab9ed3eac13de8d2fac88f1aaa695ed6551711938548ba520f10"
         },
         "languages": [
           "jpn"
@@ -2843,13 +2843,13 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.7"
+        "version": "0.1.8"
       }
     },
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "03e2393921d22bc2c15a8ce3e2e1400915c76996bc52ee40e152b9c2daad56b6",
+        "bundle_sha256": "940a9078698fd5fecbbe9d71c296054f720b449bd05ea74ef852c220310fb2ad",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -2902,7 +2902,7 @@
         "entry_class": "KaragargaProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "0509ee47fc26a8d986a9667e4faf5a00ec4dbf4037d4f7f9888113fa77d12bb4"
+          "provider.py": "ac016da96e564e277ff954a901b27137f190122dfe70615e5f4e97ff92f01ea6"
         },
         "languages": [
           "eng"
@@ -2927,7 +2927,7 @@
         "supported_media": [
           "movie"
         ],
-        "version": "0.1.9"
+        "version": "0.1.10"
       }
     },
     {
@@ -4963,7 +4963,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "bb8795f765a27940286655040834be1cadb5bd92d75ae4aa243a62576e230933",
+        "bundle_sha256": "d11b9215f76b77c647d527a317ffcc758bcc3c4a2fc6a6eeee908aeeb8a3214b",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -5013,7 +5013,7 @@
         "entry_class": "OpenSubtitlesComProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "2e8f915411e969b98f4d49ab515f4417023cebde562ae92ad966b7da742565ec"
+          "provider.py": "c54165674fcf18dd9dfabf27505e13e2610f4dafd1e57234ceddad2b52abd02a"
         },
         "languages": [
           "abk",
@@ -5134,13 +5134,13 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.14"
+        "version": "0.1.15"
       }
     },
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "ccf7a2a65e53e77757ef3e80e15525d07357722666433280ed1ac2ca751ae658",
+        "bundle_sha256": "43745dad255fb1fd2d2d410b2a3040517e758ff19a9c33c7e44662cf5cafc5ff",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -5184,7 +5184,7 @@
         "entry_class": "PipocasProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "f19cca9e227a82717a83e7c65f15faf4890c69d5e165f1f698d2d725b7b32101"
+          "provider.py": "42706a0263c6bb3627462d54488a2fb1f3a85ff3512c625411e93ea4885c8012"
         },
         "languages": [
           "eng",
@@ -5212,7 +5212,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.9"
+        "version": "0.1.10"
       }
     },
     {
@@ -6420,10 +6420,24 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "e300edfc4b409c10e2e76fd8ceb6976c8e19090cb65d9dfafa7d34ddb6be4528",
+        "bundle_sha256": "5fd44a14f92db2f52f124207a9419fd0dfb36ffc6a414b1bf090941fb456f2c7",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
+            "flaresolverr_timeout_ms": {
+              "default": 25000,
+              "description": "Maximum time FlareSolverr may spend fetching a Subs4Free page when inline Anubis solving fails or Cloudflare blocks the request.",
+              "maximum": 60000,
+              "minimum": 5000,
+              "title": "FlareSolverr timeout (ms)",
+              "type": "integer"
+            },
+            "flaresolverr_url": {
+              "default": "",
+              "description": "Optional FlareSolverr /v1 endpoint used as a fallback when inline Anubis solving fails or Cloudflare challenges subs4free.info.",
+              "title": "FlareSolverr URL",
+              "type": "string"
+            },
             "operation_timeout_seconds": {
               "default": 90,
               "description": "Longest a search or download may take, Anubis solves and request delays included. Bazarr gives the provider at least 30 seconds more than this, so it stops on its own and reports the site as unavailable instead of being cut off.",
@@ -6454,12 +6468,13 @@
             }
           ]
         },
-        "description": "Scrapes subs4free.info for Greek and English movie subtitles, solving the site's Anubis proof-of-work challenge inline. Supports ZIP and RAR archives.",
+        "description": "Scrapes subs4free.info for Greek and English movie subtitles, solving the site's Anubis proof-of-work challenge inline with optional FlareSolverr fallback for Cloudflare or stubborn Anubis blocks. Supports ZIP and RAR archives.",
         "entry_class": "Subs4FreeProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "19edcc7bcf7602365170bf3fd2f784fda4333292063d34b5443b0245e0a98f24"
+          "provider.py": "fd9ba71e5048fe292317890f9874aa1a3434aec1c7069189d5879b5be842c524"
         },
+        "flaresolverr": true,
         "languages": [
           "ell",
           "eng"
@@ -6480,7 +6495,7 @@
         "supported_media": [
           "movie"
         ],
-        "version": "0.2.2"
+        "version": "0.2.3"
       }
     },
     {
@@ -6862,7 +6877,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "91ad9a3cf781ebf6693999b7fae103a7da22fe17ac225fde862cec5c4e0add60",
+        "bundle_sha256": "931dcddc0e365265fdfd81f9f247e199bd231480285f25849607b35ca04dbf96",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -6892,7 +6907,7 @@
         "entry_class": "SubsarrProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "9440efba0c64041e415f21a204db2850487b7e3deee92d8c19f5b0727ad70546"
+          "provider.py": "6fb378996a078d60f98b7036533b600d35f70f6fd961a0c4da035bf1eabf6ebc"
         },
         "languages": [
           "abk",
@@ -7004,7 +7019,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.5"
+        "version": "0.1.6"
       }
     },
     {
@@ -7134,6 +7149,78 @@
           "episode"
         ],
         "version": "0.1.2"
+      }
+    },
+    {
+      "manifest": {
+        "api_version": "bazarr.provider-hub.v1",
+        "bundle_sha256": "54431295b74aa0bddc73bb0b8ba3912042020bb1b790e54e959adab5e9d763f4",
+        "config_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "cookies": {
+              "description": "Browser Cookie header from a logged-in subsland.com session. Only uid and pass are used; copy the full Cookie request header from your browser.",
+              "minLength": 1,
+              "secret": true,
+              "title": "Session Cookies",
+              "type": "string"
+            },
+            "request_delay_ms": {
+              "default": 0,
+              "description": "Optional politeness delay between HTTP calls to subsland.com.",
+              "maximum": 5000,
+              "minimum": 0,
+              "title": "Delay between requests (ms)",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "cookies"
+          ],
+          "type": "object"
+        },
+        "dependencies": {
+          "requirements": [
+            {
+              "hashes": [
+                "sha256:877285e6adab3d6b0f9b295d954d121fc21a0305be8526038218e8f08be76df6"
+              ],
+              "name": "ua-generator",
+              "version": "2.1.6"
+            }
+          ]
+        },
+        "description": "Scrapes subsland.com for Bulgarian, English, and Russian movie and episode subtitles, including season packs. Requires browser session cookies (uid and pass).",
+        "entry_class": "SubslandProvider",
+        "entry_module": "provider",
+        "files": {
+          "provider.py": "a102c56a49030788f0cc6edcf21dfb65161d52cd230dcc18241be677ce430888"
+        },
+        "languages": [
+          "bul",
+          "eng",
+          "rus"
+        ],
+        "name": "Subsland",
+        "provider_id": "subsland",
+        "schema_version": 1,
+        "secret_fields": [
+          "cookies"
+        ],
+        "source": {
+          "catalog_url": "https://github.com/LavX/bazarr-provider-catalog/blob/main/catalog.json",
+          "commit": "0000000000000000000000000000000000000000",
+          "path": "providers/subsland",
+          "ref": "main",
+          "repo": "LavX/bazarr-provider-catalog",
+          "trusted": true,
+          "type": "github"
+        },
+        "supported_media": [
+          "movie",
+          "episode"
+        ],
+        "version": "0.1.0"
       }
     },
     {
@@ -7530,7 +7617,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "1eff528c8f5038482ed85fe0d96984371685a071a9d0f03349752bd5cfc805f1",
+        "bundle_sha256": "7443c24e8f4b219603e8bd016e5d23f214ef468776be40cfd29640dfad0e9f54",
         "config_schema": {
           "additionalProperties": false,
           "properties": {},
@@ -7539,14 +7626,15 @@
         "dependencies": {
           "requirements": []
         },
-        "description": "Queries api.subt.is for Spanish movie subtitles using hash, file size, filename, and alternative filename lookups. No login or API key required.",
+        "description": "Queries api.subt.is/v2 for Spanish movie subtitles in a single match request using OpenSubtitles hash, file size, filename, and IMDb ID. No login or API key required.",
         "entry_class": "SubtisProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "7787d6ea55a509f8730116493412a9fe6d2205d88dd324b08ff3238b9826834f"
+          "provider.py": "d4d6bc2d65324064a5a64abed06f1289f6b07284f0171bd2a8fd8f79ed9e82c1"
         },
         "languages": [
-          "spa"
+          "spa",
+          "spa-MX"
         ],
         "name": "Subtis",
         "provider_id": "subtis",
@@ -7564,7 +7652,7 @@
         "supported_media": [
           "movie"
         ],
-        "version": "0.1.1"
+        "version": "0.2.0"
       }
     },
     {
@@ -7975,7 +8063,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "cfa5745441634a568764d362db82f0c80b09f09d928ef30e3a8f6be2056f8cca",
+        "bundle_sha256": "584e8b5118542c730d4c5bf9991afc3a2c235f9986b0abfc90e7eff402cdf37f",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -8006,7 +8094,7 @@
         "entry_class": "SubXProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "4ba46b4c8b5cda0ed03786b337eb3e3b282d33dd3fedbc06f70a701daf4dd49c"
+          "provider.py": "4c9877e1a4b691abfbd0484f2c311e78399552a56b24ea765f22f24276b7cc91"
         },
         "languages": [
           "spa"
@@ -8030,7 +8118,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.4"
+        "version": "0.1.5"
       }
     },
     {
@@ -8323,7 +8411,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "70959423cb456f6c06fb039a8ffe4a7fdbc10cdbfef50a53dea927fc2a2cf2ec",
+        "bundle_sha256": "ecead29af4d4b7befcbb566601ff68700bf8c5fb72f67dee56f1246a59af2a12",
         "config_schema": {
           "additionalProperties": false,
           "type": "object"
@@ -8335,7 +8423,7 @@
         "entry_class": "TsukiHimeProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "4d8158a68d92c2b5926312a5fc4843f005b48f13974a6ef5a367fa6b3ede4dc3"
+          "provider.py": "30c36da8b24e079977b1725b565b9b3bb99f9c7069ec83a4b818d4575715f47c"
         },
         "languages": [
           "afr",
@@ -8422,7 +8510,7 @@
           "episode",
           "movie"
         ],
-        "version": "0.1.5"
+        "version": "0.1.6"
       }
     },
     {
@@ -9067,10 +9155,18 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "2d6703aecd87123195c9be6c2291ecde2f602c67b640c158ea12370135d7aafd",
+        "bundle_sha256": "608073d8b763e1ce56f480c720dbb44d41a0ae730cf69e8fdebe2a12d2886bfe",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
+            "detect_seconds": {
+              "default": 300,
+              "description": "Maximum audio window in seconds extracted for Whisper language detection.",
+              "maximum": 86400,
+              "minimum": 30,
+              "title": "Language detection window (seconds)",
+              "type": "integer"
+            },
             "endpoint": {
               "description": "Base URL of the Whisper web service.",
               "title": "Whisper endpoint",
@@ -9118,7 +9214,7 @@
         "entry_class": "WhisperAIProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "729354ebc8a57b0f11c02ea32f7d86c9046e0d06c051c424cfcca1d6fee8bef6"
+          "provider.py": "c36fd0698b3b64ebd759757bccdbb48ff25c264148b634e32618a1d56a3641f3"
         },
         "languages": [
           "afr",
@@ -9238,7 +9334,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.4"
+        "version": "0.1.5"
       }
     },
     {
@@ -10315,7 +10411,7 @@
       "manifest": {
         "anti_captcha": true,
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "9df8c5e3eea68a3738e961662f0fc0d859a8ce702b92c2610d03f44ba877ac30",
+        "bundle_sha256": "6426c6283bf07a0bfc77c6af773456291524e73494281f88834825f281393f1b",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -10373,7 +10469,7 @@
         "entry_class": "ZimukuProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "b2296c6e95c54e3eb5cced6e0341df94fd12a1af8c7fe1c83c790f10b08a66e4",
+          "provider.py": "59b10098cc23653eded12fbb320e4f47063fcc0f950608dc2823ed42bf61131a",
           "yunsuo_templates.py": "abad0d629bb24b28c40f7dc5a0257660266e6be449fbd8cda81a044d26c4959d"
         },
         "languages": [
@@ -10402,11 +10498,11 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.16"
+        "version": "0.1.17"
       }
     }
   ],
   "schema_version": 2,
-  "signed_version": 1798381200,
-  "source_commit": "59f7170ac9cc072007689956d662a4ecb6223a16"
+  "signed_version": 1798456091,
+  "source_commit": "e5b0ad072a55e555791d449bb9130a6114c17fd7"
 }
