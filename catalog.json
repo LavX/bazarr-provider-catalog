@@ -2730,7 +2730,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "9eaf76cd85f8351963629a842965925460bbed013d146541d90ab860a707529d",
+        "bundle_sha256": "24524f3c6a88054d15df1c0c8f03b378ba9235f445689b3a474721bf6cd0a83c",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -2815,7 +2815,7 @@
         "entry_class": "JimakuProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "9fe8809d72a2b848678c0899b418d59b96c3c121c092c677cd15904e1a6a69a9"
+          "provider.py": "9d4b228aa324f0ed7c17054382475715cd0acdd032ce874dc83a688e774f32f1"
         },
         "languages": [
           "jpn"
@@ -2839,7 +2839,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.7"
+        "version": "0.1.8"
       }
     },
     {
@@ -6858,7 +6858,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "91ad9a3cf781ebf6693999b7fae103a7da22fe17ac225fde862cec5c4e0add60",
+        "bundle_sha256": "02955b0640b6d9e206537ace7a5162b3e6ca014ffeec1c6fe9bac0f03ebbf304",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -6888,7 +6888,7 @@
         "entry_class": "SubsarrProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "9440efba0c64041e415f21a204db2850487b7e3deee92d8c19f5b0727ad70546"
+          "provider.py": "d490290e1718b49a4785619126579962a1ea2db92654526c8001ff32636a4179"
         },
         "languages": [
           "abk",
@@ -7000,7 +7000,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.5"
+        "version": "0.1.6"
       }
     },
     {
@@ -7971,7 +7971,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "cfa5745441634a568764d362db82f0c80b09f09d928ef30e3a8f6be2056f8cca",
+        "bundle_sha256": "6e914aeeb9845f39031440ed160068409400da2dc5373bf0d86b68f589a80d5d",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -8002,7 +8002,7 @@
         "entry_class": "SubXProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "4ba46b4c8b5cda0ed03786b337eb3e3b282d33dd3fedbc06f70a701daf4dd49c"
+          "provider.py": "a6c6fa5e6ef1cb2ca50416526ed4117f9c3b2f157e15765fbec35fe9f5d7e2eb"
         },
         "languages": [
           "spa"
@@ -8026,7 +8026,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.4"
+        "version": "0.1.5"
       }
     },
     {
@@ -8319,7 +8319,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "70959423cb456f6c06fb039a8ffe4a7fdbc10cdbfef50a53dea927fc2a2cf2ec",
+        "bundle_sha256": "ecead29af4d4b7befcbb566601ff68700bf8c5fb72f67dee56f1246a59af2a12",
         "config_schema": {
           "additionalProperties": false,
           "type": "object"
@@ -8331,7 +8331,7 @@
         "entry_class": "TsukiHimeProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "4d8158a68d92c2b5926312a5fc4843f005b48f13974a6ef5a367fa6b3ede4dc3"
+          "provider.py": "30c36da8b24e079977b1725b565b9b3bb99f9c7069ec83a4b818d4575715f47c"
         },
         "languages": [
           "afr",
@@ -8418,7 +8418,7 @@
           "episode",
           "movie"
         ],
-        "version": "0.1.5"
+        "version": "0.1.6"
       }
     },
     {
@@ -9063,10 +9063,18 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "2d6703aecd87123195c9be6c2291ecde2f602c67b640c158ea12370135d7aafd",
+        "bundle_sha256": "608073d8b763e1ce56f480c720dbb44d41a0ae730cf69e8fdebe2a12d2886bfe",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
+            "detect_seconds": {
+              "default": 300,
+              "description": "Maximum audio window in seconds extracted for Whisper language detection.",
+              "maximum": 86400,
+              "minimum": 30,
+              "title": "Language detection window (seconds)",
+              "type": "integer"
+            },
             "endpoint": {
               "description": "Base URL of the Whisper web service.",
               "title": "Whisper endpoint",
@@ -9114,7 +9122,7 @@
         "entry_class": "WhisperAIProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "729354ebc8a57b0f11c02ea32f7d86c9046e0d06c051c424cfcca1d6fee8bef6"
+          "provider.py": "c36fd0698b3b64ebd759757bccdbb48ff25c264148b634e32618a1d56a3641f3"
         },
         "languages": [
           "afr",
@@ -9234,7 +9242,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.4"
+        "version": "0.1.5"
       }
     },
     {
@@ -10311,7 +10319,7 @@
       "manifest": {
         "anti_captcha": true,
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "9df8c5e3eea68a3738e961662f0fc0d859a8ce702b92c2610d03f44ba877ac30",
+        "bundle_sha256": "6426c6283bf07a0bfc77c6af773456291524e73494281f88834825f281393f1b",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -10369,7 +10377,7 @@
         "entry_class": "ZimukuProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "b2296c6e95c54e3eb5cced6e0341df94fd12a1af8c7fe1c83c790f10b08a66e4",
+          "provider.py": "59b10098cc23653eded12fbb320e4f47063fcc0f950608dc2823ed42bf61131a",
           "yunsuo_templates.py": "abad0d629bb24b28c40f7dc5a0257660266e6be449fbd8cda81a044d26c4959d"
         },
         "languages": [
@@ -10398,7 +10406,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.16"
+        "version": "0.1.17"
       }
     }
   ],

@@ -1,9 +1,17 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "2d6703aecd87123195c9be6c2291ecde2f602c67b640c158ea12370135d7aafd",
+  "bundle_sha256": "608073d8b763e1ce56f480c720dbb44d41a0ae730cf69e8fdebe2a12d2886bfe",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
+      "detect_seconds": {
+        "default": 300,
+        "description": "Maximum audio window in seconds extracted for Whisper language detection.",
+        "maximum": 86400,
+        "minimum": 30,
+        "title": "Language detection window (seconds)",
+        "type": "integer"
+      },
       "endpoint": {
         "description": "Base URL of the Whisper web service.",
         "title": "Whisper endpoint",
@@ -51,7 +59,7 @@
   "entry_class": "WhisperAIProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "729354ebc8a57b0f11c02ea32f7d86c9046e0d06c051c424cfcca1d6fee8bef6"
+    "provider.py": "c36fd0698b3b64ebd759757bccdbb48ff25c264148b634e32618a1d56a3641f3"
   },
   "languages": [
     "afr",
@@ -171,5 +179,5 @@
     "movie",
     "episode"
   ],
-  "version": "0.1.4"
+  "version": "0.1.5"
 }

@@ -178,6 +178,9 @@ class TsukiHimeProvider:
             # keyed by the episode number: queried with the AniDB episode id
             # it returns no torrents for any show, while the episode number
             # returns them.
+            # When series_anidb_episode_no is explicitly None (or non-positive, such as
+            # an AniDB special like "S1"), AniDB lists the episode as a special with no
+            # regular episode number. Never fall back to video["episode"].
             episode_id = _positive_id(_scalar(video.get("series_anidb_episode_id")))
             episode_no = _positive_id(_scalar(video.get("series_anidb_episode_no")))
             if anidb_id is None or episode_id is None or episode_no is None:
