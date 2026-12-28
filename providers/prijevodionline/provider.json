@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "8481362e6aabbeccbb813cf10361e748e6f4b2872506c767a15ab655b2bb9505",
+  "bundle_sha256": "9d1e6521c4fea6305afc4f3e9e8f5e6a92e55459608aa9223733403bbc0a462e",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -90,7 +90,7 @@
   "entry_class": "PrijevodiOnlineProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "5606b9af70acbbcf928b137a73721935d2b3bdedc6ae50a1b9c1cb0bf7684687"
+    "provider.py": "924257f86c34eb5fee5763f8362e3e2eaeb643f06a6e73ac65c9c4f831cb65e3"
   },
   "flaresolverr": true,
   "languages": [

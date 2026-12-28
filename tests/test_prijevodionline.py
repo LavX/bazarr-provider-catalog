@@ -2768,15 +2768,27 @@ class TicketAndHardeningTests(ProviderTestCase):
     def test_ticket_refusal_reasons_honored_without_bypass(self):
         fixed_now = 1798462800.0  # 2026-12-28T13:00:00Z
 
-        # 1. cooldown -> APIThrottled with retryAfterSeconds
-        site = anonymous_site()
-        site.on("POST", API + "/downloads/ticket", ticket_refused("cooldown", retryAfterSeconds=95))
-        provider = self.provider(site)
-        with self.assertRaises(self.mod.APIThrottled) as caught:
-            provider.download(self.payload(access="granted"), HRV, {})
-        self.assertEqual(caught.exception.retry_after, 95)
-        self.assertEqual(site.count("GET", API + "/translations/series/120299/download"), 0)
-        self.assertFalse(provider._anonymous_grant_refused.get("series"))
+        # 1. cooldown -> APIThrottled with retryAfterSeconds (int, float ceiled, huge clamped, invalid fallback)
+        for raw_retry, expected_wait in (
+            (95, 95),
+            (4.2, 5),
+            ("4.2", 5),
+            (999999999, 86400),
+            (0, self.mod.DEFAULT_RETRY_AFTER_SECONDS),
+            (-3, self.mod.DEFAULT_RETRY_AFTER_SECONDS),
+            (True, self.mod.DEFAULT_RETRY_AFTER_SECONDS),
+            ("nan", self.mod.DEFAULT_RETRY_AFTER_SECONDS),
+            ("inf", self.mod.DEFAULT_RETRY_AFTER_SECONDS),
+            (None, self.mod.DEFAULT_RETRY_AFTER_SECONDS),
+        ):
+            site = anonymous_site()
+            site.on("POST", API + "/downloads/ticket", ticket_refused("cooldown", retryAfterSeconds=raw_retry))
+            provider = self.provider(site)
+            with self.assertRaises(self.mod.APIThrottled) as caught:
+                provider.download(self.payload(access="granted"), HRV, {})
+            self.assertEqual(caught.exception.retry_after, expected_wait, raw_retry)
+            self.assertEqual(site.count("GET", API + "/translations/series/120299/download"), 0)
+            self.assertFalse(provider._anonymous_grant_refused.get("series"))
 
         # 2. daily_cap and movie_cap -> APIThrottled honoring resetsAt
         for reason, signed_in, expect_signin_hint in (
@@ -2841,6 +2853,14 @@ class TicketAndHardeningTests(ProviderTestCase):
         site.on("POST", API + "/downloads/ticket", ticket_refused("blocked", cause="vpn", message="VPN not allowed"))
         with self.assertRaisesRegex(self.mod.ServiceUnavailable, "blocked downloads.*vpn"):
             self.provider(site).download(self.payload(access="free", list_price=0), HRV, {})
+
+        # Non-string endsAt must not be coerced into "(until 99999)".
+        site = anonymous_site()
+        site.on("POST", API + "/downloads/ticket", ticket_refused("temporarily_blocked", cause="other", endsAt=99999))
+        with self.assertRaises(self.mod.ServiceUnavailable) as caught:
+            self.provider(site).download(self.payload(access="free", list_price=0), HRV, {})
+        self.assertNotIn("until", str(caught.exception))
+        self.assertNotIn("99999", str(caught.exception))
 
         # 5. consent_required -> ServiceUnavailable; bulk_not_allowed -> ValueError
         site = anonymous_site()
@@ -2962,6 +2982,23 @@ class TicketAndHardeningTests(ProviderTestCase):
         site.on("POST", API + "/purchases/intent", quote_purchase(165016, cost=1))
         with self.assertRaisesRegex(self.mod.PaidDownloadRefused, "charged more than its quote"):
             provider.download(self.payload(165016, access="priced", list_price=1), SRP, config)
+
+        # Post-purchase double-charge: /purchases/confirm clears session.snapshot = None
+        # before /downloads/ticket runs; tokensSpent > 0 on that ticket MUST still trigger
+        # _record_ticket_spend and _overcharged.
+        site_post = cookie_member_site()
+        site_post.on("POST", API + "/purchases/intent", quote_purchase(120299, cost=1), quote_purchase(165016, cost=1))
+        site_post.on("POST", API + "/purchases/confirm", confirm_ok(120299, cost=1))
+        site_post.on("POST", API + "/downloads/ticket", ticket_ok(tokens_spent=1))
+        provider_post = self.provider(site_post)
+        with self.assertLogs("prijevodionline", "ERROR") as logs:
+            result = provider_post.download(self.payload(access="priced", list_price=1), HRV, config)
+        self.assertIn("archive_b64", result)
+        self.assertIn("spent 1 token via download ticket", "\n".join(logs.output))
+        self.assertTrue(provider_post._overcharged.get(("member", 4242)))
+        with self.assertRaisesRegex(self.mod.PaidDownloadRefused, "charged more than its quote"):
+            provider_post.download(self.payload(165016, access="priced", list_price=1), SRP, config)
+        self.assertEqual(site_post.count("POST", API + "/purchases/confirm"), 1)
 
         # Also test confirmation envelope wrapper in classify_confirm_outcome.
         wrapped_confirm = json.dumps(

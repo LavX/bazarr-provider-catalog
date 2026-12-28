@@ -2307,7 +2307,8 @@ class PrijevodiOnlineProvider:
         if cause_text in BLOCK_CAUSES and cause_text != "other":
             parts.append(cause_text)
         if reason == "temporarily_blocked":
-            ends_at = _clean_text(refusal.get("endsAt"))[:40]
+            raw_ends_at = refusal.get("endsAt")
+            ends_at = _clean_text(raw_ends_at)[:40] if isinstance(raw_ends_at, str) else ""
             if ends_at:
                 parts.append(f"until {ends_at}")
         raw_message = refusal.get("message")
@@ -2327,8 +2328,9 @@ class PrijevodiOnlineProvider:
             raise ServiceUnavailable(_api_changed("/downloads/ticket"))
         reason = str(refusal.get("reason") or "").strip()
         if reason == "cooldown":
-            raw_retry = _as_int(refusal.get("retryAfterSeconds"))
-            wait = raw_retry if raw_retry is not None and raw_retry >= 1 else DEFAULT_RETRY_AFTER_SECONDS
+            wait = _parse_retry_after_seconds(refusal.get("retryAfterSeconds"))
+            if wait is None:
+                wait = DEFAULT_RETRY_AFTER_SECONDS
             raise APIThrottled(
                 f"Prijevodi-Online download cooldown active; wait {wait}s before downloading again",
                 retry_after=wait,
@@ -2399,7 +2401,7 @@ class PrijevodiOnlineProvider:
         download_obj = self._parse_ticket_response(status, raw)
         raw_spent = download_obj.get("tokensSpent")
         tokens_spent = raw_spent if _is_plain_int(raw_spent) and raw_spent > 0 else 0
-        member_spent = identity.member and tokens_spent > 0
+        member_spent = (identity.member or identity.mode != "anonymous") and tokens_spent > 0
         if member_spent:
             self._record_ticket_spend(identity, payload, kind, tokens_spent)
         outcome = download_obj.get("outcome")
@@ -3062,6 +3064,18 @@ def _valid_ticket(value):
     if not text or len(text) > MAX_TICKET_CHARS or any(not (0x21 <= ord(ch) <= 0x7E) for ch in text):
         return None
     return text
+
+
+def _parse_retry_after_seconds(value):
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        seconds = float(value.strip()) if isinstance(value, str) else float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(seconds) or seconds <= 0:
+        return None
+    return max(1, min(86400, math.ceil(seconds)))
 
 
 def _parse_iso_timestamp(value):
