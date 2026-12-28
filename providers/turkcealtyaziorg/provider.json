@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "5963c76b9e6ee326a16936014a8d8dab97f016c52f91ef08c76c47e1f1368270",
+  "bundle_sha256": "f950541d76f1116bb4feeef3ac7a3f7ccb2489a19cd16264803ed9c9193b57a7",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -22,6 +22,12 @@
         "default": "",
         "description": "Optional FlareSolverr /v1 endpoint used only when ai-cloudscraper still receives a Cloudflare challenge.",
         "title": "FlareSolverr URL",
+        "type": "string"
+      },
+      "proxy_url": {
+        "default": "",
+        "description": "Optional HTTP(S) proxy used for every turkcealtyazi.org request, e.g. http://127.0.0.1:8888. Egressing through a region the site does not challenge avoids Cloudflare blocks entirely, including archive downloads that page-based solvers cannot return.",
+        "title": "Proxy URL",
         "type": "string"
       },
       "request_delay_ms": {
@@ -326,7 +332,7 @@
   "entry_class": "TurkceAltyaziOrgProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "5c3008b68f27d73ade62172872b45b31e84032df0055030c86cfa652faa02e2d"
+    "provider.py": "0000ca46923f0b783694a16ec3b79fcf4a0a0021dd71c6a78cac78afbd2557d0"
   },
   "flaresolverr": true,
   "languages": [
@@ -352,5 +358,5 @@
     "movie",
     "episode"
   ],
-  "version": "0.1.14"
+  "version": "0.1.15"
 }
