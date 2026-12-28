@@ -270,34 +270,43 @@ class TurkceAltyaziOrgProvider:
         config=None,
     ):
         self._apply_delay(config)
-        response = self._send(method, url, headers, cookies, data, timeout, allow_redirects)
+        response = self._send(method, url, headers, cookies, data, timeout, allow_redirects, config)
         if is_anubis_challenge(response.url, response.status) or _has_anubis_challenge_body(response.body):
             solved = solve_anubis_challenge(self._get_session(), response.url, url, timeout=timeout)
             if not solved:
                 raise PermissionError("TurkceAltyazi Anubis challenge could not be solved")
-            response = self._send(method, url, headers, cookies, data, timeout, allow_redirects)
+            response = self._send(method, url, headers, cookies, data, timeout, allow_redirects, config)
         if _is_cloudflare_challenge(response) and _flaresolverr_url(config):
-            solved_names = self._fallback_to_flaresolverr(url, config)
-            retry_headers = dict(headers or {})
-            retry_headers["User-Agent"] = self._get_session().headers.get("User-Agent", self._user_agent)
-            # Drop any per-request cookies FlareSolverr just refreshed so the
-            # stale configured values cannot mask the freshly solved session
-            # cookies during the retry.
-            retry_cookies = {
-                name: value
-                for name, value in (cookies or {}).items()
-                if name not in solved_names
-            }
-            response = self._send(method, url, retry_headers, retry_cookies or None, data, timeout, allow_redirects)
+            fallback = self._fallback_to_flaresolverr(url, config, method=method, data=data)
+            if isinstance(fallback, HttpResponse) and not _is_cloudflare_challenge(fallback):
+                # The solver already rendered the page after the challenge, so
+                # its body is the answer. A direct retry would keep failing:
+                # cf_clearance is bound to the solving client's IP and TLS
+                # fingerprint, which this host cannot reproduce.
+                response = fallback
+            else:
+                solved_names = fallback if not isinstance(fallback, HttpResponse) else set()
+                retry_headers = dict(headers or {})
+                retry_headers["User-Agent"] = self._get_session().headers.get("User-Agent", self._user_agent)
+                # Drop any per-request cookies FlareSolverr just refreshed so the
+                # stale configured values cannot mask the freshly solved session
+                # cookies during the retry.
+                retry_cookies = {
+                    name: value
+                    for name, value in (cookies or {}).items()
+                    if name not in solved_names
+                }
+                response = self._send(method, url, retry_headers, retry_cookies or None, data, timeout, allow_redirects, config)
         return response
 
-    def _send(self, method, url, headers, cookies, data, timeout, allow_redirects):
+    def _send(self, method, url, headers, cookies, data, timeout, allow_redirects, config=None):
         cur_url = _require_ta_url(url)
         cur_method = method
         cur_data = data
         session = self._get_session()
         req_headers = dict(headers or {})
         req_cookies = cookies or None
+        req_proxies = _proxies_for(config)
         for _hop in range(6):
             try:
                 if callable(getattr(session, "request", None)):
@@ -310,11 +319,12 @@ class TurkceAltyaziOrgProvider:
                         timeout=timeout,
                         allow_redirects=False,
                         stream=True,
+                        proxies=req_proxies,
                     )
                 elif cur_method == "POST":
-                    raw = session.post(cur_url, data=cur_data, headers=req_headers, cookies=req_cookies, timeout=timeout, allow_redirects=False)
+                    raw = session.post(cur_url, data=cur_data, headers=req_headers, cookies=req_cookies, timeout=timeout, allow_redirects=False, proxies=req_proxies)
                 else:
-                    raw = session.get(cur_url, headers=req_headers, cookies=req_cookies, timeout=timeout, allow_redirects=False)
+                    raw = session.get(cur_url, headers=req_headers, cookies=req_cookies, timeout=timeout, allow_redirects=False, proxies=req_proxies)
             except Exception as exc:
                 raise RuntimeError(f"TurkceAltyazi request failed: {exc}") from exc
             resp = _session_response(raw)
@@ -337,15 +347,28 @@ class TurkceAltyaziOrgProvider:
             time.sleep(wait_for)
         self._last_request_at = time.monotonic()
 
-    def _fallback_to_flaresolverr(self, url, config):
+    def _fallback_to_flaresolverr(self, url, config, method="GET", data=None):
         endpoint = _flaresolverr_url(config)
         if not endpoint:
             return set()
         max_timeout = _flaresolverr_timeout_ms(config)
         payload = {"cmd": "request.get", "url": url, "maxTimeout": max_timeout}
-        data = self._post_flaresolverr(endpoint, payload, timeout=max(max_timeout / 1000 + 5, 15))
-        solution = data.get("solution") if isinstance(data, dict) else None
-        return self._inject_solution(solution if isinstance(solution, dict) else {})
+        if method == "POST":
+            payload["cmd"] = "request.post"
+            payload["postData"] = urllib.parse.urlencode(data or {})
+        response_data = self._post_flaresolverr(endpoint, payload, timeout=max(max_timeout / 1000 + 5, 15))
+        solution = response_data.get("solution") if isinstance(response_data, dict) else None
+        solution = solution if isinstance(solution, dict) else {}
+        injected = self._inject_solution(solution)
+        solved_body = solution.get("response")
+        if isinstance(solved_body, str) and solved_body:
+            return HttpResponse(
+                solution.get("status") or 200,
+                solved_body.encode("utf-8"),
+                dict(solution.get("headers") or {}),
+                str(solution.get("url") or url),
+            )
+        return injected
 
     def _post_flaresolverr(self, url, payload, timeout):
         target = str(url or "").strip()
@@ -653,6 +676,21 @@ def _flaresolverr_url(config):
 def _flaresolverr_timeout_ms(config):
     configured = _config_int((config or {}).get("flaresolverr_timeout_ms")) or DEFAULT_FLARESOLVERR_TIMEOUT_MS
     return max(1000, min(configured, MAX_FLARESOLVERR_TIMEOUT_MS))
+
+
+def _proxies_for(config):
+    """Optional HTTP(S) proxy for every turkcealtyazi.org request.
+
+    Egressing through a region the site does not challenge avoids Cloudflare
+    blocks entirely - including archive downloads, which page-based solvers
+    cannot return because the site delivers them as browser file downloads.
+    """
+    proxy_url = str((config or {}).get("proxy_url") or "").strip()
+    if not proxy_url:
+        return None
+    if not _http_endpoint_ok(proxy_url):
+        raise ValueError("TurkceAltyazi proxy_url must use http or https")
+    return {"http": proxy_url, "https": proxy_url}
 
 
 def _config_int(value):
