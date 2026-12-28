@@ -67,6 +67,7 @@ If you run **Bazarr+ alongside Sonarr / Radarr / Plex / Jellyfin / Emby**, insta
 | [`subhd`](providers/subhd/) | 0.1.10 | Scrapes [SubHD.tv](https://subhd.tv) for Chinese-first movie and episode subtitles with multilingual releases. No login or API key. |
 | [`subsarr`](providers/subsarr/) | 0.1.4 | Connects to a self-hosted [Subsarr](https://github.com/slimcdk/subsarr) API for Subscene-style movie and episode subtitles. Requires a Base URL. |
 | [`subsdump`](providers/subsdump/) | 0.1.1 | Uses a self-hosted [SubsDump](https://github.com/D3lphi3r/SubsDump) JSON API for movie and episode subtitles in 70+ languages, including Brazilian Portuguese. Requires a base URL; an optional API key is sent when the instance uses one. |
+| [`subsland`](providers/subsland/) | 0.1.0 | Scrapes [Subsland](https://subsland.com) for Bulgarian, English, and Russian movie and episode subtitles, including season packs. Requires browser session cookies (`uid` and `pass`). |
 | [`subsource`](providers/subsource/) | 0.1.8 | Uses the official [SubSource](https://subsource.net) API for movie and episode subtitles, with bounded retries for short rate-limit resets. API key required. |
 | [`subsynchro`](providers/subsynchro/) | 0.1.8 | Scrapes [SubSynchro](https://www.subsynchro.com) for French movie release subtitle ZIP files. No login or API key. |
 | [`subtis`](providers/subtis/) | 0.1.0 | Queries [api.subt.is](https://api.subt.is) for Spanish movie subtitles using hash, size, filename, and alternative lookups. No login or API key. |
@@ -161,6 +162,7 @@ Browser-style providers generate a current desktop User-Agent once per provider 
 - `providers/subhd/`: scrapes SubHD.tv Chinese-first movie and episode subtitle pages.
 - `providers/subsarr/`: connects to a configured self-hosted Subsarr API.
 - `providers/subsdump/`: uses a self-hosted SubsDump JSON API for movie and episode subtitles, with an optional API key.
+- `providers/subsland/`: scrapes subsland.com for Bulgarian, English, and Russian movie and episode subtitles, including season packs, using browser session cookies.
 - `providers/subsource/`: uses the official SubSource API for movie and episode subtitles.
 - `providers/subsynchro/`: scrapes SubSynchro French movie release subtitle ZIP files.
 - `providers/subtis/`: queries api.subt.is for Spanish movie subtitles using hash, size, filename, and alternative lookups.

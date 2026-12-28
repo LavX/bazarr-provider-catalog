@@ -7,6 +7,13 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 PROVIDER_CASES = {
+    "subsland": (
+        "SubslandProvider",
+        [
+            ("_http_get", ("https://subsland.com/first",), {}),
+            ("_http_get", ("https://subsland.com/second",), {}),
+        ],
+    ),
     "subssabbz": (
         "SubsSabBzProvider",
         [
@@ -126,7 +133,7 @@ PROVIDER_CASES = {
     ),
 }
 
-COOKIE_PROVIDERS = {"subssabbz", "subsunacs", "titrari", "zimuku"}
+COOKIE_PROVIDERS = {"subsland", "subssabbz", "subsunacs", "titrari", "zimuku"}
 
 
 class _OfflineResponse:

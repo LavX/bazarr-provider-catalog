@@ -7135,6 +7135,78 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
+        "bundle_sha256": "3c6423414727f7f09a9197c28b1880dab1ac4dcf3d1535c9e479b6b2baafb227",
+        "config_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "cookies": {
+              "description": "Browser Cookie header from a logged-in subsland.com session. Only uid and pass are used; copy the full Cookie request header from your browser.",
+              "minLength": 1,
+              "secret": true,
+              "title": "Session Cookies",
+              "type": "string"
+            },
+            "request_delay_ms": {
+              "default": 0,
+              "description": "Optional politeness delay between HTTP calls to subsland.com.",
+              "maximum": 5000,
+              "minimum": 0,
+              "title": "Delay between requests (ms)",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "cookies"
+          ],
+          "type": "object"
+        },
+        "dependencies": {
+          "requirements": [
+            {
+              "hashes": [
+                "sha256:877285e6adab3d6b0f9b295d954d121fc21a0305be8526038218e8f08be76df6"
+              ],
+              "name": "ua-generator",
+              "version": "2.1.6"
+            }
+          ]
+        },
+        "description": "Scrapes subsland.com for Bulgarian, English, and Russian movie and episode subtitles, including season packs. Requires browser session cookies (uid and pass).",
+        "entry_class": "SubslandProvider",
+        "entry_module": "provider",
+        "files": {
+          "provider.py": "7cbd0a0455f398713245ffb6f124f2288380e2eeb7db57d4f6b11b6bbca001e9"
+        },
+        "languages": [
+          "bul",
+          "eng",
+          "rus"
+        ],
+        "name": "Subsland",
+        "provider_id": "subsland",
+        "schema_version": 1,
+        "secret_fields": [
+          "cookies"
+        ],
+        "source": {
+          "catalog_url": "https://github.com/LavX/bazarr-provider-catalog/blob/main/catalog.json",
+          "commit": "0000000000000000000000000000000000000000",
+          "path": "providers/subsland",
+          "ref": "main",
+          "repo": "LavX/bazarr-provider-catalog",
+          "trusted": true,
+          "type": "github"
+        },
+        "supported_media": [
+          "movie",
+          "episode"
+        ],
+        "version": "0.1.0"
+      }
+    },
+    {
+      "manifest": {
+        "api_version": "bazarr.provider-hub.v1",
         "bundle_sha256": "90e733758a571b44b3535805fea72c3bc6af3c70db267c6f07a750871d5b000f",
         "config_schema": {
           "additionalProperties": false,
