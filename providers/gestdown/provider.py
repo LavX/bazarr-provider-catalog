@@ -3,6 +3,7 @@ import hashlib
 import json
 import re
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -17,6 +18,16 @@ USER_AGENT = "BazarrProviderHub/1.0"
 DEFAULT_TIMEOUT_SECONDS = 30
 LOCKED_RETRY_ATTEMPTS = 3
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+
+# Values the API returns when it has no episode record for the requested slot.
+_NO_EPISODE_TITLE = frozenset({"", "n/a", "na", "unknown", "tbd", "tba", "-"})
+
+# Fields that decide episode identity. A release name must never supply them.
+_IDENTITY_FIELDS = frozenset({"title", "season", "episode", "tvdb_id", "imdb_id"})
+
+_CONFIRMED = "confirmed"
+_CONFLICT = "conflict"
+_UNRESOLVED = "unresolved"
 
 SUPPORTED_LANGUAGES = [
     "ara",
@@ -374,10 +385,54 @@ def _normalise_match_text(value):
 
 
 def _int_or_none(value):
+    if isinstance(value, bool):
+        return None
     try:
         return int(value)
     except (TypeError, ValueError):
         return None
+
+
+def _normalize_title(value):
+    """Fold a title so case and composition do not matter, but meaning does."""
+    if not isinstance(value, str):
+        return ""
+    # NFC keeps composed forms together. Strip nothing: combining marks carry
+    # meaning, so dropping them collapses distinct scripts and voicing marks.
+    folded = [
+        char if char.isalnum() or unicodedata.category(char).startswith("M") else " "
+        for char in unicodedata.normalize("NFC", value).casefold()
+    ]
+    return " ".join("".join(folded).split())
+
+
+def _episode_state(episode, video):
+    """Classify the episode record the API returned for the requested slot.
+
+    The endpoint answers 200 for any episode number. When the show has no
+    matching episode it echoes the request, reports title "N/A", and serves one
+    subtitle for every episode of that season. A titled record for another
+    episode is a conflict and must be rejected outright.
+    """
+    if not isinstance(episode, dict):
+        return _UNRESOLVED
+
+    title = episode.get("title")
+    if not isinstance(title, str) or title.strip().lower() in _NO_EPISODE_TITLE:
+        return _UNRESOLVED
+
+    video = video or {}
+    if (
+        _int_or_none(episode.get("season")) != _int_or_none(video.get("season"))
+        or _int_or_none(episode.get("number")) != _int_or_none(video.get("episode"))
+    ):
+        return _CONFLICT
+
+    video_title = _normalize_title(video.get("title") or video.get("episode_title"))
+    if not video_title or _normalize_title(title) != video_title:
+        return _CONFLICT
+
+    return _CONFIRMED
 
 
 def _timeout_seconds(config):
@@ -398,8 +453,12 @@ def _locked_retry_delay_seconds(config):
 
 def parse_show_lookup(body):
     payload = _json_loads(body)
+    if not isinstance(payload, dict):
+        return []
     shows = []
     for item in payload.get("shows") or []:
+        if not isinstance(item, dict):
+            continue
         show_id = item.get("id")
         if not show_id:
             continue
@@ -415,17 +474,21 @@ def parse_show_lookup(body):
     return shows
 
 
-def parse_subtitle_results(body, series=None, season=None, episode=None):
+def parse_subtitle_results(body, series=None, season=None, episode=None, video=None):
     payload = _json_loads(body)
+    if not isinstance(payload, dict):
+        return []
     # The response carries its own episode object; prefer it over whatever the
     # search was issued with, since it describes the episode actually returned.
-    episode_info = payload.get("episode") or {}
+    raw_episode = payload.get("episode")
+    episode_info = raw_episode if isinstance(raw_episode, dict) else {}
+    episode_state = _episode_state(raw_episode, video) if video is not None else None
     series = episode_info.get("show") or series
     season = episode_info.get("season") if episode_info.get("season") is not None else season
     episode = episode_info.get("number") if episode_info.get("number") is not None else episode
     entries = []
     for item in payload.get("matchingSubtitles") or []:
-        if not item.get("completed"):
+        if not isinstance(item, dict) or not item.get("completed"):
             continue
         subtitle_id = item.get("subtitleId")
         download_uri = item.get("downloadUri")
@@ -438,16 +501,27 @@ def parse_subtitle_results(body, series=None, season=None, episode=None):
         # release group, and injecting the series title there would let a group
         # name occurring in the show's own title score a false match.
         releases = _clean_releases(item.get("version"))
-        formatted = [
-            _format_release(release, series, season, episode) for release in releases
-        ]
-        release_info = "\n".join(formatted) if formatted else str(subtitle_id)
+        if video is not None and episode_state != _CONFIRMED:
+            # Never fabricate or forward an episode marker onto release_info when
+            # the API did not confirm episode identity; the host re-parses
+            # release_info and would otherwise award false season/episode matches.
+            release_info = ""
+            display_release = "\n".join(releases) if releases else str(subtitle_id)
+        else:
+            formatted = [
+                _format_release(release, series, season, episode) for release in releases
+            ]
+            release_info = "\n".join(formatted) if formatted else str(subtitle_id)
+            display_release = release_info
         entries.append(
             {
                 "subtitle_id": str(subtitle_id),
                 "version": item.get("version") or "",
                 "releases": releases,
                 "release_info": release_info,
+                "display_release": display_release,
+                "episode_info": episode_info or None,
+                "episode_state": episode_state,
                 "download_url": download_url,
                 "language_name": item.get("language") or "",
                 "hearing_impaired": bool(item.get("hearingImpaired")),
@@ -485,7 +559,19 @@ def subtitles_url(show_id, season, episode, language_name):
 
 def derive_matches(video, entry):
     video = video or {}
-    matches = {"series", "season", "episode", "tvdb_id", "title"}
+    entry = entry or {}
+    state = entry.get("episode_state")
+    if state is None:
+        state = _episode_state(entry.get("episode_info"), video)
+
+    # The API echoes the requested season/episode back, so those fields are only
+    # real matches when the returned episode carries our title. tvdb_id is never
+    # claimed because the API exposes no episode-level id and the host scorer
+    # expands tvdb_id into series/year/season/episode/title.
+    if state == _CONFLICT:
+        return []
+
+    matches = {"title", "series", "season", "episode"} if state == _CONFIRMED else {"series"}
     requested_tvdb_id = _video_series_tvdb_id(video)
     returned_tvdb_id = _int_or_none(entry.get("show_tvdb_id"))
     if requested_tvdb_id is not None and returned_tvdb_id == requested_tvdb_id:
@@ -493,18 +579,22 @@ def derive_matches(video, entry):
     release_group = _normalise_match_text(video.get("release_group"))
     if release_group:
         for release in entry.get("releases") or []:
-            if release_group and release_group in _normalise_match_text(release):
+            if release_group in _normalise_match_text(release):
                 matches.add("release_group")
                 break
     resolution = str(video.get("resolution") or "")
     if resolution and resolution in (entry.get("qualities") or []):
         matches.add("resolution")
+    if state != _CONFIRMED:
+        matches -= _IDENTITY_FIELDS
     return sorted(matches)
 
 
 def compute_score(video, entry):
-    score = 75
     matches = set(derive_matches(video, entry))
+    if not matches:
+        return 0
+    score = 75 if {"title", "season", "episode"}.issubset(matches) else 20
     if "year" in matches:
         score += 10
     if "release_group" in matches:
@@ -608,6 +698,7 @@ class SubvaultProvider:
                     series=show.get("name") or video.get("series"),
                     season=season,
                     episode=episode,
+                    video=video,
                 ):
                     entry["show_tvdb_id"] = show.get("tvdb_id")
                     key = (entry["subtitle_id"],) + _language_key(language_payload)
@@ -624,11 +715,13 @@ class SubvaultProvider:
         subtitle_id = entry["subtitle_id"]
         score = compute_score(video, entry)
         language_code = _language_id_suffix(language_payload)
+        release_info = entry["release_info"] if entry.get("release_info") is not None else subtitle_id
+        display_release = entry.get("display_release") or release_info or subtitle_id
         return {
             "provider": PROVIDER_ID,
             "id": f"gestdown-{subtitle_id}-{language_code}",
             "language": language_payload,
-            "release_info": entry.get("release_info") or subtitle_id,
+            "release_info": release_info,
             "filename": f"gestdown.{subtitle_id}.{language_code}.srt",
             "matches": derive_matches(video, entry),
             "score": score,
@@ -640,7 +733,7 @@ class SubvaultProvider:
             "page_link": entry.get("download_url"),
             "display": {
                 "source": entry.get("source") or "Subvault",
-                "release": entry.get("release_info"),
+                "release": display_release,
                 "downloads": entry.get("download_count", 0),
                 "corrected": bool(entry.get("corrected")),
                 "hd": bool(entry.get("hd")),
@@ -651,7 +744,7 @@ class SubvaultProvider:
                 "subtitle_id": subtitle_id,
                 "download_url": entry["download_url"],
                 "language": language_payload["alpha3"],
-                "release_info": entry.get("release_info"),
+                "release_info": display_release,
             },
         }
 

@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "ccf7a2a65e53e77757ef3e80e15525d07357722666433280ed1ac2ca751ae658",
+  "bundle_sha256": "43745dad255fb1fd2d2d410b2a3040517e758ff19a9c33c7e44662cf5cafc5ff",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -44,7 +44,7 @@
   "entry_class": "PipocasProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "f19cca9e227a82717a83e7c65f15faf4890c69d5e165f1f698d2d725b7b32101"
+    "provider.py": "42706a0263c6bb3627462d54488a2fb1f3a85ff3512c625411e93ea4885c8012"
   },
   "languages": [
     "eng",
@@ -72,5 +72,5 @@
     "movie",
     "episode"
   ],
-  "version": "0.1.9"
+  "version": "0.1.10"
 }

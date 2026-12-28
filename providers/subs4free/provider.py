@@ -22,7 +22,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
-from http.cookiejar import CookieJar
+from http.cookiejar import Cookie, CookieJar
 
 import ua_generator
 from ua_generator.options import Options
@@ -39,6 +39,11 @@ DOWNLOAD_URL = f"{BASE_URL}/getSub.php"
 HTTP_TIMEOUT_SECONDS = 15
 MAX_DOWNLOAD_BYTES = 32 * 1024 * 1024
 MAX_ERROR_BYTES = 2 * 1024 * 1024
+MAX_FLARESOLVERR_BYTES = 16 * 1024 * 1024
+DEFAULT_FLARESOLVERR_TIMEOUT_MS = 25000
+MIN_FLARESOLVERR_TIMEOUT_MS = 5000
+MAX_FLARESOLVERR_TIMEOUT_MS = 60000
+FLARESOLVERR_ANUBIS_ATTEMPTS = 3
 MAX_POW_DIFFICULTY = 8
 MAX_POW_ITERATIONS = 2_000_000
 MAX_ANUBIS_DELAY_SECONDS = 30
@@ -75,7 +80,16 @@ _HEADING_RE = re.compile(
     r"<a\b(?=[^>]*\bclass=[\"'][^\"']*\bmovie-heading\b)[^>]*>",
     re.I | re.S,
 )
+_FIRST_ANCHOR_RE = re.compile(r"<a\b[^<>]*>", re.I | re.ASCII)
+_A_CLOSE_RE = re.compile(r"</a>", re.I | re.ASCII)
+_DATES_HEADER_RE = re.compile(r"dates_header", re.I | re.ASCII)
+_TD_CLOSE_RE = re.compile(r"</td>", re.I | re.ASCII)
+_MOVIE_INFO_RE = re.compile(r"movie-info", re.I | re.ASCII)
+_P_OPEN_RE = re.compile(r"<p\b[^<>]*>", re.I | re.ASCII)
+_P_CLOSE_RE = re.compile(r"</p>", re.I | re.ASCII)
 _SPAN_RE = re.compile(r"<span\b[^>]*>(?P<text>.*?)</span>", re.I | re.S)
+_UNDERLINE_RE = re.compile(r"<u\b[^<>]*>(?P<text>[^<>]*)</u>", re.I | re.ASCII)
+_PAREN_YEAR_RE = re.compile(r"\(((?:19|20)\d{2})\)")
 _TAG_RE = re.compile(r"<[^>]+>")
 _WS_RE = re.compile(r"\s+")
 _OPTION_OPEN_RE = re.compile(r"<option\b(?P<attrs>[^<>]*)>", re.I)
@@ -116,22 +130,47 @@ def build_queries(video):
     video = video or {}
     if video.get("kind") != "movie":
         return []
-    title = (_coerce_text(video.get("title")) or "").strip()
-    if not title:
+    titles = []
+    seen_titles = set()
+    for raw in [video.get("title")] + list(video.get("alternative_titles") or []):
+        cleaned = (_coerce_text(raw) or "").strip()
+        key = cleaned.lower()
+        if cleaned and key not in seen_titles:
+            seen_titles.add(key)
+            titles.append(cleaned)
+    if not titles:
         return []
     year = video.get("year")
-    if year:
-        return [f"{title} {year}", title]
-    return [title]
+    queries = []
+    for title in titles:
+        if year:
+            queries.append(f"{title} {year}")
+        queries.append(title)
+    return queries
+
+
+def _extract_dates_header(text):
+    source = text or ""
+    marker = _DATES_HEADER_RE.search(source)
+    if not marker:
+        return None, None
+    td_close = _TD_CLOSE_RE.search(source, marker.end())
+    snippet = source[marker.end():td_close.start()] if td_close else source[marker.end():marker.end() + 2048]
+    title_match = _UNDERLINE_RE.search(snippet)
+    header_title = _clean_text(title_match.group("text")) if title_match else None
+    year_match = _PAREN_YEAR_RE.search(snippet)
+    header_year = int(year_match.group(1)) if year_match else None
+    return header_title or None, header_year
 
 
 def parse_search_results(body):
     text = _decode(body)
+    header_title, header_year = _extract_dates_header(text)
     rows = []
     seen = set()
     for match in _ROW_RE.finditer(text):
         row = match.group("body")
-        heading = _HEADING_RE.search(row)
+        heading = _HEADING_RE.search(row) or _FIRST_ANCHOR_RE.search(row)
         if not heading:
             continue
         tag = heading.group(0)
@@ -150,6 +189,9 @@ def parse_search_results(body):
             continue
         seen.add(key)
         alpha2 = SUPPORTED_LANGUAGES[language]
+        years = _years_from_text(release_info)
+        if not years and header_year:
+            years = [header_year]
         rows.append(
             {
                 "id": _subtitle_id_from_url(detail_url),
@@ -157,9 +199,11 @@ def parse_search_results(body):
                 "language": language,
                 "alpha2": alpha2,
                 "release_info": release_info,
-                "title": _movie_title_from_release(release_info),
-                "year": _release_year_from_text(release_info),
-                "years": _years_from_text(release_info),
+                "title": _movie_title_from_release(release_info) or header_title or "",
+                "year": _release_year_from_text(release_info) or header_year,
+                "years": years,
+                "page_title": header_title,
+                "page_year": header_year,
                 "uploader": _uploader_from_row(row),
                 "downloads": _downloads_from_row(row),
             }
@@ -344,17 +388,39 @@ def _is_html_body(body):
     )
 
 
+def _parse_int(value):
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def derive_matches(video, item):
     video = video or {}
     release = item.get("release_info") if isinstance(item, dict) else item
     release_norm = _normalize(release)
     release_tokens = set(release_norm.split())
+    page_title_tokens = set(_tokens(item.get("page_title"))) if isinstance(item, dict) and item.get("page_title") else set()
+    page_year = item.get("page_year") if isinstance(item, dict) else None
     matches = []
-    title_tokens = _tokens(video.get("title"))
-    if title_tokens and all(token in release_tokens for token in title_tokens):
-        matches.append("title")
+    candidate_titles = [video.get("title")] + list(video.get("alternative_titles") or [])
+    for candidate_title in candidate_titles:
+        title_tokens = _tokens(candidate_title)
+        if title_tokens and (
+            all(token in release_tokens for token in title_tokens)
+            or (page_title_tokens and all(token in page_title_tokens for token in title_tokens))
+        ):
+            matches.append("title")
+            break
     year = video.get("year")
-    if year and str(year) in release_tokens:
+    parsed_year = _parse_int(year)
+    parsed_page_year = _parse_int(page_year)
+    if year and not isinstance(year, bool) and (
+        str(year) in release_tokens
+        or (parsed_year is not None and parsed_page_year is not None and parsed_page_year == parsed_year)
+    ):
         matches.append("year")
     if _coerce_text(video.get("resolution")) and _normalize(video.get("resolution")) in release_tokens:
         matches.append("resolution")
@@ -543,6 +609,71 @@ def _budget_sleep(seconds, deadline, stage):
     time.sleep(seconds)
 
 
+_CLOUDFLARE_MARKERS = (
+    b"just a moment",
+    b"cf-chl",
+    b"/cdn-cgi/challenge-platform",
+    b"attention required! | cloudflare",
+    b"checking your browser",
+)
+
+
+def _is_cloudflare_response(status_code, headers, body):
+    if headers:
+        mitigated = str(headers.get("cf-mitigated") or headers.get("CF-Mitigated") or "").lower()
+        if "challenge" in mitigated:
+            return True
+    if status_code not in (403, 503, 520, 521, 522, 523, 524):
+        return False
+    sample = (body or b"")[:65536].lower()
+    return any(marker in sample for marker in _CLOUDFLARE_MARKERS)
+
+
+def _flaresolverr_url(config):
+    return str((config or {}).get("flaresolverr_url") or "").strip()
+
+
+def _flaresolverr_timeout_ms(config):
+    value = (config or {}).get("flaresolverr_timeout_ms")
+    parsed = _parse_int(value)
+    raw = parsed if parsed else DEFAULT_FLARESOLVERR_TIMEOUT_MS
+    return min(max(raw, MIN_FLARESOLVERR_TIMEOUT_MS), MAX_FLARESOLVERR_TIMEOUT_MS)
+
+
+def _validate_flaresolverr_url(url):
+    raw = str(url or "")
+    if not raw or raw != raw.strip() or "\\" in raw or any(ord(ch) < 32 for ch in raw):
+        raise ValueError("subs4free flaresolverr_url must use http or https")
+    try:
+        parts = urllib.parse.urlsplit(raw)
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError("subs4free flaresolverr_url must use http or https") from exc
+    scheme = (parts.scheme or "").lower()
+    host = (parts.hostname or "").lower()
+    if scheme not in ("http", "https") or not host or parts.username is not None or parts.password is not None:
+        raise ValueError("subs4free flaresolverr_url must use http or https")
+    effective_port = port if port is not None else (443 if scheme == "https" else 80)
+    return raw, (scheme, host, effective_port)
+
+
+class _FlareSolverrRedirectGuard(urllib.request.HTTPRedirectHandler):
+    def __init__(self, expected_origin):
+        self._origin = expected_origin
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        try:
+            resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+            _, origin = _validate_flaresolverr_url(resolved)
+            if origin != self._origin:
+                raise ValueError("subs4free FlareSolverr redirect changed origin")
+        except ValueError:
+            if fp is not None:
+                fp.close()
+            raise
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
 def _check_subs4free_url(url):
     p = urllib.parse.urlsplit(str(url or ""))
     host = (p.hostname or "").lower()
@@ -679,6 +810,8 @@ class Subs4FreeProvider:
     def __init__(self):
         self._user_agent = None
         self._operation_deadline = None
+        self._operation_config = None
+        self._last_response_headers = {}
         self._new_identity()
 
     def _new_identity(self):
@@ -708,10 +841,12 @@ class Subs4FreeProvider:
     @contextlib.contextmanager
     def _operation_budget(self, config):
         self._operation_deadline = time.monotonic() + _operation_timeout_seconds(config)
+        self._operation_config = dict(config or {})
         try:
             yield
         finally:
             self._operation_deadline = None
+            self._operation_config = None
 
     def search(self, video, languages, config):
         if (video or {}).get("kind") != "movie":
@@ -833,15 +968,17 @@ class Subs4FreeProvider:
             },
         }
 
-    def _http_get(self, url, timeout=HTTP_TIMEOUT_SECONDS, referer=None):
+    def _http_get(self, url, timeout=HTTP_TIMEOUT_SECONDS, referer=None, config=None):
         safe_url = _check_subs4free_url(url)
 
         def build():
             return urllib.request.Request(safe_url, headers=_headers(self._user_agent, referer))
 
-        return self._open_with_anubis(build, safe_url, timeout)
+        return self._open_with_anubis(
+            build, safe_url, timeout, config=config if config is not None else self._operation_config
+        )
 
-    def _http_post(self, url, data, timeout=HTTP_TIMEOUT_SECONDS, referer=None):
+    def _http_post(self, url, data, timeout=HTTP_TIMEOUT_SECONDS, referer=None, config=None):
         safe_url = _check_subs4free_url(url)
         encoded = urllib.parse.urlencode(data).encode("utf-8")
 
@@ -855,18 +992,29 @@ class Subs4FreeProvider:
         # renews the identity: getSub.php only serves a session that has opened the
         # subtitle's page, so a POST from a new session bounces to that page and would be
         # misread as the anti-flood penalty.
-        return self._open_with_anubis(build, safe_url, timeout, redir_url=referer, renew_identity=False)
+        return self._open_with_anubis(
+            build,
+            safe_url,
+            timeout,
+            redir_url=referer,
+            renew_identity=False,
+            is_post=True,
+            config=config if config is not None else self._operation_config,
+        )
 
     def _fetch(self, request, timeout, opener=None):
         # Return error bodies too: a gate can ride on a 401/403 and must still be read.
+        self._last_response_headers = {}
         try:
             with (opener or self._opener).open(request, timeout=timeout) as response:
+                self._last_response_headers = response.headers or {}
                 body = response.read(MAX_DOWNLOAD_BYTES + 1)
                 if len(body) > MAX_DOWNLOAD_BYTES:
                     raise ValueError("subs4free response exceeded size limit")
                 return response.getcode(), response.geturl(), body
         except urllib.error.HTTPError as error:
             try:
+                self._last_response_headers = error.headers or {}
                 if error.code == 429:
                     # Raised here, where the headers are still at hand, so the site's
                     # Retry-After reaches the host on every request (page, challenge, pass).
@@ -882,7 +1030,16 @@ class Subs4FreeProvider:
             finally:
                 error.close()
 
-    def _open_with_anubis(self, build_request, url, timeout, redir_url=None, renew_identity=True):
+    def _open_with_anubis(
+        self,
+        build_request,
+        url,
+        timeout,
+        redir_url=None,
+        renew_identity=True,
+        is_post=False,
+        config=None,
+    ):
         # Only a failed gate on www.subs4free.info renews the identity and retries. Every
         # request targets that host today; a gate on any other host (one a redirect lands
         # on) gets one attempt, so it can never wipe the clearance cookie the getSub.php
@@ -896,7 +1053,16 @@ class Subs4FreeProvider:
         token = _ACTIVE_WATCH.set(watch)
         try:
             try:
-                body = self._open_attempts(build_request, url, timeout, redir_url, deadline, renew_identity)
+                body = self._open_attempts(
+                    build_request,
+                    url,
+                    timeout,
+                    redir_url,
+                    deadline,
+                    renew_identity,
+                    is_post=is_post,
+                    config=config,
+                )
             except (OSError, http.client.HTTPException) as error:
                 if watch.finish():
                     if isinstance(error, urllib.error.HTTPError):
@@ -910,19 +1076,41 @@ class Subs4FreeProvider:
             _ACTIVE_WATCH.reset(token)
             watch.finish()
 
-    def _open_attempts(self, build_request, url, timeout, redir_url, deadline, renew_identity):
+    def _open_attempts(
+        self,
+        build_request,
+        url,
+        timeout,
+        redir_url,
+        deadline,
+        renew_identity,
+        is_post=False,
+        config=None,
+    ):
         attempts = CHALLENGE_RETRY_ATTEMPTS if renew_identity and _renews_identity(url) else 1
         for attempt in range(1, attempts + 1):
+            self._last_response_headers = {}
             status, landed, body = self._fetch(build_request(), _request_timeout(timeout, deadline, "resource_fetch"))
+            headers = self._last_response_headers
             if status == 429:
                 raise RateLimited("subs4free rate limited the request")
+            if _is_cloudflare_response(status, headers, body):
+                return self._recover_via_flaresolverr(
+                    build_request, url, timeout, redir_url, is_post, config, deadline, "Cloudflare"
+                )
             if _is_anubis_response(landed, status, body):
                 if self._solve_anubis(landed or url, redir_url or url, body, timeout, deadline):
+                    self._last_response_headers = {}
                     status, landed, body = self._fetch(
                         build_request(), _request_timeout(timeout, deadline, "resource_refetch")
                     )
+                    headers = self._last_response_headers
                     if status == 429:
                         raise RateLimited("subs4free rate limited the request")
+                    if _is_cloudflare_response(status, headers, body):
+                        return self._recover_via_flaresolverr(
+                            build_request, url, timeout, redir_url, is_post, config, deadline, "Cloudflare"
+                        )
             if not _is_anubis_response(landed, status, body):
                 if status >= 400:
                     # Same failure as before the gate: an ordinary HTTP error, not a
@@ -937,7 +1125,147 @@ class Subs4FreeProvider:
             if attempt < attempts:
                 _budget_sleep(RETRY_BACKOFF_SECONDS * attempt, deadline, "recovery_backoff")
                 self._new_identity()
+        if _flaresolverr_url(config):
+            return self._recover_via_flaresolverr(
+                build_request, url, timeout, redir_url, is_post, config, deadline, "Anubis"
+            )
         raise ServiceUnavailable(f"subs4free Anubis challenge could not be solved after {attempts} attempts")
+
+    def _recover_via_flaresolverr(
+        self, build_request, url, timeout, redir_url, is_post, config, deadline, reason
+    ):
+        endpoint = _flaresolverr_url(config)
+        if not endpoint:
+            raise ServiceUnavailable(
+                f"subs4free blocked by {reason}; configure optional flaresolverr_url"
+            )
+        target_url = (redir_url or BASE_URL) if is_post else url
+        solved_body = self._fetch_via_flaresolverr(target_url, config, deadline)
+        if not is_post:
+            return solved_body
+        # POST /getSub.php returns binary archives or subtitles; replay via urllib
+        # with the clearance cookies and User-Agent adopted from FlareSolverr.
+        self._last_response_headers = {}
+        status, landed, body = self._fetch(
+            build_request(), _request_timeout(timeout, deadline, "flaresolverr_post_retry")
+        )
+        if status == 429:
+            raise RateLimited("subs4free rate limited the request")
+        if _is_cloudflare_response(status, self._last_response_headers, body) or _is_anubis_response(landed, status, body):
+            raise ServiceUnavailable(f"subs4free {reason} challenge persisted after FlareSolverr")
+        if status >= 400:
+            raise urllib.error.HTTPError(landed or url, status, f"subs4free HTTP {status}", None, None)
+        return body
+
+    def _fetch_via_flaresolverr(self, target_url, config, deadline):
+        safe_target = _check_subs4free_url(target_url)
+        endpoint, origin = _validate_flaresolverr_url(_flaresolverr_url(config))
+        configured_ms = _flaresolverr_timeout_ms(config)
+        opener = urllib.request.build_opener(
+            _FlareSolverrRedirectGuard(origin), _WatchedHTTPHandler, _WatchedHTTPSHandler
+        )
+        for attempt in range(1, FLARESOLVERR_ANUBIS_ATTEMPTS + 1):
+            remaining_s = _remaining(deadline, "flaresolverr")
+            max_timeout_ms = min(configured_ms, max(1000, int(remaining_s * 1000)))
+            payload = {
+                "cmd": "request.get",
+                "url": safe_target,
+                "maxTimeout": max_timeout_ms,
+            }
+            req = urllib.request.Request(
+                endpoint,
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json", "Accept": "application/json"},
+                method="POST",
+            )
+            call_timeout = min(max_timeout_ms / 1000.0 + 5.0, remaining_s)
+            solution = self._call_flaresolverr(opener, req, call_timeout)
+            self._adopt_flaresolverr_solution(solution)
+            raw_status = solution.get("status")
+            if isinstance(raw_status, bool) or raw_status is None:
+                sol_status = 200
+            else:
+                try:
+                    sol_status = int(raw_status)
+                except (TypeError, ValueError):
+                    sol_status = 200
+            raw_html = solution.get("response")
+            body = raw_html.encode("utf-8") if isinstance(raw_html, str) else b""
+            sol_url = str(solution.get("url") or safe_target)
+            if _is_anubis_response(sol_url, sol_status, body):
+                if attempt < FLARESOLVERR_ANUBIS_ATTEMPTS:
+                    _budget_sleep(RETRY_BACKOFF_SECONDS * attempt, deadline, "flaresolverr_retry")
+                    continue
+                raise ServiceUnavailable("subs4free FlareSolverr still received an Anubis challenge")
+            if _is_cloudflare_response(sol_status, {}, body):
+                raise ServiceUnavailable("subs4free FlareSolverr still received a Cloudflare challenge")
+            if sol_status >= 400:
+                raise ServiceUnavailable(f"subs4free FlareSolverr returned HTTP {sol_status}")
+            if not body:
+                raise ServiceUnavailable("subs4free FlareSolverr returned an empty page body")
+            return body
+
+    def _call_flaresolverr(self, opener, req, timeout):
+        try:
+            with opener.open(req, timeout=timeout) as response:
+                raw = response.read(MAX_FLARESOLVERR_BYTES + 1)
+                if len(raw) > MAX_FLARESOLVERR_BYTES:
+                    raise ServiceUnavailable("subs4free FlareSolverr response exceeded size limit")
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            raise ServiceUnavailable(f"subs4free FlareSolverr failed with HTTP {exc.code}") from exc
+        except (urllib.error.URLError, TimeoutError, socket.timeout, OSError, http.client.HTTPException) as exc:
+            raise ServiceUnavailable(f"subs4free FlareSolverr request failed: {exc}") from exc
+        try:
+            parsed = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ServiceUnavailable("subs4free FlareSolverr returned invalid JSON") from exc
+        if not isinstance(parsed, dict):
+            raise ServiceUnavailable("subs4free FlareSolverr returned non-object JSON")
+        if parsed.get("status") != "ok":
+            raise ServiceUnavailable(f"subs4free FlareSolverr error: {parsed.get('message') or 'request failed'}")
+        solution = parsed.get("solution")
+        if not isinstance(solution, dict):
+            raise ServiceUnavailable("subs4free FlareSolverr response missing solution")
+        return solution
+
+    def _adopt_flaresolverr_solution(self, solution):
+        user_agent = solution.get("userAgent")
+        if isinstance(user_agent, str) and user_agent.strip():
+            self._user_agent = user_agent.strip()
+        raw_cookies = solution.get("cookies")
+        if not isinstance(raw_cookies, list):
+            return
+        for entry in raw_cookies:
+            if not isinstance(entry, dict):
+                continue
+            name = entry.get("name")
+            value = entry.get("value")
+            if not isinstance(name, str) or not name or value is None:
+                continue
+            domain = str(entry.get("domain") or ".subs4free.info").strip()
+            bare = domain.lstrip(".").lower()
+            if bare != "subs4free.info" and not bare.endswith(".subs4free.info"):
+                continue
+            cookie = Cookie(
+                version=0,
+                name=name,
+                value=str(value),
+                port=None,
+                port_specified=False,
+                domain=domain,
+                domain_specified=True,
+                domain_initial_dot=domain.startswith("."),
+                path=str(entry.get("path") or "/"),
+                path_specified=True,
+                secure=bool(entry.get("secure", False)),
+                expires=None,
+                discard=True,
+                comment=None,
+                comment_url=None,
+                rest={},
+            )
+            self._cookie_jar.set_cookie(cookie)
 
     def _solve_anubis(self, challenge_url, original_url, body, timeout, deadline):
         # Returns False when the site rejects the solve (the caller may retry with a new
@@ -1086,7 +1414,26 @@ def _language_from_row(row, heading_tag, href):
 
 def _uploader_from_row(row):
     match = _UPLOADER_RE.search(row)
-    return _strip_tags(match.group("name")) if match else None
+    if match:
+        return _strip_tags(match.group("name")) or None
+    source = row or ""
+    info_match = _MOVIE_INFO_RE.search(source)
+    if not info_match:
+        return None
+    p_open = _P_OPEN_RE.search(source, info_match.end())
+    if not p_open:
+        return None
+    p_close = _P_CLOSE_RE.search(source, p_open.end())
+    if not p_close:
+        return None
+    paragraph = source[p_open.end():p_close.start()]
+    anchor = _FIRST_ANCHOR_RE.search(paragraph)
+    if not anchor:
+        return None
+    close_match = _A_CLOSE_RE.search(paragraph, anchor.end())
+    if not close_match:
+        return None
+    return _strip_tags(paragraph[anchor.end():close_match.start()]) or None
 
 
 def _downloads_from_row(row):
@@ -1119,7 +1466,7 @@ def _suggestion_matches(video, suggestion):
 
 def _suggestion_from_option(raw_value, raw_title):
     value = html.unescape(raw_value)
-    title = _strip_tags(raw_title)
+    title = _strip_tags(raw_title).split("\u2605", 1)[0].strip()
     if not value or not title:
         return None
     return {"title": title, "url": _absolute_url(value)}

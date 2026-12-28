@@ -889,7 +889,7 @@ def derive_matches(video, attrs, feature):
             add("season")
             add("episode")
         series_imdb_id = _imdb_id(video.get("series_imdb_id"))
-        if series_imdb_id and series_imdb_id == _int_or_none(feature.get("parent_imdb_id")):
+        if series_imdb_id and series_imdb_id == _imdb_id(feature.get("parent_imdb_id")):
             add("series_imdb_id")
             id_match = True
         series_tmdb_id = _positive_int(video.get("series_tmdb_id"))
@@ -903,7 +903,7 @@ def derive_matches(video, attrs, feature):
     else:
         add("title")
         movie_imdb_id = _imdb_id(video.get("imdb_id"))
-        if movie_imdb_id and movie_imdb_id == _int_or_none(feature.get("imdb_id")):
+        if movie_imdb_id and movie_imdb_id == _imdb_id(feature.get("imdb_id")):
             add("imdb_id")
             id_match = True
         movie_tmdb_id = _positive_int(video.get("tmdb_id"))
@@ -1069,13 +1069,32 @@ def _moviehash(video):
     )
 
 
+def imdb_ids_match(feature_details, video):
+    """Compare applicable IMDb IDs between OpenSubtitles feature_details and video.
+
+    Episodes match on parent_imdb_id (series) or own imdb_id; movies only match
+    on their own imdb_id and never check the episode-only series ID.
+    """
+    if not isinstance(feature_details, dict) or not isinstance(video, dict):
+        return False
+    if video.get("kind") == "episode":
+        series_imdb_id = _imdb_id(video.get("series_imdb_id"))
+        if series_imdb_id and series_imdb_id == _imdb_id(feature_details.get("parent_imdb_id")):
+            return True
+    video_imdb_id = _imdb_id(video.get("imdb_id"))
+    if video_imdb_id:
+        return video_imdb_id == _imdb_id(feature_details.get("imdb_id"))
+    return False
+
+
 def _imdb_id(value):
-    if value in (None, ""):
+    if value in (None, "") or isinstance(value, bool):
         return None
     try:
-        return sanitize_external_id(value)
+        parsed = sanitize_external_id(value)
     except (TypeError, ValueError):
         return None
+    return parsed if parsed is not None and parsed > 0 else None
 
 
 def _int_or_none(value):

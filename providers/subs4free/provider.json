@@ -1,9 +1,23 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "e300edfc4b409c10e2e76fd8ceb6976c8e19090cb65d9dfafa7d34ddb6be4528",
+  "bundle_sha256": "5fd44a14f92db2f52f124207a9419fd0dfb36ffc6a414b1bf090941fb456f2c7",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
+      "flaresolverr_timeout_ms": {
+        "default": 25000,
+        "description": "Maximum time FlareSolverr may spend fetching a Subs4Free page when inline Anubis solving fails or Cloudflare blocks the request.",
+        "maximum": 60000,
+        "minimum": 5000,
+        "title": "FlareSolverr timeout (ms)",
+        "type": "integer"
+      },
+      "flaresolverr_url": {
+        "default": "",
+        "description": "Optional FlareSolverr /v1 endpoint used as a fallback when inline Anubis solving fails or Cloudflare challenges subs4free.info.",
+        "title": "FlareSolverr URL",
+        "type": "string"
+      },
       "operation_timeout_seconds": {
         "default": 90,
         "description": "Longest a search or download may take, Anubis solves and request delays included. Bazarr gives the provider at least 30 seconds more than this, so it stops on its own and reports the site as unavailable instead of being cut off.",
@@ -34,12 +48,13 @@
       }
     ]
   },
-  "description": "Scrapes subs4free.info for Greek and English movie subtitles, solving the site's Anubis proof-of-work challenge inline. Supports ZIP and RAR archives.",
+  "description": "Scrapes subs4free.info for Greek and English movie subtitles, solving the site's Anubis proof-of-work challenge inline with optional FlareSolverr fallback for Cloudflare or stubborn Anubis blocks. Supports ZIP and RAR archives.",
   "entry_class": "Subs4FreeProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "19edcc7bcf7602365170bf3fd2f784fda4333292063d34b5443b0245e0a98f24"
+    "provider.py": "fd9ba71e5048fe292317890f9874aa1a3434aec1c7069189d5879b5be842c524"
   },
+  "flaresolverr": true,
   "languages": [
     "ell",
     "eng"
@@ -60,5 +75,5 @@
   "supported_media": [
     "movie"
   ],
-  "version": "0.2.2"
+  "version": "0.2.3"
 }

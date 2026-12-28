@@ -106,11 +106,21 @@ class KaragargaSearchTests(unittest.TestCase):
         calls = []
 
         def post_response(url, data, headers, cookies, timeout=30, params=None, allow_redirects=True):
-            del headers, timeout, allow_redirects
-            calls.append(("POST", url, data, cookies, params))
-            if url == "https://karagarga.in/takelogin.php":
-                self.assertEqual(cookies, {})
-                self.assertEqual(data, {"username": "main-user", "password": "main-pass"})
+            del timeout, allow_redirects
+            calls.append(("POST", url, data, headers, cookies, params))
+            if url == "https://karagarga.in/login.php":
+                self.assertEqual(cookies, {"PHPSESSID": "login-session"})
+                self.assertEqual(
+                    data,
+                    {
+                        "login[username]": "main-user",
+                        "login[password]": "main-pass",
+                        "login[_token]": "tracker-csrf-token",
+                        "login[submit]": "Log in!",
+                    },
+                )
+                self.assertEqual(headers["Origin"], "https://karagarga.in")
+                self.assertEqual(headers["Referer"], "https://karagarga.in/login.php")
                 return self.mod.HttpResponse(200, b"ok", {"set-cookie": "pass=tracker-pass; path=/"})
             if url == "https://forum.karagarga.in/index.php":
                 self.assertEqual(cookies, {"csrf": "forum-csrf"})
@@ -128,6 +138,15 @@ class KaragargaSearchTests(unittest.TestCase):
         def get_response(url, headers, cookies, timeout=30, params=None, allow_redirects=True):
             del headers, timeout, allow_redirects
             calls.append(("GET", url, cookies, params))
+            if url == "https://karagarga.in/login.php":
+                self.assertEqual(cookies, {})
+                return self.mod.HttpResponse(
+                    200,
+                    b'<form name="login" method="post">'
+                    b'<input type="hidden" id="login__token" name="login[_token]" value="tracker-csrf-token" />'
+                    b"</form>",
+                    {"set-cookie": "PHPSESSID=login-session; path=/"},
+                )
             if url == "https://forum.karagarga.in/index.php" and (params or {}).get("section") == "login":
                 self.assertNotIn("do", params)
                 return self.mod.HttpResponse(
@@ -137,7 +156,7 @@ class KaragargaSearchTests(unittest.TestCase):
                 )
             if url == "https://karagarga.in/pots.php":
                 self.assertEqual(params, {"search": "Dune", "status": "completed"})
-                self.assertEqual(cookies, {"pass": "tracker-pass"})
+                self.assertEqual(cookies, {"PHPSESSID": "login-session", "pass": "tracker-pass"})
                 return self.mod.HttpResponse(200, _search_page(), {})
             if url == "https://forum.karagarga.in/topic/123-dune/":
                 self.assertEqual(cookies, {"csrf": "forum-csrf", "session_id": "forum-session", "pass_hash": "forum-pass-hash"})
@@ -157,8 +176,12 @@ class KaragargaSearchTests(unittest.TestCase):
             },
         )
 
-        self.assertEqual(calls[0][1], "https://karagarga.in/takelogin.php")
-        self.assertEqual(calls[1][1], "https://forum.karagarga.in/index.php")
+        self.assertEqual([(c[0], c[1]) for c in calls[:4]], [
+            ("GET", "https://karagarga.in/login.php"),
+            ("POST", "https://karagarga.in/login.php"),
+            ("GET", "https://forum.karagarga.in/index.php"),
+            ("POST", "https://forum.karagarga.in/index.php"),
+        ])
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0]["provider"], "karagarga")
         self.assertEqual(results[0]["language"], {"alpha3": "eng", "hi": False, "forced": False})
@@ -179,8 +202,8 @@ class KaragargaSearchTests(unittest.TestCase):
 
         def post_response(url, data, headers, cookies, timeout=30, params=None, allow_redirects=True):
             del data, headers, cookies, timeout, params
-            calls.append((url, allow_redirects))
-            if url == "https://karagarga.in/takelogin.php":
+            calls.append(("POST", url, allow_redirects))
+            if url == "https://karagarga.in/login.php":
                 return self.mod.HttpResponse(302, b"", [("Set-Cookie", "pass=tracker-pass; path=/")])
             if url == "https://forum.karagarga.in/index.php":
                 return self.mod.HttpResponse(
@@ -194,7 +217,14 @@ class KaragargaSearchTests(unittest.TestCase):
             raise AssertionError(url)
 
         def get_response(url, headers, cookies, timeout=30, params=None, allow_redirects=True):
-            del headers, cookies, timeout, params, allow_redirects
+            del headers, cookies, timeout, params
+            calls.append(("GET", url, allow_redirects))
+            if url == "https://karagarga.in/login.php":
+                return self.mod.HttpResponse(
+                    200,
+                    b'<form name="login"><input type="hidden" name="login[_token]" value="csrf-tok" /></form>',
+                    {},
+                )
             self.assertEqual(url, "https://forum.karagarga.in/index.php")
             return self.mod.HttpResponse(
                 200,
@@ -208,7 +238,41 @@ class KaragargaSearchTests(unittest.TestCase):
 
         self.assertEqual(provider._tracker_cookies, {"pass": "tracker-pass"})
         self.assertEqual(provider._forum_cookies, {"session_id": "forum-session", "pass_hash": "forum-pass-hash"})
-        self.assertEqual(calls, [("https://karagarga.in/takelogin.php", False), ("https://forum.karagarga.in/index.php", False)])
+        self.assertEqual(
+            calls,
+            [
+                ("GET", "https://karagarga.in/login.php", False),
+                ("POST", "https://karagarga.in/login.php", False),
+                ("GET", "https://forum.karagarga.in/index.php", False),
+                ("POST", "https://forum.karagarga.in/index.php", False),
+            ],
+        )
+
+    def test_main_login_raises_without_pass_cookie_and_handles_missing_csrf_token(self):
+        provider = self.mod.KaragargaProvider()
+        posted = []
+
+        def get_response(url, headers, cookies, timeout=30, params=None, allow_redirects=True):
+            del headers, cookies, timeout, params, allow_redirects
+            self.assertEqual(url, "https://karagarga.in/login.php")
+            return self.mod.HttpResponse(200, b"<form name='login'></form>", {})
+
+        def post_response(url, data, headers, cookies, timeout=30, params=None, allow_redirects=True):
+            del cookies, timeout, params, allow_redirects
+            posted.append((url, data, headers))
+            return self.mod.HttpResponse(200, b"<html>invalid</html>", {})
+
+        provider._http_get = get_response
+        provider._http_post = post_response
+        with self.assertRaisesRegex(PermissionError, "tracker username or password is invalid"):
+            provider._ensure_authenticated({"username": "u", "password": "p"})
+
+        self.assertEqual(len(posted), 1)
+        self.assertEqual(posted[0][0], "https://karagarga.in/login.php")
+        self.assertEqual(posted[0][1]["login[_token]"], "")
+        self.assertEqual(posted[0][1]["login[submit]"], "Log in!")
+        self.assertEqual(posted[0][2]["Origin"], "https://karagarga.in")
+        self.assertEqual(posted[0][2]["Referer"], "https://karagarga.in/login.php")
 
     def test_search_returns_empty_for_episode_or_non_english_request(self):
         provider = self.mod.KaragargaProvider()
@@ -233,12 +297,18 @@ class KaragargaDownloadTests(unittest.TestCase):
 
         provider._http_post = lambda url, data, headers, cookies, timeout=30, params=None, allow_redirects=True: (
             self.mod.HttpResponse(200, b"ok", {"set-cookie": "pass=tracker-pass; path=/"})
-            if url == "https://karagarga.in/takelogin.php"
+            if url == "https://karagarga.in/login.php"
             else self.mod.HttpResponse(200, b"ok", {"set-cookie": "session_id=forum-session; path=/, pass_hash=hash; path=/"})
         )
 
         def get_response(url, headers, cookies, timeout=30, params=None, allow_redirects=True):
             del headers, timeout
+            if url == "https://karagarga.in/login.php":
+                return self.mod.HttpResponse(
+                    200,
+                    b"<form><input type='hidden' name='login[_token]' value='tok'></form>",
+                    {},
+                )
             if url == "https://forum.karagarga.in/index.php" and (params or {}).get("section") == "login":
                 return self.mod.HttpResponse(
                     200,
@@ -328,7 +398,7 @@ class KaragargaForumAuthKeyTests(unittest.TestCase):
         def post_response(url, data, headers, cookies, timeout=30, params=None, allow_redirects=True):
             del headers, timeout, params, allow_redirects
             order.append(("POST", url))
-            if url == "https://karagarga.in/takelogin.php":
+            if url == "https://karagarga.in/login.php":
                 return self.mod.HttpResponse(200, b"ok", {"set-cookie": "pass=tracker-pass; path=/"})
             if url == "https://forum.karagarga.in/index.php":
                 # Without scraping the per-session key this would still be the hardcoded default.
@@ -343,6 +413,12 @@ class KaragargaForumAuthKeyTests(unittest.TestCase):
         def get_response(url, headers, cookies, timeout=30, params=None, allow_redirects=True):
             del headers, cookies, timeout, allow_redirects
             order.append(("GET", url))
+            if url == "https://karagarga.in/login.php":
+                return self.mod.HttpResponse(
+                    200,
+                    b"<form><input type='hidden' name='login[_token]' value='csrf-tok'></form>",
+                    {},
+                )
             self.assertEqual(url, "https://forum.karagarga.in/index.php")
             self.assertEqual(params.get("section"), "login")
             self.assertNotIn("do", params)
@@ -356,20 +432,25 @@ class KaragargaForumAuthKeyTests(unittest.TestCase):
         provider._http_get = get_response
         provider._ensure_authenticated({"username": "u", "password": "p"})
 
-        # The login page must be fetched before the forum credentials are posted.
+        # Both login pages must be fetched before their credentials are posted.
         self.assertEqual(
             order,
             [
-                ("POST", "https://karagarga.in/takelogin.php"),
+                ("GET", "https://karagarga.in/login.php"),
+                ("POST", "https://karagarga.in/login.php"),
                 ("GET", "https://forum.karagarga.in/index.php"),
                 ("POST", "https://forum.karagarga.in/index.php"),
             ],
         )
 
-    def test_parse_auth_key_reads_hidden_input(self):
+    def test_parse_auth_key_and_login_token_read_hidden_inputs(self):
         body = b"<form><input type='hidden' name='auth_key' value='abc123'></form>"
         self.assertEqual(self.mod._parse_auth_key(body), "abc123")
         self.assertEqual(self.mod._parse_auth_key(b"<form></form>"), "")
+        login_body = b'<form><input type="hidden" id="login__token" name="login[_token]" value="csrf-val" /></form>'
+        self.assertEqual(self.mod._parse_login_token(login_body), "csrf-val")
+        self.assertEqual(self.mod._parse_login_token(b"<form></form>"), "")
+        self.assertTrue(self.mod._looks_like_login_html(self.mod.HttpResponse(200, login_body, {})))
 
 
 class KaragargaForumParsingTests(unittest.TestCase):

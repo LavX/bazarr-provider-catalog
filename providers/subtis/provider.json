@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "1eff528c8f5038482ed85fe0d96984371685a071a9d0f03349752bd5cfc805f1",
+  "bundle_sha256": "7443c24e8f4b219603e8bd016e5d23f214ef468776be40cfd29640dfad0e9f54",
   "config_schema": {
     "additionalProperties": false,
     "properties": {},
@@ -9,14 +9,15 @@
   "dependencies": {
     "requirements": []
   },
-  "description": "Queries api.subt.is for Spanish movie subtitles using hash, file size, filename, and alternative filename lookups. No login or API key required.",
+  "description": "Queries api.subt.is/v2 for Spanish movie subtitles in a single match request using OpenSubtitles hash, file size, filename, and IMDb ID. No login or API key required.",
   "entry_class": "SubtisProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "7787d6ea55a509f8730116493412a9fe6d2205d88dd324b08ff3238b9826834f"
+    "provider.py": "d4d6bc2d65324064a5a64abed06f1289f6b07284f0171bd2a8fd8f79ed9e82c1"
   },
   "languages": [
-    "spa"
+    "spa",
+    "spa-MX"
   ],
   "name": "Subtis",
   "provider_id": "subtis",
@@ -34,5 +35,5 @@
   "supported_media": [
     "movie"
   ],
-  "version": "0.1.1"
+  "version": "0.2.0"
 }
