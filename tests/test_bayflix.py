@@ -662,6 +662,120 @@ class DownloadTests(BayflixTestCase):
         self.assertEqual(result["format"], "srt")
         self.assertFalse(result["empty"])
 
+    def test_direct_ass_download_without_bom_and_json_array_rejection(self):
+        plain_ass = (
+            b"[Script Info]\r\nTitle: Example\r\nScriptType: v4.00+\r\n\r\n"
+            b"[Events]\r\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Zdravei\r\n"
+        )
+        bom_v4_ass = b"\xef\xbb\xbf  [V4+ Styles]\r\nFormat: Name\r\n"
+        v4_ass = b"  \n[v4 styles]\nFormat: Name\n"
+        json_array = b'[{"error": "[Script Info]"}]'
+        bom_json_array = b"\xef\xbb\xbf[1, 2, 3]"
+        provider, _ = self._provider_with_stub(
+            {
+                "https://bayflix.sb/api/subtitles/download/ass-nobom": plain_ass,
+                "https://bayflix.sb/api/subtitles/download/ass-bom-v4plus": bom_v4_ass,
+                "https://bayflix.sb/api/subtitles/download/ass-v4": v4_ass,
+                "https://bayflix.sb/api/subtitles/download/json-arr": json_array,
+                "https://bayflix.sb/api/subtitles/download/bom-json-arr": bom_json_array,
+            }
+        )
+
+        for file_id in ("ass-nobom", "ass-bom-v4plus", "ass-v4"):
+            with self.subTest(file_id=file_id):
+                result = provider.download(
+                    {"provider": "bayflix", "file_id": file_id, "kind": "movie"},
+                    {"alpha3": "bul"},
+                    {},
+                )
+                self.assertEqual(result["format"], "ass")
+                self.assertFalse(result["empty"])
+                self.assertNotIn(b"\r", base64.b64decode(result["content_b64"]))
+
+        for file_id in ("json-arr", "bom-json-arr"):
+            with self.subTest(rejected=file_id):
+                with self.assertRaises(ValueError):
+                    provider.download(
+                        {"provider": "bayflix", "file_id": file_id, "kind": "movie"},
+                        {"alpha3": "bul"},
+                        {},
+                    )
+
+    def test_forced_member_detection_covers_stem_tokens_and_directories(self):
+        for forced_name in (
+            "Show.S01E01.forced.srt",
+            "Show.S01E01.forced.bg.srt",
+            "Show.S01E01.FORCED.BG.SRT",
+            "Forced/Show.S01E01.srt",
+            "Subs\\Forced_BG\\Show.S01E01.srt",
+            "Subs/ForcedSubs/Show.S01E01.srt",
+        ):
+            with self.subTest(forced_name=forced_name):
+                self.assertTrue(self.mod._is_forced_member(forced_name))
+
+        for normal_name in (
+            "Enforced/Show.S01E01.srt",
+            "Show.S01E01.Enforced.srt",
+            "Subs\\Reinforced_BG\\Show.S01E01.srt",
+            "Show.S01E01.bg.srt",
+        ):
+            with self.subTest(normal_name=normal_name):
+                self.assertFalse(self.mod._is_forced_member(normal_name))
+
+        srt = b"1\n00:00:01,000 --> 00:00:02,000\nFull\n"
+        forced_srt = b"1\n00:00:01,000 --> 00:00:02,000\nForced\n"
+        stem_zip = _zip_bytes(
+            {
+                "Show.S01E01.forced.bg.srt": forced_srt,
+                "Show.S01E01.bg.srt": srt,
+            }
+        )
+        dir_zip = _zip_bytes(
+            {
+                "Forced/Show.S01E01.srt": forced_srt,
+                "Subs\\Forced_BG\\Show.S01E01.srt": forced_srt,
+                "Show.S01E01.srt": srt,
+            }
+        )
+        only_dir_forced = _zip_bytes({"Subs\\Forced_BG\\Show.S01E01.srt": forced_srt})
+        enforced_zip = _zip_bytes({"Enforced/Show.S01E01.srt": srt})
+        provider, _ = self._provider_with_stub(
+            {
+                "https://bayflix.sb/api/subtitles/download/stem-forced": stem_zip,
+                "https://bayflix.sb/api/subtitles/download/dir-forced": dir_zip,
+                "https://bayflix.sb/api/subtitles/download/only-dir-forced": only_dir_forced,
+                "https://bayflix.sb/api/subtitles/download/enforced": enforced_zip,
+            }
+        )
+
+        stem_res = provider.download(
+            {"provider": "bayflix", "file_id": "stem-forced", "kind": "episode", "season": 1, "episode": 1},
+            {"alpha3": "bul"},
+            {},
+        )
+        self.assertEqual(stem_res["member"], "Show.S01E01.bg.srt")
+
+        dir_res = provider.download(
+            {"provider": "bayflix", "file_id": "dir-forced", "kind": "episode", "season": 1, "episode": 1},
+            {"alpha3": "bul"},
+            {},
+        )
+        self.assertEqual(dir_res["member"], "Show.S01E01.srt")
+
+        with self.assertRaisesRegex(ValueError, "non-forced"):
+            provider.download(
+                {"provider": "bayflix", "file_id": "only-dir-forced", "kind": "episode", "season": 1, "episode": 1},
+                {"alpha3": "bul"},
+                {},
+            )
+
+        enforced_res = provider.download(
+            {"provider": "bayflix", "file_id": "enforced", "kind": "episode", "season": 1, "episode": 1},
+            {"alpha3": "bul"},
+            {},
+        )
+        self.assertEqual(enforced_res["member"], "Enforced/Show.S01E01.srt")
+
     def test_rejects_bad_payloads_and_invalid_responses(self):
         url = "https://bayflix.sb/api/subtitles/download/bad-1"
         forced_only_zip = _zip_bytes({"Dune.2021.forced.srt": b"1\n00:00:01,000 --> 00:00:02,000\nHi\n"})

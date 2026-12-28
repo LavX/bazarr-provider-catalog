@@ -888,9 +888,20 @@ def _is_subtitle_member(name):
     return os.path.splitext(base)[1].lower() in SUBTITLE_EXTENSIONS
 
 
+_FORCED_MEMBER_TOKENS = frozenset({"forced", "forcedsub", "forcedsubs"})
+_ASS_SECTION_HEADERS = (b"[script info]", b"[v4 styles]", b"[v4+ styles]")
+
+
 def _is_forced_member(name):
-    base = _member_basename(name).lower()
-    return os.path.splitext(base)[0].endswith("forced")
+    parts = [part for part in str(name or "").replace("\\", "/").split("/") if part]
+    if not parts:
+        return False
+    segments = [*parts[:-1], os.path.splitext(parts[-1])[0]]
+    return any(
+        token in _FORCED_MEMBER_TOKENS
+        for segment in segments
+        for token in _NON_ALNUM_RE.split(segment.lower())
+    )
 
 
 def _is_safe_archive_member_name(name):
@@ -976,9 +987,11 @@ def _is_7z_archive(body):
 
 
 def _looks_like_html_or_json(body):
-    head = (body or b"")[:1024].lstrip().lower()
+    head = (body or b"")[:1024].lstrip().removeprefix(b"\xef\xbb\xbf").lstrip().lower()
     if not head:
         return True
+    if head.startswith(_ASS_SECTION_HEADERS):
+        return False
     if head.startswith((b"<!doctype", b"<html", b"<?xml", b"<!--", b"{", b"[")):
         return True
     return b"<body" in head or b"<head" in head
@@ -988,12 +1001,16 @@ def _detect_direct_subtitle_format(body):
     """Return subtitle format if raw bytes are a direct text subtitle, else None."""
     if not body or b"\x00" in body[:1024]:
         return None
+    sample = body[:4096]
+    stripped = sample.lstrip().removeprefix(b"\xef\xbb\xbf").lstrip()
+    stripped_lower = stripped.lower()
+    if stripped_lower.startswith(_ASS_SECTION_HEADERS):
+        return "ass"
     if _looks_like_html_or_json(body):
         return None
-    sample = body[:4096]
-    if sample.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"WEBVTT"):
+    if stripped.startswith(b"WEBVTT"):
         return "vtt"
-    if b"[Script Info]" in sample or b"[script info]" in sample.lower():
+    if any(header in stripped_lower for header in _ASS_SECTION_HEADERS):
         return "ass"
     if b"-->" in sample:
         return "srt"

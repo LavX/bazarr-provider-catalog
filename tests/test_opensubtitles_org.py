@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import time
 import unittest
 import zipfile
 from pathlib import Path
@@ -3155,6 +3156,40 @@ class OpenSubtitlesOrgAlternativeTitleTests(unittest.TestCase):
         results = provider.search(video, LANGUAGES, {})
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0]["provider_payload"]["subtitle_id"], "33856401")
+
+    def test_direct_listing_subtitles_regex_is_linear_on_whitespace_input(self):
+        video = {"kind": "movie", "title": "Infernal Affairs", "year": 2002}
+        context = self.mod.build_search_context(video, {})
+
+        adversarial = (" " * 50000) + "x"
+        start = time.perf_counter()
+        self.assertIsNone(self.mod._DIRECT_LISTING_SUBTITLES_RE.search(adversarial))
+        self.assertFalse(
+            self.mod._direct_listing_conflicts(
+                f"<html><head><title>{adversarial}</title></head></html>",
+                f"{self.mod.BASE_URL}/en/search/sublanguageid-all",
+                video,
+                context,
+            )
+        )
+        self.assertLess(time.perf_counter() - start, 0.5)
+
+        self.assertTrue(
+            self.mod._direct_listing_conflicts(
+                "<html><head><title>Wrong Movie   subtitles - OpenSubtitles</title></head></html>",
+                f"{self.mod.BASE_URL}/en/search/sublanguageid-all",
+                video,
+                context,
+            )
+        )
+        self.assertFalse(
+            self.mod._direct_listing_conflicts(
+                "<html><head><title>Infernal Affairs   subtitles | 332 subtitles</title></head></html>",
+                f"{self.mod.BASE_URL}/en/search/sublanguageid-all",
+                video,
+                context,
+            )
+        )
 
 
 class OpenSubtitlesHardeningTests(unittest.TestCase):

@@ -1580,7 +1580,7 @@ def _backoff_delay(attempt):
     return min(RETRY_BACKOFF_SECONDS * (2 ** (attempt - 1)), RETRY_BACKOFF_CAP_SECONDS)
 
 
-_DIRECT_LISTING_SUBTITLES_RE = re.compile(r"\s+subtitles\b", re.I)
+_DIRECT_LISTING_SUBTITLES_RE = re.compile(r"\ssubtitles\b", re.I)
 
 
 def _uses_text_query(context):

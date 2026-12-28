@@ -1059,7 +1059,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "51555caf3f2559ea6dfab9d3c5daba962ca1e254955c6165c2d921f0d0984123",
+        "bundle_sha256": "887128a8784c0a88212b3990e891e7e49e51dca97493a7e4b7d55f85361c4279",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -1089,7 +1089,7 @@
         "entry_class": "BayflixProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "965a0f079251ea06d60372e3c649faa45237458623d05ee2d17f0a050ccf0d23"
+          "provider.py": "e407bbe5814851fffb3670b8b7b7eb631eaf76d0a3ad69b737b4c0aac22fb9ce"
         },
         "languages": [
           "bul"
@@ -1111,7 +1111,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.2"
+        "version": "0.1.3"
       }
     },
     {
@@ -4171,7 +4171,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "25224eb99c31cdb4a46e68ed784bd477d0efdc5c1c2e824dea5b6f2e56b646f6",
+        "bundle_sha256": "8b6e48aa1ce9747f8dcc85daf622c1ccc1714a7f8dcc9296ad0b7c56d4a6f44e",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -4510,7 +4510,7 @@
         "entry_class": "OpenSubtitlesOrgProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "c6ac5a510b065e53466ae9f40b7ccacc9467434b9f2759b6db0ffeda96660655"
+          "provider.py": "6791d1bbaea71133fb217fa56d7cb32843e109929609314698664f63f316c5d5"
         },
         "flaresolverr": true,
         "languages": [
@@ -4953,13 +4953,13 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.20"
+        "version": "0.1.21"
       }
     },
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "d11b9215f76b77c647d527a317ffcc758bcc3c4a2fc6a6eeee908aeeb8a3214b",
+        "bundle_sha256": "cd6b2dceb5605725405f76cd287b4e6f6eca6854d7e2f89c3583343ac52d32c4",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -5009,7 +5009,7 @@
         "entry_class": "OpenSubtitlesComProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "c54165674fcf18dd9dfabf27505e13e2610f4dafd1e57234ceddad2b52abd02a"
+          "provider.py": "a533d54468c6fccaaa065017c8d16e942c93525049da12deb836097c803548a7"
         },
         "languages": [
           "abk",
@@ -5130,7 +5130,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.15"
+        "version": "0.1.16"
       }
     },
     {
@@ -8876,7 +8876,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "de19527ae60f48ebae8b94249d0ae1310bdcdd2eec54d9391e7b513cdc39afec",
+        "bundle_sha256": "e514d6fb8fc35030472cf3d79ac671b81e648ba622621adb64a87961893f1f63",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -8906,7 +8906,7 @@
         "entry_class": "TvSubtitlesProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "e41400142f50ade7ac7f30071e6511fc0ae9d27cf188b8910e8f0126194f58c9"
+          "provider.py": "1f81a16bff848944adeefc21eb5ba4ebcd26f7b25d65620321cff84472cda935"
         },
         "languages": [
           "ara",
@@ -8949,7 +8949,7 @@
         "supported_media": [
           "episode"
         ],
-        "version": "0.1.7"
+        "version": "0.1.8"
       }
     },
     {

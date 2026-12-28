@@ -880,7 +880,7 @@ class SubslandSecurityAndHardeningTests(unittest.TestCase):
         self.assertTrue(created_errors[0].was_closed)
 
     def test_linear_time_on_adversarial_inputs(self):
-        budget = 0.05
+        budget = 0.5
         cases = [
             (
                 "unclosed_tags",

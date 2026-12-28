@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 import io
 import socket
+import time
 import unittest
 import urllib.error
 import zipfile
@@ -457,6 +458,67 @@ class TvSubtitlesProviderTests(unittest.TestCase):
             self.assertEqual(base64.b64decode(res["archive_b64"]), archive_bytes)
             self.assertEqual(res["season"], 1)
             self.assertEqual(res["episode"], 2)
+
+    def test_extract_download_validates_episode_before_pinning_lone_remaining_member(self):
+        srt = b"1\n00:00:01,000 --> 00:00:02,000\nLine\n"
+        # Filtering out the requested episode's forced track must never pin a wrong episode.
+        wrong_plus_forced = _zip_files(
+            {
+                "Show.S01E01.srt": srt,
+                "Show.S01E02.forced.srt": srt,
+            }
+        )
+        with self.assertRaisesRegex(ValueError, "forced"):
+            self.mod.extract_download(wrong_plus_forced, {"season": 1, "episode": 2})
+
+        dir_forced = _zip_files(
+            {
+                "Show.S01E01.srt": srt,
+                "Forced/Show.S01E02.srt": srt,
+            }
+        )
+        with self.assertRaisesRegex(ValueError, "forced"):
+            self.mod.extract_download(dir_forced, {"season": 1, "episode": 2})
+
+        # Single tagged member for a different episode or season is rejected.
+        wrong_ep = _zip_files({"Show.S01E01.srt": srt})
+        with self.assertRaisesRegex(ValueError, "does not match requested episode"):
+            self.mod.extract_download(wrong_ep, {"season": 1, "episode": 2})
+
+        wrong_season = _zip_files({"Show.S02E02.srt": srt})
+        with self.assertRaisesRegex(ValueError, "does not match requested episode"):
+            self.mod.extract_download(wrong_season, {"season": 1, "episode": 2})
+
+        # Matching non-forced member still pins cleanly alongside wrong episode and forced track.
+        matched_zip = _zip_files(
+            {
+                "Show.S01E01.srt": srt,
+                "Show.S01E02.forced.srt": srt,
+                "Show.S01E02.srt": srt,
+            }
+        )
+        matched_res = self.mod.extract_download(matched_zip, {"season": 1, "episode": 2})
+        self.assertEqual(matched_res["member"], "Show.S01E02.srt")
+
+        # Unnumbered single-episode archive still pins the lone non-forced member.
+        unnumbered_zip = _zip_files(
+            {
+                "Forced/The.Office.en.srt": srt,
+                "The.Office.en.srt": srt,
+            }
+        )
+        unnumbered_res = self.mod.extract_download(unnumbered_zip, {"season": 1, "episode": 2})
+        self.assertEqual(unnumbered_res["member"], "The.Office.en.srt")
+
+        # Non-forced directory like Enforced/ is not falsely excluded.
+        enforced_zip = _zip_files({"Enforced/Show.S01E02.srt": srt})
+        enforced_res = self.mod.extract_download(enforced_zip, {"season": 1, "episode": 2})
+        self.assertEqual(enforced_res["member"], "Enforced/Show.S01E02.srt")
+
+        # Member episode matching stays linear on long adversarial separator runs.
+        start = time.perf_counter()
+        self.assertFalse(self.mod._member_matches_episode("s01" + (" " * 40000) + "x", 1, 2))
+        self.assertLess(time.perf_counter() - start, 0.5)
 
 
 class _FakeResponse:
