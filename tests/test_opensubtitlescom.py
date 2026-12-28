@@ -2084,6 +2084,56 @@ class OpenSubtitlesComTmdbAndAlternativeTitleTests(unittest.TestCase):
             [],
         )
 
+    def test_imdb_matching_skips_episode_only_series_id_for_movies_and_handles_missing_ids(self):
+        movie = {"kind": "movie", "title": "April", "year": 2025, "imdb_id": "tt31350080"}
+        episode = {
+            "kind": "episode",
+            "series": "Show",
+            "season": 1,
+            "episode": 2,
+            "series_imdb_id": "tt2560140",
+            "imdb_id": "tt0000001",
+        }
+
+        self.assertTrue(self.mod.imdb_ids_match({"imdb_id": 31350080, "parent_imdb_id": None}, movie))
+        self.assertTrue(self.mod.imdb_ids_match({"imdb_id": "tt31350080"}, movie))
+        self.assertFalse(self.mod.imdb_ids_match({"imdb_id": 1234567, "parent_imdb_id": None}, movie))
+        self.assertFalse(
+            self.mod.imdb_ids_match(
+                {"imdb_id": 1234567, "parent_imdb_id": 31350080},
+                {**movie, "series_imdb_id": "tt31350080"},
+            )
+        )
+        movie_no_id = {"kind": "movie", "title": "April", "year": 2025}
+        self.assertFalse(self.mod.imdb_ids_match({"imdb_id": 31350080, "parent_imdb_id": 31350080}, movie_no_id))
+        self.assertFalse(self.mod.imdb_ids_match({}, movie_no_id))
+
+        # Movies must never match against parent_imdb_id / series_imdb_id in derive_matches either.
+        movie_matches = self.mod.derive_matches(
+            {**movie, "series_imdb_id": "tt2560140"},
+            {},
+            {"imdb_id": 9999999, "parent_imdb_id": 2560140, "year": 2020},
+        )
+        self.assertNotIn("imdb_id", movie_matches)
+        self.assertNotIn("series_imdb_id", movie_matches)
+        self.assertNotIn("year", movie_matches)
+        # String tt-prefixed feature imdb_id also matches cleanly for movies.
+        movie_tt_matches = self.mod.derive_matches(movie, {}, {"imdb_id": "tt31350080"})
+        self.assertIn("imdb_id", movie_tt_matches)
+
+        # Episodes match on parent series ID or own episode ID, never on missing/zero IDs.
+        self.assertTrue(self.mod.imdb_ids_match({"parent_imdb_id": 2560140, "imdb_id": 9999999}, episode))
+        self.assertTrue(self.mod.imdb_ids_match({"parent_imdb_id": "tt2560140", "imdb_id": 9999999}, episode))
+        self.assertTrue(self.mod.imdb_ids_match({"parent_imdb_id": 1111111, "imdb_id": 1}, episode))
+        ep_own_only = {"kind": "episode", "series": "Show", "season": 1, "episode": 2, "imdb_id": "tt0000001"}
+        self.assertTrue(self.mod.imdb_ids_match({"parent_imdb_id": None, "imdb_id": 1}, ep_own_only))
+        ep_no_ids = {"kind": "episode", "series": "Show", "season": 1, "episode": 2}
+        self.assertFalse(self.mod.imdb_ids_match({"parent_imdb_id": None, "imdb_id": None}, ep_no_ids))
+        self.assertFalse(self.mod.imdb_ids_match({}, ep_no_ids))
+        self.assertFalse(self.mod.imdb_ids_match({"parent_imdb_id": 0, "imdb_id": 0}, {**ep_no_ids, "imdb_id": "0"}))
+        ep_tt_matches = self.mod.derive_matches(episode, {}, {"parent_imdb_id": "tt2560140", "season_number": 1, "episode_number": 2})
+        self.assertIn("series_imdb_id", ep_tt_matches)
+
 
 if __name__ == "__main__":
     unittest.main()

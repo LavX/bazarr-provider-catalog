@@ -1231,5 +1231,311 @@ class Subs4FreeDeadlineTransportTests(unittest.TestCase):
         )
 
 
+class Subs4FreeFlareSolverrAndParsingTests(unittest.TestCase):
+    def setUp(self):
+        self.mod = _load_provider_module()
+        patcher = mock.patch.object(self.mod.time, "sleep")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_manifest_declares_flaresolverr_capability_and_config_options(self):
+        import json
+
+        manifest = json.loads((PROVIDER_DIR / "provider.json").read_text(encoding="utf-8"))
+        self.assertIs(manifest.get("flaresolverr"), True)
+        props = manifest["config_schema"]["properties"]
+        self.assertIn("flaresolverr_url", props)
+        self.assertIn("flaresolverr_timeout_ms", props)
+        self.assertEqual(props["flaresolverr_url"]["default"], "")
+        self.assertEqual(props["flaresolverr_timeout_ms"]["type"], "integer")
+
+    def test_flaresolverr_url_validation_and_redirect_guard_close_fp(self):
+        for bad in (
+            "",
+            "file:///etc/passwd",
+            "ftp://flaresolverr.local:8191/v1",
+            "http://user:pass@flaresolverr.local:8191/v1",
+            "https://flaresolverr.local/v1\n",
+            "http://flaresolverr.local\\evil/v1",
+            " http://127.0.0.1:8191/v1 ",
+        ):
+            with self.subTest(url=bad), self.assertRaises(ValueError):
+                self.mod._validate_flaresolverr_url(bad)
+
+        clean, origin = self.mod._validate_flaresolverr_url("http://127.0.0.1:8191/v1")
+        self.assertEqual(clean, "http://127.0.0.1:8191/v1")
+        self.assertEqual(origin, ("http", "127.0.0.1", 8191))
+
+        guard = self.mod._FlareSolverrRedirectGuard(origin)
+        req = self.mod.urllib.request.Request("http://127.0.0.1:8191/v1")
+        same = guard.redirect_request(req, None, 307, "Redirect", {}, "/v1/next")
+        self.assertEqual(same.full_url, "http://127.0.0.1:8191/v1/next")
+
+        for foreign in ("https://127.0.0.1:8191/v1", "http://127.0.0.1:9999/v1", "http://evil.example/v1", "file:///etc/passwd"):
+            fp = io.BytesIO(b"redirect")
+            with self.subTest(foreign=foreign), self.assertRaises(ValueError):
+                guard.redirect_request(req, fp, 302, "Found", {}, foreign)
+            self.assertTrue(fp.closed)
+
+    def test_call_flaresolverr_bounds_reads_closes_http_error_and_rejects_non_dict_json(self):
+        provider = self.mod.Subs4FreeProvider()
+        req = self.mod.urllib.request.Request("http://127.0.0.1:8191/v1", method="POST")
+
+        class _StubResp:
+            def __init__(self, data):
+                self._data = data
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, size=-1):
+                return self._data[:size] if size and size > 0 else self._data
+
+        class _StubOpener:
+            def __init__(self, outcome):
+                self._outcome = outcome
+
+            def open(self, request, timeout=None):
+                del request, timeout
+                if isinstance(self._outcome, Exception):
+                    raise self._outcome
+                return self._outcome
+
+        # Bounded read check
+        with mock.patch.object(self.mod, "MAX_FLARESOLVERR_BYTES", 16):
+            with self.assertRaisesRegex(self.mod.ServiceUnavailable, "size limit"):
+                provider._call_flaresolverr(_StubOpener(_StubResp(b"x" * 32)), req, 5)
+
+        # HTTPError closes fp
+        fp = io.BytesIO(b"gateway error")
+        err = urllib.error.HTTPError("http://127.0.0.1:8191/v1", 502, "Bad Gateway", {}, fp)
+        with self.assertRaisesRegex(self.mod.ServiceUnavailable, "HTTP 502"):
+            provider._call_flaresolverr(_StubOpener(err), req, 5)
+        self.assertTrue(fp.closed)
+
+        # Invalid JSON, non-dict JSON, error status, and missing solution
+        for payload in (b"not-json", b"[]", b'"ok"', b'{"status":"error","message":"boom"}', b'{"status":"ok","solution":[]}'):
+            with self.subTest(payload=payload), self.assertRaises(self.mod.ServiceUnavailable):
+                provider._call_flaresolverr(_StubOpener(_StubResp(payload)), req, 5)
+
+    def test_cloudflare_block_falls_back_to_flaresolverr_and_adopts_scoped_cookies_and_ua(self):
+        import json
+
+        provider = self.mod.Subs4FreeProvider()
+        cf_body = b"<html><title>Just a moment...</title><div class='cf-chl'></div></html>"
+        provider._fetch = lambda request, timeout, opener=None: (403, request.full_url, cf_body)
+
+        solver_payload = json.dumps(
+            {
+                "status": "ok",
+                "solution": {
+                    "url": "https://www.subs4free.info/search_report.php?search=Inception+2010&searchType=1",
+                    "status": 200,
+                    "userAgent": "SolvedBrowser/130.0",
+                    "cookies": [
+                        {"name": "cf_clearance", "value": "cf-tok", "domain": ".subs4free.info", "path": "/"},
+                        {"name": "evil_cookie", "value": "nope", "domain": ".evil.example", "path": "/"},
+                    ],
+                    "response": SEARCH_HTML.decode("utf-8"),
+                },
+            }
+        ).encode("utf-8")
+
+        class _SolverResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, size=-1):
+                return solver_payload[:size] if size and size > 0 else solver_payload
+
+        seen_requests = []
+
+        class _SolverOpener:
+            def open(self, request, timeout=None):
+                del timeout
+                seen_requests.append((request.full_url, json.loads(request.data.decode("utf-8"))))
+                return _SolverResp()
+
+        with mock.patch.object(self.mod.urllib.request, "build_opener", return_value=_SolverOpener()):
+            results = provider.search(
+                {"kind": "movie", "title": "Inception", "year": 2010},
+                [{"alpha3": "ell", "alpha2": "el"}],
+                {"flaresolverr_url": "http://127.0.0.1:8191/v1", "flaresolverr_timeout_ms": 15000},
+            )
+
+        self.assertEqual(len(results), 1)
+        self.assertEqual(len(seen_requests), 1)
+        self.assertEqual(seen_requests[0][0], "http://127.0.0.1:8191/v1")
+        self.assertEqual(seen_requests[0][1]["cmd"], "request.get")
+        self.assertEqual(provider._user_agent, "SolvedBrowser/130.0")
+        cookie_names = {c.name for c in provider._cookie_jar}
+        self.assertIn("cf_clearance", cookie_names)
+        self.assertNotIn("evil_cookie", cookie_names)
+
+    def test_cloudflare_block_without_flaresolverr_raises_service_unavailable(self):
+        provider = self.mod.Subs4FreeProvider()
+        cf_body = b"<html><title>Just a moment...</title><div class='cf-chl'></div></html>"
+        provider._fetch = lambda request, timeout, opener=None: (403, request.full_url, cf_body)
+        with self.assertRaisesRegex(self.mod.ServiceUnavailable, "Cloudflare"):
+            provider.search({"kind": "movie", "title": "Inception", "year": 2010}, [{"alpha3": "ell"}], {})
+
+    def test_failed_anubis_falls_back_to_flaresolverr_and_retries_anubis_page(self):
+        import json
+
+        provider = self.mod.Subs4FreeProvider()
+        # Inline Anubis fails on all 3 attempts.
+        provider._fetch = lambda request, timeout, opener=None: (200, request.full_url, CHALLENGE_HTML)
+        provider._solve_anubis = lambda *args, **kwargs: False
+
+        # FlareSolverr returns Anubis challenge first, then solved page second (matching upstream).
+        solver_responses = [
+            json.dumps(
+                {
+                    "status": "ok",
+                    "solution": {"url": "https://www.subs4free.info/", "status": 200, "response": CHALLENGE_HTML.decode("utf-8")},
+                }
+            ).encode("utf-8"),
+            json.dumps(
+                {
+                    "status": "ok",
+                    "solution": {"url": "https://www.subs4free.info/", "status": 200, "response": SEARCH_HTML.decode("utf-8")},
+                }
+            ).encode("utf-8"),
+        ]
+
+        class _SolverResp:
+            def __init__(self, data):
+                self._data = data
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, size=-1):
+                return self._data[:size] if size and size > 0 else self._data
+
+        class _SolverOpener:
+            def open(self, request, timeout=None):
+                del request, timeout
+                return _SolverResp(solver_responses.pop(0))
+
+        with mock.patch.object(self.mod.urllib.request, "build_opener", return_value=_SolverOpener()):
+            body = provider._http_get(
+                "https://www.subs4free.info/search_report.php?search=Inception&searchType=1",
+                config={"flaresolverr_url": "http://127.0.0.1:8191/v1"},
+            )
+        self.assertEqual(body, SEARCH_HTML)
+        self.assertEqual(solver_responses, [])
+
+    def test_download_post_refreshes_cookies_via_flaresolverr_then_downloads_binary_zip(self):
+        import json
+
+        provider = self.mod.Subs4FreeProvider()
+        archive = _zip_body()
+        cf_body = b"<html><title>Just a moment...</title><div class='cf-chl'></div></html>"
+        detail_url = "https://www.subs4free.info/greek-subtitles/s3591aab93d/inception"
+        fetch_calls = []
+
+        def fake_fetch(request, timeout, opener=None):
+            del timeout, opener
+            fetch_calls.append((request.get_method(), request.full_url, request.get_header("User-agent")))
+            if request.get_method() == "GET":
+                return 200, detail_url, DOWNLOAD_HTML
+            if len(fetch_calls) == 2:
+                return 403, self.mod.DOWNLOAD_URL, cf_body
+            return 200, self.mod.DOWNLOAD_URL, archive
+
+        provider._fetch = fake_fetch
+        solver_body = json.dumps(
+            {
+                "status": "ok",
+                "solution": {
+                    "url": detail_url,
+                    "status": 200,
+                    "userAgent": "ClearedUA/1.0",
+                    "cookies": [{"name": "cf_clearance", "value": "ok", "domain": ".subs4free.info", "path": "/"}],
+                    "response": DOWNLOAD_HTML.decode("utf-8"),
+                },
+            }
+        ).encode("utf-8")
+
+        class _SolverResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, size=-1):
+                return solver_body[:size] if size and size > 0 else solver_body
+
+        class _SolverOpener:
+            def open(self, request, timeout=None):
+                del request, timeout
+                return _SolverResp()
+
+        with mock.patch.object(self.mod.urllib.request, "build_opener", return_value=_SolverOpener()):
+            result = provider.download(
+                {"detail_url": detail_url, "filename": "inception.el.zip", "episode": None},
+                {"alpha3": "ell"},
+                {"flaresolverr_url": "http://127.0.0.1:8191/v1"},
+            )
+        self.assertEqual(base64.b64decode(result["archive_b64"]), archive)
+        self.assertEqual(fetch_calls[2][0], "POST")
+        self.assertEqual(fetch_calls[2][2], "ClearedUA/1.0")
+
+    def test_upstream_movie_html_parsing_suggestions_rating_header_and_fallback_selectors(self):
+        # 1. Strip ★rating from suggestions
+        suggestions = self.mod.parse_suggestions(
+            '<select><option value="/movie-details/m1/dune-2021">Dune (2021) \u26058.0</option></select>'.encode("utf-8")
+        )
+        self.assertEqual(suggestions, [{"title": "Dune (2021)", "url": "https://www.subs4free.info/movie-details/m1/dune-2021"}])
+
+        # 2. Parse page-level title/year from td#dates_header (including with Turkish dotted I prefix)
+        #    and row without class="movie-heading" or "Uploaded by" prefix.
+        page_html = (
+            "<!doctype html><html><head><title>\u0130stanbul</title></head><body>"
+            '<table><tr><td id="dates_header"><table><tr><td><u>Dune</u><div>Info<br>(2021)</div></td></tr></table></td></tr></table>'
+            '<div class="movie-details">'
+            '  <div class="movie-info">'
+            '    <a href="/greek-subtitles/s999/dune-webdl">'
+            '      <div class="sprite elgif"></div>'
+            '      <span>1080p.WEB-DL.H264-GROUP</span>'
+            "    </a>"
+            '    <p><a href="/u/alice">Alice</a></p>'
+            "  </div>"
+            "</div>"
+            "</body></html>"
+        ).encode("utf-8")
+        rows = self.mod.parse_search_results(page_html)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["page_title"], "Dune")
+        self.assertEqual(rows[0]["page_year"], 2021)
+        self.assertEqual(rows[0]["uploader"], "Alice")
+        matches = self.mod.derive_matches({"kind": "movie", "title": "Dune", "year": 2021, "resolution": "1080p"}, rows[0])
+        self.assertIn("title", matches)
+        self.assertIn("year", matches)
+        self.assertIn("resolution", matches)
+
+        # 3. Alternative titles in build_queries and derive_matches
+        self.assertEqual(
+            self.mod.build_queries({"kind": "movie", "title": "Dune", "alternative_titles": ["Dune: Part One"], "year": 2021}),
+            ["Dune 2021", "Dune", "Dune: Part One 2021", "Dune: Part One"],
+        )
+        alt_matches = self.mod.derive_matches(
+            {"kind": "movie", "title": "Primary Title", "alternative_titles": ["Dune"], "year": 2021},
+            rows[0],
+        )
+        self.assertIn("title", alt_matches)
+
+
 if __name__ == "__main__":
     unittest.main()
