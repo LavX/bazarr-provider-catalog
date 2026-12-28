@@ -595,6 +595,7 @@ class SubsarrProviderTests(unittest.TestCase):
         start = time.perf_counter()
         self.mod._title_without_season("Show - " + (" " * 40000) + "x")
         self.mod._ParsedName(_item("S01E01" + (" " * 40000) + "x"), "Show", "Title")
+        self.mod._ParsedName(_item("[" * 25000 + "(" * 25000, title="(" * 25000), "Show", "Title")
         self.mod._PARTIAL.search("forced" + ("." * 40000) + "x")
         self.mod._SEASON_ORDINAL.search("a " * 20000)
         self.assertLess(time.perf_counter() - start, 0.25)

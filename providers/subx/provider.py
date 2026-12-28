@@ -460,6 +460,18 @@ class SubXProvider:
         filename = f"subx.{subtitle_id}.{SUPPORTED_ALPHA2}.zip"
         download_url = item.get("download_url") or f"{BASE_URL}/api/subtitles/{urllib.parse.quote(str(subtitle_id), safe='')}/download"
         page_link = item.get("page_url") or f"{BASE_URL}/api/subtitles/{urllib.parse.quote(str(subtitle_id), safe='')}"
+        item_season = _int_or_none(item.get("season"))
+        item_episode = _int_or_none(item.get("episode"))
+        payload_season = (
+            item_season
+            if item_season is not None
+            else (_int_or_none(video.get("season")) if video.get("kind") == "episode" else None)
+        )
+        payload_episode = (
+            item_episode
+            if item_episode is not None
+            else (_int_or_none(video.get("episode")) if season_pack else None)
+        )
         return {
             "provider": PROVIDER_ID,
             "id": f"subx-{subtitle_id}-{language['country_alpha2']}",
@@ -489,16 +501,8 @@ class SubXProvider:
                 "download_url": download_url,
                 "filename": filename,
                 "language": language,
-                "season": (
-                    _int_or_none(item.get("season"))
-                    if item.get("season") is not None
-                    else (_int_or_none(video.get("season")) if video.get("kind") == "episode" else None)
-                ),
-                "episode": (
-                    _int_or_none(item.get("episode"))
-                    if item.get("episode") is not None
-                    else (_int_or_none(video.get("episode")) if season_pack else None)
-                ),
+                "season": payload_season,
+                "episode": payload_episode,
                 "season_pack": bool(season_pack),
                 "release_info": release_info,
             },

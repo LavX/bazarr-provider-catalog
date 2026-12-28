@@ -6858,7 +6858,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "02955b0640b6d9e206537ace7a5162b3e6ca014ffeec1c6fe9bac0f03ebbf304",
+        "bundle_sha256": "11a9954be42353e74fe6e013f5b0a248f6118f647ddcb9bf784b7f7b5df16dae",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -6888,7 +6888,7 @@
         "entry_class": "SubsarrProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "d490290e1718b49a4785619126579962a1ea2db92654526c8001ff32636a4179"
+          "provider.py": "7d7d9db49e4896799943d31377df24bb40aa8606e60ed207b04bd3c3a53ef0da"
         },
         "languages": [
           "abk",
@@ -7971,7 +7971,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "6e914aeeb9845f39031440ed160068409400da2dc5373bf0d86b68f589a80d5d",
+        "bundle_sha256": "759b0603f6eb16b7990af2b83e3cc73706ac7bc09907fbd6e32733f3d5ec66a2",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -8002,7 +8002,7 @@
         "entry_class": "SubXProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "a6c6fa5e6ef1cb2ca50416526ed4117f9c3b2f157e15765fbec35fe9f5d7e2eb"
+          "provider.py": "9fd708fd33cb3456eaf6edcf2e143f9f3a201aa6a37374d85ef9c4ba82131031"
         },
         "languages": [
           "spa"

@@ -846,6 +846,17 @@ class SubXUpstreamParityTests(unittest.TestCase):
         self.assertNotIn("episode", calls[1])
         self.assertEqual([r["provider_payload"]["subtitle_id"] for r in results], ["pack"])
         self.assertTrue(results[0]["provider_payload"]["season_pack"])
+        self.assertEqual(results[0]["provider_payload"]["episode"], 10)
+
+        # Empty-string episode/season on a season pack still falls back to video values
+        blank_pack_result = provider._result(
+            {"kind": "episode", "series": "Game of Thrones", "season": 3, "episode": 10},
+            self._item("Game of Thrones S03", id_="pack-blank", season="", episode=""),
+            [None],
+            season_pack=True,
+        )
+        self.assertEqual(blank_pack_result["provider_payload"]["season"], 3)
+        self.assertEqual(blank_pack_result["provider_payload"]["episode"], 10)
 
     def test_episode_with_series_imdb_id_validates_title_search_and_without_does_not(self):
         dark_results = [

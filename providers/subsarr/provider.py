@@ -169,8 +169,8 @@ _MORE_EPISODES = re.compile(
     r"\.5(?=[\s._]{0,4}(?:[-\[(]|v\d|\d{3,4}[pi]|$))",
     re.I,
 )
-_BRACKETS = re.compile(r"\[[^\]]*\]")
-_PARENTHESES = re.compile(r"\([^)]*\)")
+_BRACKETS = re.compile(r"\[[^\[\]]*\]")
+_PARENTHESES = re.compile(r"\([^()]*\)")
 _RELEASE_TAG = re.compile(
     r"(?<![a-z0-9])(?:\d{3,4}[pi]|\d{3,4}x\d{3,4}|\d+bit|[xh][ .]?26[45]|hevc|avc|xvid|divx|hdtv|pdtv|dsr|"
     r"web(?:[ .-]?(?:dl|rip))?|b[dr]rip|blu-?ray|dvd(?:rip)?|remux|proper|repack|rerip|internal|"
