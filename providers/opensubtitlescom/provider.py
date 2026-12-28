@@ -384,7 +384,14 @@ class OpenSubtitlesComProvider:
                     ),
                     config,
                 )
-                results = self._results_from_response(video, languages, fallback_result, config)
+                resolved_numbering = (1, _positive_int(video.get("absolute_episode")))
+                results = self._results_from_response(
+                    video,
+                    languages,
+                    fallback_result,
+                    config,
+                    resolved_numbering=resolved_numbering,
+                )
                 if results:
                     break
         return results
@@ -578,7 +585,7 @@ class OpenSubtitlesComProvider:
                         return feature_id
         return None
 
-    def _results_from_response(self, video, languages, result, config):
+    def _results_from_response(self, video, languages, result, config, resolved_numbering=None):
         if not isinstance(result, dict):
             return []
         include_ai = _bool_config(config, "include_ai_translated", False)
@@ -624,14 +631,22 @@ class OpenSubtitlesComProvider:
             )
             if file_info is None:
                 continue
-            result_item = self._result(video, item, attrs, file_info, forced, languages)
+            result_item = self._result(
+                video,
+                item,
+                attrs,
+                file_info,
+                forced,
+                languages,
+                resolved_numbering=resolved_numbering,
+            )
             if result_item["id"] in seen:
                 continue
             seen.add(result_item["id"])
             results.append(result_item)
         return sorted(results, key=lambda item: item["score"], reverse=True)
 
-    def _result(self, video, item, attrs, file_info, forced, languages=None):
+    def _result(self, video, item, attrs, file_info, forced, languages=None, resolved_numbering=None):
         feature = attrs.get("feature_details") if isinstance(attrs.get("feature_details"), dict) else {}
         uploader = attrs.get("uploader") if isinstance(attrs.get("uploader"), dict) else {}
         language = language_payload_from_api_code(
@@ -646,6 +661,26 @@ class OpenSubtitlesComProvider:
         score_without_hash = compute_score([match for match in matches if match != "hash"])
         file_id = file_info["file_id"]
         subtitle_id = attrs.get("subtitle_id") or item.get("id")
+        season = _int_or_none(video.get("season"))
+        episode = _int_or_none(video.get("episode"))
+        resolved_season, resolved_episode = _resolve_episode_numbering(
+            video, feature, season, episode, resolved_numbering=resolved_numbering
+        )
+        provider_payload = {
+            "provider": PROVIDER_ID,
+            "schema": 1,
+            "subtitle_id": subtitle_id,
+            "file_id": file_id,
+            "filename": file_info.get("file_name") or f"opensubtitlescom.{file_id}.srt",
+            "language": language,
+            "release_info": release,
+            "season": season,
+            "episode": episode,
+        }
+        if resolved_episode is not None:
+            if resolved_season is not None:
+                provider_payload["resolved_season"] = resolved_season
+            provider_payload["resolved_episode"] = resolved_episode
         return {
             "provider": PROVIDER_ID,
             "id": f"opensubtitlescom-{file_id}-{language['alpha3']}",
@@ -674,17 +709,7 @@ class OpenSubtitlesComProvider:
                 "ai_translated": bool(attrs.get("ai_translated")),
                 "machine_translated": bool(attrs.get("machine_translated")),
             },
-            "provider_payload": {
-                "provider": PROVIDER_ID,
-                "schema": 1,
-                "subtitle_id": subtitle_id,
-                "file_id": file_id,
-                "filename": file_info.get("file_name") or f"opensubtitlescom.{file_id}.srt",
-                "language": language,
-                "release_info": release,
-                "season": _int_or_none(video.get("season")),
-                "episode": _int_or_none(video.get("episode")),
-            },
+            "provider_payload": provider_payload,
         }
 
     def download(self, provider_payload, language, config):
@@ -711,6 +736,18 @@ class OpenSubtitlesComProvider:
         link = _validate_download_link(link)
         body = self._http_get_bytes(link, {"User-Agent": USER_AGENT}, timeout=HTTP_TIMEOUT_SECONDS)
         return _download_payload(body, payload, link)
+
+    def select_archive_member(self, provider_payload, language, members, config):
+        """Select the archive member for host-listed RAR/7z archives."""
+        del config
+        payload = dict(provider_payload or {})
+        if isinstance(language, dict) and language and not payload.get("language"):
+            payload["language"] = language
+        try:
+            member = _select_archive_member_from_entries(members or [], payload)
+        except ValueError:
+            return {"member": None, "decision": "reject"}
+        return {"member": member, "decision": "pin"}
 
     def _ensure_login(self, config):
         if self.token and (time.time() - self.token_started) < TOKEN_TTL_SECONDS:
@@ -1119,6 +1156,62 @@ def _positive_int(value):
     return parsed
 
 
+def _non_negative_int(value):
+    parsed = _int_or_none(value)
+    if parsed is None or parsed < 0:
+        return None
+    return parsed
+
+
+def _resolve_episode_numbering(video, feature, season, episode, resolved_numbering=None):
+    resolved_season = None
+    resolved_episode = None
+    if resolved_numbering is not None:
+        resolved_season = _non_negative_int(resolved_numbering[0])
+        resolved_episode = _non_negative_int(resolved_numbering[1])
+    elif video.get("kind") == "episode":
+        absolute_episode = _positive_int(video.get("absolute_episode"))
+        feature_season = _non_negative_int(feature.get("season_number"))
+        feature_episode = _non_negative_int(feature.get("episode_number"))
+        if (
+            absolute_episode is not None
+            and feature_episode == absolute_episode
+            and feature_season in (None, 1)
+        ):
+            resolved_season = feature_season if feature_season is not None else 1
+            resolved_episode = absolute_episode
+    if resolved_episode is None or (resolved_season, resolved_episode) == (season, episode):
+        return None, None
+    return resolved_season, resolved_episode
+
+
+def _episode_targets(payload):
+    targets = []
+    resolved_s = _non_negative_int(payload.get("resolved_season"))
+    resolved_e = _non_negative_int(payload.get("resolved_episode"))
+    if resolved_e is not None:
+        targets.append((resolved_s, resolved_e))
+    wanted_s = _non_negative_int(payload.get("season"))
+    wanted_e = _non_negative_int(payload.get("episode"))
+    if wanted_e is not None and (wanted_s, wanted_e) not in targets:
+        targets.append((wanted_s, wanted_e))
+    abs_e = _positive_int(payload.get("absolute_episode"))
+    if abs_e is not None and (1, abs_e) not in targets:
+        targets.append((1, abs_e))
+    return targets
+
+
+def _match_episode_targets(match, targets):
+    ep_num = int(match.group(2) or match.group(4) or match.group(5))
+    season_str = match.group(1) or match.group(3)
+    season_num = int(season_str) if season_str else None
+    return any(
+        ep_num == target_e
+        and (season_num is None or target_s is None or season_num == target_s)
+        for target_s, target_e in targets
+    )
+
+
 def _feature_type(attrs):
     value = str((attrs or {}).get("feature_type") or (attrs or {}).get("type") or "").strip().lower()
     return re.sub(r"[^a-z0-9]+", " ", value).strip()
@@ -1149,30 +1242,33 @@ def _download_payload(body, payload, link):
             "member": member,
         }
     if _is_rar_archive(body) or _is_7z_archive(body):
-        # rar/7z cannot be listed cheaply with stdlib, so let the host pick by episode.
-        season = _int_or_none(payload.get("season"))
-        episode = _int_or_none(payload.get("episode"))
+        # rar/7z cannot be listed with stdlib; ask the host to list members and
+        # call select_archive_member so forced filtering and both resolved and
+        # seasonal episode targets behave identically to ZIP archives.
+        season = _non_negative_int(payload.get("season"))
+        episode = _non_negative_int(payload.get("episode"))
         return {
             "archive_b64": base64.b64encode(body).decode("ascii"),
             "archive_sha256": hashlib.sha256(body).hexdigest(),
-            "season": season if season is not None and season >= 0 else None,
-            "episode": episode if episode is not None and episode >= 0 else None,
+            "select_member": True,
+            "season": season,
+            "episode": episode,
         }
     # Direct, non-archive subtitle body. The API converts plain downloads to the
     # requested format, so report that instead of any stale extension from the link.
     return _content_payload(_normalize_line_endings(body), DOWNLOAD_SUB_FORMAT or _format_from_filename(link))
 
 
-def _select_zip_member(body, payload=None):
+def _select_archive_member_from_entries(entries, payload=None):
     payload = payload or {}
     lang_info = payload.get("language")
     wants_forced = bool(lang_info.get("forced")) if isinstance(lang_info, dict) else bool(payload.get("forced"))
-    wanted_s, wanted_e = _int_or_none(payload.get("season")), _int_or_none(payload.get("episode"))
-    with zipfile.ZipFile(io.BytesIO(body)) as archive:
-        entries = archive.namelist()
+    targets = _episode_targets(payload)
     names = []
     for entry in entries:
-        clean = str(entry or "").replace("\\", "/")
+        if not isinstance(entry, str):
+            continue
+        clean = entry.replace("\\", "/")
         if not clean or clean.endswith("/") or not _subtitle_extension(clean):
             continue
         if any(s == "__MACOSX" or s.startswith(".") for s in clean.split("/") if s):
@@ -1182,25 +1278,26 @@ def _select_zip_member(body, payload=None):
         names.append(entry)
     if not names:
         raise ValueError("opensubtitlescom archive contains no supported subtitle files")
-    if wanted_e is not None:
+    if targets:
         tagged = [
             (e, m)
             for e in names
             if (p := e.replace("\\", "/"))
             and (m := _EP_PATTERN.search(p.rsplit("/", 1)[-1]) or _EP_PATTERN.search(p))
         ]
-        matched = [
-            e
-            for e, m in tagged
-            if int(m.group(2) or m.group(4) or m.group(5)) == wanted_e
-            and (not (m.group(1) or m.group(3)) or wanted_s is None or int(m.group(1) or m.group(3)) == wanted_s)
-        ]
+        matched = [e for e, m in tagged if _match_episode_targets(m, targets)]
         if matched:
             names = matched
         elif tagged:
             raise ValueError("opensubtitlescom archive does not match requested episode")
     names.sort(key=lambda name: (not name.lower().endswith(".srt"), len(name), name.lower()))
     return names[0]
+
+
+def _select_zip_member(body, payload=None):
+    with zipfile.ZipFile(io.BytesIO(body)) as archive:
+        entries = archive.namelist()
+    return _select_archive_member_from_entries(entries, payload)
 
 
 def _is_rar_archive(body):

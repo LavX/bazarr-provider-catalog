@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "51555caf3f2559ea6dfab9d3c5daba962ca1e254955c6165c2d921f0d0984123",
+  "bundle_sha256": "47ae23840f7a1c2a2f1fa84b4beed488fed22d400f5da59f1e0970d64711acba",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -30,7 +30,7 @@
   "entry_class": "BayflixProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "965a0f079251ea06d60372e3c649faa45237458623d05ee2d17f0a050ccf0d23"
+    "provider.py": "221945ce1e12d0f8f08e43009504d06509f478c1a7ac0096c5a7136071db17a1"
   },
   "languages": [
     "bul"
@@ -52,5 +52,5 @@
     "movie",
     "episode"
   ],
-  "version": "0.1.2"
+  "version": "0.1.3"
 }

@@ -292,13 +292,88 @@ def _is_archive_body(body):
     return bool(body) and (body.startswith(_ARCHIVE_MAGICS) or zipfile.is_zipfile(io.BytesIO(body)))
 
 
+_MEMBER_EPISODE_RE = re.compile(
+    r"(?<![a-z0-9])(?:s(?P<s>\d{1,2})[\s._-]{0,3}e(?P<e>\d{1,3})|(?P<xs>\d{1,2})x(?P<xe>\d{1,3}))(?!\d)",
+    re.I,
+)
+
+
+def _is_forced_subtitle_member(name):
+    stem_path = str(name or "").replace("\\", "/").rsplit(".", 1)[0]
+    return any(
+        token in {"forced", "forcedsub", "forcedsubs"}
+        for token in _NON_ALNUM_RE.split(stem_path.lower())
+    )
+
+
+def _extract_episode_tags(text):
+    tags = []
+    for match in _MEMBER_EPISODE_RE.finditer(text):
+        if match.group("s") is not None:
+            tags.append((int(match.group("s")), int(match.group("e"))))
+        else:
+            tags.append((int(match.group("xs")), int(match.group("xe"))))
+    return tags
+
+
+def _member_episode_tags(name):
+    clean = str(name or "").replace("\\", "/")
+    base = clean.rsplit("/", 1)[-1]
+    return _extract_episode_tags(base) or _extract_episode_tags(clean)
+
+
 def _member_matches_episode(name, season, episode):
-    text = str(name or "").lower()
+    tags = _member_episode_tags(name)
+    if not tags:
+        return False
     if season is not None:
-        return bool(
-            re.search(rf"(?:s0*{season}[\s._-]*e|(?<!\d){season}x)0*{episode}(?!\d)", text)
-        )
-    return bool(re.search(rf"(?:s\d{{1,2}}[\s._-]*e|(?<!\d)\d{{1,2}}x)0*{episode}(?!\d)", text))
+        return any(tag_s == season and tag_e == episode for tag_s, tag_e in tags)
+    return any(tag_e == episode for _tag_s, tag_e in tags)
+
+
+def _partition_zip_subtitles(raw_names):
+    idx_stems = {
+        n.replace("\\", "/").lower()[:-4]
+        for n in raw_names
+        if n.replace("\\", "/").lower().endswith(".idx")
+    }
+    subtitles = []
+    excluded_forced = []
+    for name in raw_names:
+        norm = name.replace("\\", "/")
+        if (
+            not _subtitle_extension(name)
+            or norm.endswith("/")
+            or "__MACOSX" in norm.split("/")
+            or norm.rsplit("/", 1)[-1].startswith(".")
+            or (norm.lower().endswith(".sub") and norm.lower()[:-4] in idx_stems)
+        ):
+            continue
+        if _is_forced_subtitle_member(name):
+            excluded_forced.append(name)
+        else:
+            subtitles.append(name)
+    return subtitles, excluded_forced
+
+
+def _select_zip_member(subtitles, excluded_forced, meta):
+    if "episode" in meta:
+        wanted_season = meta.get("season")
+        wanted_episode = meta["episode"]
+        matched = [
+            n for n in subtitles if _member_matches_episode(n, wanted_season, wanted_episode)
+        ]
+        if len(matched) == 1:
+            return matched[0]
+        if len(matched) > 1:
+            return None
+        if any(_member_matches_episode(n, wanted_season, wanted_episode) for n in excluded_forced):
+            raise ValueError(
+                "tvsubtitles archive contains only forced subtitles for the requested episode"
+            )
+        if any(_member_episode_tags(n) for n in subtitles):
+            raise ValueError("tvsubtitles archive does not match requested episode")
+    return subtitles[0] if len(subtitles) == 1 else None
 
 
 def extract_download(body, payload=None):
@@ -323,38 +398,17 @@ def extract_download(body, payload=None):
         raise ValueError("tvsubtitles download did not return an archive")
     with zipfile.ZipFile(stream) as archive:
         raw_names = archive.namelist()
-    idx_stems = {
-        n.replace("\\", "/").lower()[:-4]
-        for n in raw_names
-        if n.replace("\\", "/").lower().endswith(".idx")
-    }
-    subtitles = [
-        n
-        for n in raw_names
-        if _subtitle_extension(n)
-        and not n.replace("\\", "/").endswith("/")
-        and "__MACOSX" not in n.replace("\\", "/").split("/")
-        and not n.replace("\\", "/").rsplit("/", 1)[-1].startswith(".")
-        and not re.search(r"(?:^|[\W_])forced(?:$|[\W_])", n.rsplit(".", 1)[0].lower())
-        and not (
-            n.replace("\\", "/").lower().endswith(".sub")
-            and n.replace("\\", "/").lower()[:-4] in idx_stems
-        )
-    ]
+    subtitles, excluded_forced = _partition_zip_subtitles(raw_names)
     if not subtitles:
         raise ValueError("tvsubtitles archive contains no supported subtitle file")
     out = {
         "archive_b64": base64.b64encode(body).decode("ascii"),
         "archive_sha256": hashlib.sha256(body).hexdigest(),
     }
-    if len(subtitles) == 1:
-        out["member"] = subtitles[0]
+    member = _select_zip_member(subtitles, excluded_forced, meta)
+    if member is not None:
+        out["member"] = member
         return out
-    if "episode" in meta:
-        matched = [n for n in subtitles if _member_matches_episode(n, meta.get("season"), meta["episode"])]
-        if len(matched) == 1:
-            out["member"] = matched[0]
-            return out
     out.update(meta)
     return out
 

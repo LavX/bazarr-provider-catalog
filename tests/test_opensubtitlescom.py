@@ -2017,6 +2017,156 @@ class OpenSubtitlesComTmdbAndAlternativeTitleTests(unittest.TestCase):
             )
         )
 
+    def test_absolute_episode_fallback_preserves_resolved_numbering_for_archive_downloads(self):
+        def get_json(path, params, headers, timeout=30):
+            del headers, timeout
+            if path.endswith("/features"):
+                return {"data": []}
+            param_map = dict(params)
+            if (
+                param_map.get("parent_imdb_id") == 1224144
+                and param_map.get("season_number") == 1
+                and param_map.get("episode_number") == 102
+            ):
+                return {
+                    "data": [
+                        self._item(
+                            language="en",
+                            feature_type="Episode",
+                            feature_details={
+                                "feature_type": "Episode",
+                                "parent_title": "Reborn",
+                                "parent_imdb_id": 1224144,
+                                "season_number": 1,
+                                "episode_number": 102,
+                                "year": 2006,
+                            },
+                        )
+                    ]
+                }
+            return {"data": []}
+
+        provider = self._provider(get_json)
+        results = provider.search(
+            {
+                "kind": "episode",
+                "series": "Reborn",
+                "season": 5,
+                "episode": 1,
+                "absolute_episode": 102,
+                "year": 2006,
+                "series_imdb_id": "tt1224144",
+            },
+            [{"alpha3": "eng", "alpha2": "en"}],
+            {"username": "user", "password": "pass", "use_hash": False},
+        )
+
+        self.assertEqual(len(results), 1)
+        payload = results[0]["provider_payload"]
+        self.assertEqual(payload["season"], 5)
+        self.assertEqual(payload["episode"], 1)
+        self.assertEqual(payload["resolved_season"], 1)
+        self.assertEqual(payload["resolved_episode"], 102)
+
+        abs_zip = io.BytesIO()
+        with zipfile.ZipFile(abs_zip, "w") as zf:
+            zf.writestr("Reborn.S01E101.en.srt", b"ep101")
+            zf.writestr("Reborn.S01E102.en.srt", b"ep102")
+        self.assertEqual(
+            self.mod._select_zip_member(abs_zip.getvalue(), payload),
+            "Reborn.S01E102.en.srt",
+        )
+
+        seasonal_zip = io.BytesIO()
+        with zipfile.ZipFile(seasonal_zip, "w") as zf:
+            zf.writestr("Reborn.S05E01.en.srt", b"s05e01")
+            zf.writestr("Reborn.S05E02.en.srt", b"s05e02")
+        self.assertEqual(
+            self.mod._select_zip_member(seasonal_zip.getvalue(), payload),
+            "Reborn.S05E01.en.srt",
+        )
+
+        wrong_zip = io.BytesIO()
+        with zipfile.ZipFile(wrong_zip, "w") as zf:
+            zf.writestr("Reborn.S01E01.en.srt", b"wrong-ep")
+            zf.writestr("Reborn.S01E103.en.srt", b"wrong-ep-2")
+        with self.assertRaisesRegex(ValueError, "does not match requested episode"):
+            self.mod._select_zip_member(wrong_zip.getvalue(), payload)
+
+        rar_res = self.mod._download_payload(
+            b"Rar!\x1a\x07\x00x",
+            payload,
+            "https://dl.opensubtitles.com/reborn.rar",
+        )
+        self.assertTrue(rar_res["select_member"])
+        self.assertEqual(rar_res["season"], 5)
+        self.assertEqual(rar_res["episode"], 1)
+
+        seven_z_res = self.mod._download_payload(
+            b"7z\xbc\xaf\x27\x1c\x00\x04x",
+            payload,
+            "https://dl.opensubtitles.com/reborn.7z",
+        )
+        self.assertTrue(seven_z_res["select_member"])
+        self.assertEqual(seven_z_res["season"], 5)
+        self.assertEqual(seven_z_res["episode"], 1)
+
+        # Host select_archive_member callback matches either resolved (S01E102) or seasonal (S05E01).
+        self.assertEqual(
+            provider.select_archive_member(
+                payload,
+                {"alpha3": "eng", "forced": False},
+                ["Reborn.S01E101.en.srt", "Reborn.S01E102.en.srt"],
+                {},
+            ),
+            {"member": "Reborn.S01E102.en.srt", "decision": "pin"},
+        )
+        self.assertEqual(
+            provider.select_archive_member(
+                payload,
+                {"alpha3": "eng", "forced": False},
+                ["Reborn.S05E01.en.srt", "Reborn.S05E02.en.srt"],
+                {},
+            ),
+            {"member": "Reborn.S05E01.en.srt", "decision": "pin"},
+        )
+        self.assertEqual(
+            provider.select_archive_member(
+                payload,
+                {"alpha3": "eng", "forced": False},
+                ["Reborn.S01E01.en.srt", "Reborn.S01E103.en.srt"],
+                {},
+            ),
+            {"member": None, "decision": "reject"},
+        )
+        self.assertEqual(
+            provider.select_archive_member(
+                payload,
+                {"alpha3": "eng", "forced": False},
+                ["Reborn.S01E102.forced.en.srt"],
+                {},
+            ),
+            {"member": None, "decision": "reject"},
+        )
+        self.assertEqual(
+            provider.select_archive_member(
+                {"season": 5, "episode": 1, "absolute_episode": 102},
+                {"alpha3": "eng", "forced": True},
+                ["Reborn.S01E102.forced.en.srt"],
+                {},
+            ),
+            {"member": "Reborn.S01E102.forced.en.srt", "decision": "pin"},
+        )
+
+        negative_resolved = self.mod._download_payload(
+            b"Rar!\x1a\x07\x00x",
+            {"season": 5, "episode": 1, "resolved_season": -1, "resolved_episode": -2},
+            "https://dl.opensubtitles.com/reborn.rar",
+        )
+        self.assertTrue(negative_resolved["select_member"])
+        self.assertEqual(negative_resolved["season"], 5)
+        self.assertEqual(negative_resolved["episode"], 1)
+
     def test_hardening_guards_redirects_urls_archives_and_malformed_json(self):
         # Redirect guard blocks credential leaks off opensubtitles.com and closes fp on malformed port
         guard = self.mod._OpenSubtitlesRedirectGuard()

@@ -87,11 +87,20 @@ DETAIL_URL = "https://www.subs4series.com/greek-subtitles/s277e869f4/game-of-thr
 GETSUB_FIRST_URL = "https://www.subs4series.com/getSub-first.html"
 
 
+_FIXED_ZIP_DATE = (2026, 1, 1, 0, 0, 0)
+
+
 def _zip_body():
     stream = io.BytesIO()
     with zipfile.ZipFile(stream, "w") as archive:
-        archive.writestr(".hidden.srt", "ignore")
-        archive.writestr("Game.of.Thrones.S01E01.HDTV.XviD-FEVER.srt", "1\r\nsubtitle\r\n")
+        archive.writestr(zipfile.ZipInfo(".hidden.srt", date_time=_FIXED_ZIP_DATE), "ignore")
+        archive.writestr(
+            zipfile.ZipInfo(
+                "Game.of.Thrones.S01E01.HDTV.XviD-FEVER.srt",
+                date_time=_FIXED_ZIP_DATE,
+            ),
+            "1\r\nsubtitle\r\n",
+        )
     return stream.getvalue()
 
 
@@ -100,9 +109,27 @@ def _multi_release_zip():
     # be ignored. release_info token overlap disambiguates the two real members.
     stream = io.BytesIO()
     with zipfile.ZipFile(stream, "w") as archive:
-        archive.writestr("__MACOSX/._Game.of.Thrones.S01E01.HDTV.XviD-FEVER.srt", "junk")
-        archive.writestr("Game.of.Thrones.S01E01.HDTV.XviD-FEVER.srt", "1\r\nfever\r\n")
-        archive.writestr("Game.of.Thrones.S01E01.720p.WEB-DL.KILLERS.srt", "1\r\nkillers\r\n")
+        archive.writestr(
+            zipfile.ZipInfo(
+                "__MACOSX/._Game.of.Thrones.S01E01.HDTV.XviD-FEVER.srt",
+                date_time=_FIXED_ZIP_DATE,
+            ),
+            "junk",
+        )
+        archive.writestr(
+            zipfile.ZipInfo(
+                "Game.of.Thrones.S01E01.HDTV.XviD-FEVER.srt",
+                date_time=_FIXED_ZIP_DATE,
+            ),
+            "1\r\nfever\r\n",
+        )
+        archive.writestr(
+            zipfile.ZipInfo(
+                "Game.of.Thrones.S01E01.720p.WEB-DL.KILLERS.srt",
+                date_time=_FIXED_ZIP_DATE,
+            ),
+            "1\r\nkillers\r\n",
+        )
     return stream.getvalue()
 
 
