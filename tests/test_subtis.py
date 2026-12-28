@@ -162,6 +162,48 @@ class SubtisProviderTests(unittest.TestCase):
                 self.assertEqual(matches & {"hash", "imdb_id"}, expected_extra)
                 self.assertFalse(candidate["hash_verifiable"])
 
+    def test_release_matches_come_only_from_returned_releases_not_submitted_filename(self):
+        video = _movie(
+            "Example.2025.1080p.BluRay.x264.AAC-GROUP.mkv",
+            title="Example",
+            year=2025,
+            resolution="1080p",
+            source="Blu-ray",
+            video_codec="H.264",
+            audio_codec="AAC",
+            release_group="GROUP",
+        )
+        # Returned release is incompatible: must NOT claim resolution/source/codec/group from submitted filename.
+        mismatched = self.make_provider(
+            [(200, "application/json", {**MATCH, "releases": ["Example.2025.720p.WEB.x265.DTS-OTHER"]})]
+        )
+        [cand_bad] = mismatched.search(video, [{"alpha3": "spa"}], {})
+        bad_matches = set(cand_bad["matches"])
+        self.assertTrue({"title", "year"} <= bad_matches)
+        self.assertEqual(
+            bad_matches & {"resolution", "source", "video_codec", "audio_codec", "release_group"},
+            set(),
+        )
+
+        # Missing/empty releases must also omit unsubstantiated release claims.
+        empty_rel = self.make_provider([(200, "application/json", MATCH)])
+        [cand_empty] = empty_rel.search(video, [{"alpha3": "spa"}], {})
+        self.assertEqual(
+            set(cand_empty["matches"]) & {"resolution", "source", "video_codec", "audio_codec", "release_group"},
+            set(),
+        )
+
+        # Matching returned release awards all substantiated release fields and outscores mismatched release.
+        matched = self.make_provider(
+            [(200, "application/json", {**MATCH, "releases": ["Example.2025.1080p.Blu-ray.x264.AAC-GROUP"]})]
+        )
+        [cand_good] = matched.search(video, [{"alpha3": "spa"}], {})
+        good_matches = set(cand_good["matches"])
+        self.assertTrue(
+            {"title", "year", "resolution", "source", "video_codec", "audio_codec", "release_group"} <= good_matches
+        )
+        self.assertGreater(cand_good["score"], cand_bad["score"])
+
     def test_search_supports_plain_spanish_and_latino_with_plain_preferred(self):
         latino = {"alpha3": "spa", "alpha2": "es", "country_alpha2": "MX"}
         plain = {"alpha3": "spa", "alpha2": "es"}

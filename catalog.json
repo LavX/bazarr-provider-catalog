@@ -7541,7 +7541,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "b342cf60270d2435323867ea598946aead6b78fa90694d0602512893a393a5a1",
+        "bundle_sha256": "7443c24e8f4b219603e8bd016e5d23f214ef468776be40cfd29640dfad0e9f54",
         "config_schema": {
           "additionalProperties": false,
           "properties": {},
@@ -7554,7 +7554,7 @@
         "entry_class": "SubtisProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "82ccc0d455095fa5fe979b31722a8f8034e0f50ea75c7a6fb63d680710e85846"
+          "provider.py": "d4d6bc2d65324064a5a64abed06f1289f6b07284f0171bd2a8fd8f79ed9e82c1"
         },
         "languages": [
           "spa",

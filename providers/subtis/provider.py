@@ -37,6 +37,20 @@ _MAX_JSON_BYTES = 2 * 1024 * 1024
 _MAX_DOWNLOAD_BYTES = 32 * 1024 * 1024
 _ARCHIVE_SIGNATURES = (b"Rar!\x1a\x07\x00", b"Rar!\x1a\x07\x01\x00", b"7z\xbc\xaf\x27\x1c")
 _RELEASE_TOKEN_RE = re.compile(r"[a-z0-9]+")
+_SOURCE_ALIASES = {
+    "bluray": ("bluray", "bdrip", "brrip"),
+    "web": ("web", "webdl", "webrip"),
+    "webdl": ("webdl", "web"),
+    "webrip": ("webrip", "web"),
+    "hdtv": ("hdtv",),
+    "dvd": ("dvd", "dvdrip"),
+}
+_VIDEO_CODEC_ALIASES = {
+    "h264": ("h264", "x264", "avc"),
+    "x264": ("h264", "x264", "avc"),
+    "h265": ("h265", "x265", "hevc"),
+    "x265": ("h265", "x265", "hevc"),
+}
 
 
 class ServiceUnavailable(RuntimeError):
@@ -340,6 +354,22 @@ def _compact(value):
     return "".join(_tokens(value))
 
 
+def _release_terms(text):
+    toks = _tokens(text)
+    terms = set(toks)
+    for idx in range(len(toks) - 1):
+        terms.add(toks[idx] + toks[idx + 1])
+    return terms
+
+
+def _matches_any_release(value, release_term_sets, aliases=None):
+    key = _compact(value)
+    if not key or not release_term_sets:
+        return False
+    wanted = aliases.get(key, (key,)) if aliases else (key,)
+    return any(any(candidate in terms for candidate in wanted) for terms in release_term_sets)
+
+
 def _matches(video, match, filename):
     video = video or {}
     matches = []
@@ -355,29 +385,34 @@ def _matches(video, match, filename):
     if match_imdb and match_imdb == imdb_id_of(video.get("imdb_id")):
         add("imdb_id")
 
-    haystack_tokens = set(_tokens(filename))
-    haystack_compact = _compact(filename)
-    title = video.get("title")
-    title_tokens = _tokens(title)
-    if title_tokens and set(title_tokens).issubset(haystack_tokens):
+    releases = [r for r in (match.get("releases") or []) if isinstance(r, str) and r.strip()]
+    release_term_sets = [_release_terms(r) for r in releases]
+    filename_tokens = set(_tokens(filename))
+
+    title_tokens = set(_tokens(video.get("title")))
+    if title_tokens and (
+        any(title_tokens.issubset(terms) for terms in release_term_sets)
+        or title_tokens.issubset(filename_tokens)
+    ):
         add("title")
+
     year = video.get("year")
-    if year and str(year) in haystack_tokens:
-        add("year")
-    resolution = _compact(video.get("resolution"))
-    if resolution and resolution in haystack_tokens:
+    if year and not isinstance(year, bool):
+        year_str = str(year)
+        if any(year_str in terms for terms in release_term_sets) or year_str in filename_tokens:
+            add("year")
+
+    # Release-specific properties must come strictly from the returned API
+    # `releases`, never from the locally submitted filename.
+    if _matches_any_release(video.get("resolution"), release_term_sets):
         add("resolution")
-    source = _compact(video.get("source"))
-    if source and source in haystack_compact:
+    if _matches_any_release(video.get("source"), release_term_sets, _SOURCE_ALIASES):
         add("source")
-    video_codec = _compact(video.get("video_codec"))
-    if video_codec and video_codec in haystack_compact:
+    if _matches_any_release(video.get("video_codec"), release_term_sets, _VIDEO_CODEC_ALIASES):
         add("video_codec")
-    audio_codec = _compact(video.get("audio_codec"))
-    if audio_codec and audio_codec in haystack_compact:
+    if _matches_any_release(video.get("audio_codec"), release_term_sets):
         add("audio_codec")
-    release_group = _compact(video.get("release_group"))
-    if release_group and release_group in haystack_compact:
+    if _matches_any_release(video.get("release_group"), release_term_sets):
         add("release_group")
     return matches
 
@@ -385,7 +420,7 @@ def _matches(video, match, filename):
 def _score(matches, matched_by):
     if matched_by == "oshash":
         return 100
-    base = 80 if matched_by == "filebytes" else 70
+    base = 75 if matched_by == "filebytes" else 65
     bonus = 0
     if "imdb_id" in matches:
         bonus += 15
@@ -393,6 +428,9 @@ def _score(matches, matched_by):
         bonus += 10
     if "year" in matches:
         bonus += 5
+    for field in ("resolution", "source", "video_codec", "audio_codec", "release_group"):
+        if field in matches:
+            bonus += 2
     return min(100, base + bonus)
 
 
