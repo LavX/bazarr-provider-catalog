@@ -23,6 +23,7 @@ BASE_URL = "https://karagarga.in"
 FORUM_URL = "https://forum.karagarga.in"
 DEFAULT_USER_AGENT = "BazarrProviderHub/1.0"
 HTTP_TIMEOUT_SECONDS = 30
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 _DEFAULT_AUTH_KEY = "880ea6a14ea49e853634fbdc5015a024"
 
 
@@ -121,10 +122,28 @@ class KaragargaProvider:
         password = str(config.get("password") or "")
         if not username or not password:
             raise PermissionError("Karagarga requires username and password")
-        main_response = self._http_post(
-            f"{BASE_URL}/takelogin.php",
-            {"username": username, "password": password},
+        login_page = self._http_get(
+            f"{BASE_URL}/login.php",
             self._headers(),
+            dict(self._tracker_cookies),
+            timeout=HTTP_TIMEOUT_SECONDS,
+            allow_redirects=False,
+        )
+        _raise_for_login_status(login_page, "Karagarga tracker login page")
+        _store_response_cookies(self._tracker_cookies, login_page)
+        login_token = _parse_login_token(login_page.body)
+        login_headers = dict(self._headers())
+        login_headers["Origin"] = BASE_URL
+        login_headers["Referer"] = f"{BASE_URL}/login.php"
+        main_response = self._http_post(
+            f"{BASE_URL}/login.php",
+            {
+                "login[username]": username,
+                "login[password]": password,
+                "login[_token]": login_token,
+                "login[submit]": "Log in!",
+            },
+            login_headers,
             dict(self._tracker_cookies),
             timeout=HTTP_TIMEOUT_SECONDS,
             allow_redirects=False,
@@ -241,9 +260,16 @@ def _http_request(
     opener = urllib.request.build_opener(_ScopedRedirectHandler(origin) if allow_redirects else _NoRedirectHandler)
     try:
         with opener.open(request, timeout=timeout) as response:
-            return HttpResponse(response.status, response.read(), response.headers)
+            raw = response.read(MAX_RESPONSE_BYTES + 1)
+            if len(raw) > MAX_RESPONSE_BYTES:
+                raise ValueError(f"Karagarga response exceeded {MAX_RESPONSE_BYTES} bytes")
+            return HttpResponse(response.status, raw, response.headers)
     except urllib.error.HTTPError as exc:
-        return HttpResponse(exc.code, exc.read(), exc.headers)
+        try:
+            err_body = exc.read(MAX_RESPONSE_BYTES)
+        finally:
+            exc.close()
+        return HttpResponse(exc.code, err_body, exc.headers)
     except urllib.error.URLError as exc:
         raise RuntimeError(f"Karagarga request failed: {exc.reason}") from exc
 
@@ -274,9 +300,15 @@ class _ScopedRedirectHandler(urllib.request.HTTPRedirectHandler):
         self._origin = origin
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if _allowed_origin(newurl) != self._origin:
-            raise ValueError("Karagarga redirect changed origin")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        target = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        try:
+            if _allowed_origin(target) != self._origin:
+                raise ValueError("Karagarga redirect changed origin")
+        except ValueError:
+            if fp is not None:
+                fp.close()
+            raise
+        return super().redirect_request(req, fp, code, msg, headers, target)
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -331,14 +363,22 @@ def _is_forum_url(url):
         return False
 
 
-def _parse_auth_key(body):
+def _parse_input_value(body, name):
     root = _parse_html(body)
     for node in root.descendants("input"):
-        if node.attrs.get("name") == "auth_key":
+        if node.attrs.get("name") == name:
             value = node.attrs.get("value")
             if value:
                 return value
     return ""
+
+
+def _parse_auth_key(body):
+    return _parse_input_value(body, "auth_key")
+
+
+def _parse_login_token(body):
+    return _parse_input_value(body, "login[_token]")
 
 
 def parse_forum_page(body):
@@ -557,6 +597,8 @@ def _header_values(headers, name):
 _LOGIN_MARKERS = (
     "section=login",
     "takelogin.php",
+    "login[_token]",
+    "login[username]",
     "ips_username",
 )
 
@@ -625,7 +667,16 @@ def _normalize_line_endings(body):
 
 
 def _is_archive_body(body):
-    return body.startswith((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08", b"Rar!\x1a\x07\x00", b"Rar!\x1a\x07\x01\x00"))
+    return body.startswith(
+        (
+            b"PK\x03\x04",
+            b"PK\x05\x06",
+            b"PK\x07\x08",
+            b"Rar!\x1a\x07\x00",
+            b"Rar!\x1a\x07\x01\x00",
+            b"7z\xbc\xaf\x27\x1c",
+        )
+    )
 
 
 def _archive_payload(body):

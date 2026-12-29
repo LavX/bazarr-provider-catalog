@@ -20,6 +20,7 @@ download raises a named error only when the user has to act.
 
 import base64
 import contextlib
+import datetime
 import email.message
 import hashlib
 import hmac
@@ -61,6 +62,10 @@ USER_AGENT = (
     "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 BazarrProviderHub"
 )
 ACCEPT_LANGUAGE = "hr-HR,hr;q=0.9,sr;q=0.8,en-US;q=0.7,en;q=0.6"
+FINGERPRINT_HEADER = "X-PO-Fingerprint"
+VISITOR_COOKIE_NAME = "po_visitor"
+MAX_TICKET_CHARS = 4096
+BLOCK_CAUSES = frozenset({"tor", "vpn", "hosting", "downloadRate", "registration", "manual", "other"})
 LOGGER = logging.getLogger("prijevodionline")
 
 API_TIMEOUT_SECONDS = 10
@@ -192,6 +197,15 @@ CAPTCHA_RE = re.compile(r"captcha|turnstile|robot", re.I)
 PERMISSION_RE = re.compile(r"^[A-Za-z.]+( or [A-Za-z.]+)*$")
 ERROR_CODE_RE = re.compile(r"^[A-Za-z0-9_./-]{1,64}$")
 YEAR_SUFFIX_RE = re.compile(r"\((\d{4})\)$")
+COUNTRY_SUFFIX_RE = re.compile(r"\(([A-Za-z]{2})\)$")
+COUNTRY_SUFFIX_CODES = frozenset(
+    {
+        "ar", "at", "au", "ba", "be", "bg", "br", "ca", "ch", "cn", "cz", "de",
+        "dk", "es", "fi", "fr", "gb", "gr", "hk", "hr", "hu", "ie", "il", "in",
+        "is", "it", "jp", "kr", "me", "mk", "mx", "nl", "no", "nz", "pl", "pt",
+        "ro", "rs", "ru", "se", "si", "sk", "tr", "tw", "ua", "uk", "us", "za",
+    }
+)
 IMDB_RE = re.compile(r"^tt\d{5,10}$")
 
 CLOUDFLARE_STATUS_CODES = {403, 503}
@@ -398,7 +412,7 @@ class _TTLCache:
 class _Session:
     """One identity's cookie jar, User-Agent and permission snapshot."""
 
-    __slots__ = ("digest", "mode", "jar", "user_agent", "snapshot")
+    __slots__ = ("digest", "mode", "jar", "user_agent", "snapshot", "member_id")
 
     def __init__(self, digest, mode, user_agent=USER_AGENT):
         self.digest = digest
@@ -406,6 +420,7 @@ class _Session:
         self.jar = CookieJar()
         self.user_agent = user_agent
         self.snapshot = None
+        self.member_id = None
 
     def __repr__(self):
         return "<Session redacted>"
@@ -436,7 +451,7 @@ class _Identity:
     def account_key(self):
         """The site's member id, so that state about purchases outlives a fresh
         cookie or a switch between the cookie and the password for one account."""
-        member_id = self.snapshot.get("member_id")
+        member_id = self.snapshot.get("member_id") or self.session.member_id
         return ("member", member_id) if member_id else ("digest", self.digest)
 
     @property
@@ -487,6 +502,58 @@ def strip_year_suffix(title):
     return text[: match.start()].strip(), int(match.group(1))
 
 
+def strip_title_qualifiers(title):
+    """Split trailing '(YYYY)' and/or country '(US)' qualifiers off a title.
+
+    Returns (stripped_title, year, country_code). Never strips down to empty.
+    """
+    text = str(title or "").strip()
+    year = None
+    country = None
+    for _ in range(2):
+        year_match = YEAR_SUFFIX_RE.search(text)
+        if year_match and year is None:
+            candidate = text[: year_match.start()].strip()
+            if candidate:
+                text = candidate
+                year = int(year_match.group(1))
+                continue
+        country_match = COUNTRY_SUFFIX_RE.search(text)
+        if country_match and country is None:
+            code = country_match.group(1).lower()
+            candidate = text[: country_match.start()].strip()
+            if code in COUNTRY_SUFFIX_CODES and candidate:
+                text = candidate
+                country = code
+                continue
+        break
+    return text, year, country
+
+
+def _slug_matches_country(slug, country):
+    if not slug or not country:
+        return False
+    slug_text = str(slug).strip().lower()
+    code = str(country).strip().lower()
+    if code == "gb":
+        return slug_text.endswith("-gb") or slug_text.endswith("-uk")
+    if code == "uk":
+        return slug_text.endswith("-uk") or slug_text.endswith("-gb")
+    return slug_text.endswith(f"-{code}")
+
+
+def _premiere_year_of(item):
+    if not isinstance(item, dict):
+        return None
+    year = _as_int(item.get("premiereYear"))
+    if year is not None:
+        return year
+    premiere_date = str(item.get("premiereDate") or "").strip()
+    if len(premiere_date) >= 4 and premiere_date[:4].isdigit():
+        return int(premiere_date[:4])
+    return None
+
+
 def _titles_equal(wanted, candidate):
     wanted = normalize_title(wanted)
     candidate = normalize_title(candidate)
@@ -499,16 +566,19 @@ def _item_title_matches(item, title):
     return _titles_equal(title, item.get("title")) or _titles_equal(title, item.get("originalTitle"))
 
 
-def match_series(items, title, year):
+def match_series(items, title, year, country=None, strict_year=False):
     """The one series whose title or original title equals the query, or None.
 
-    The query also matches without a trailing '(YYYY)'. Several exact hits are
-    narrowed by premiere year (the video's year, or the year of the suffix).
+    The query also matches without trailing '(YYYY)' or country '(US)' qualifiers.
+    Several exact hits are narrowed by premiere year (the video's year, or the
+    year of the suffix) and then by a country slug suffix when present.
     Anything other than exactly one left is None.
     """
-    stripped, suffix_year = strip_year_suffix(title)
+    stripped, suffix_year, suffix_country = strip_title_qualifiers(title)
     if year is None:
         year = suffix_year
+    if country is None:
+        country = suffix_country
     exact = []
     seen = set()
     for item in items or []:
@@ -521,11 +591,24 @@ def match_series(items, title, year):
             seen.add(series_id)
             exact.append(item)
     if len(exact) == 1:
+        if (strict_year or stripped != title) and year is not None:
+            premiere = _premiere_year_of(exact[0])
+            if premiere is not None and abs(premiere - year) > 1:
+                return None
         return exact[0]
-    if len(exact) > 1 and year is not None:
-        same_year = [item for item in exact if _as_int(item.get("premiereYear")) == year]
-        if len(same_year) == 1:
-            return same_year[0]
+    if len(exact) > 1:
+        pool = exact
+        if year is not None:
+            same_year = [item for item in pool if _premiere_year_of(item) == year]
+            if len(same_year) == 1:
+                return same_year[0]
+            if not same_year:
+                return None
+            pool = same_year
+        if country:
+            same_country = [item for item in pool if _slug_matches_country(item.get("slug"), country)]
+            if len(same_country) == 1:
+                return same_country[0]
     return None
 
 
@@ -635,15 +718,18 @@ def language_payload(key):
 def _item_price(item):
     """(valid, price): price is 0 for free, an int >= 1 when priced.
 
-    Only an explicit 0 is free. A missing, null or unreadable price is unknown,
-    so the row is not valid and never taken as free: a free member row is
-    downloaded without a price quote. The site's detail route answers null for
-    rows its lists price at 1.
+    Only an explicit 0, or a null price explicitly marked behindTokens=False,
+    is free. A missing, null (with behindTokens true or omitted) or unreadable
+    price is unknown, so the row is not valid and never taken as free: a free
+    member row is downloaded without a price quote. The site's detail route
+    answers null (without behindTokens=False) for rows its lists price at 1.
     """
     if not isinstance(item, dict) or "price" not in item:
         return False, None
     raw = item.get("price")
     if raw is None:
+        if item.get("behindTokens") is False:
+            return True, 0
         return False, None
     price = _as_int(raw)
     if price is None or price < 0:
@@ -737,17 +823,37 @@ def release_tokens(item, kind="series"):
     return tokens
 
 
-def derive_matches(video, item, kind, verified=False, year=None):
+def _series_match_names(video):
+    names = []
+    raw_candidates = [video.get("series")] + list(video.get("alternative_series") or ())
+    for raw in raw_candidates:
+        text = str(raw or "").strip()
+        if not text:
+            continue
+        year_stripped = strip_year_suffix(text)[0]
+        qual_stripped = strip_title_qualifiers(text)[0]
+        for candidate in (text, year_stripped, qual_stripped):
+            if candidate and candidate not in names:
+                names.append(candidate)
+    return names
+
+
+def derive_matches(video, item, kind, verified=False, year=None, imdb_verified=False):
     """Subliminal match keys actually present for this row."""
     video = video or {}
     item = item or {}
     matches = []
     video_year = _as_int(video.get("year"))
     if kind == "series":
-        wanted = str(video.get("series") or "")
-        stripped = strip_year_suffix(wanted)[0]
+        raw_series = str(video.get("series") or "").strip()
+        year_conflicts = video_year is not None and year is not None and video_year != year
+        wanted_names = _series_match_names(video)
         titles = (item.get("seriesTitle"), item.get("seriesOriginalTitle"))
-        if any(_titles_equal(wanted, title) or _titles_equal(stripped, title) for title in titles):
+        exact_series = any(_titles_equal(raw_series, title) for title in titles)
+        fallback_series = not year_conflicts and any(
+            _titles_equal(wanted, title) for wanted in wanted_names for title in titles
+        )
+        if verified or exact_series or fallback_series:
             matches.append("series")
         season = _as_int(video.get("season"))
         if season is not None:
@@ -759,6 +865,8 @@ def derive_matches(video, item, kind, verified=False, year=None):
             matches.append("episode")
         if video_year is not None and year is not None and video_year == year:
             matches.append("year")
+        if imdb_verified:
+            matches.append("series_imdb_id")
     else:
         wanted = str(video.get("title") or "")
         titles = (item.get("movieTitle"), item.get("movieOriginalTitle"))
@@ -973,6 +1081,10 @@ def classify_confirm_outcome(status, body, exc=None, headers=None):
     if 200 <= status < 300:
         data = _json_dict(body)
         purchase = data.get("purchase") if isinstance(data, dict) else None
+        if not isinstance(purchase, dict) and isinstance(data, dict):
+            confirmation = data.get("confirmation")
+            if isinstance(confirmation, dict) and confirmation.get("result") == "purchased":
+                purchase = confirmation.get("purchase")
         if isinstance(purchase, dict):
             purchase_id = purchase.get("id")
             cost = purchase.get("tokenCost")
@@ -1000,7 +1112,9 @@ class PrijevodiOnlineProvider:
         # Test seams: every request goes through _send, and the clock and the
         # sleep are instance attributes so TTLs and pacing are testable.
         self._user_agent = _new_user_agent()
+        self._client_id = _client_host_id()
         self._monotonic = time.monotonic
+        self._wall_time = time.time
         self._sleep = time.sleep
         self._opener = urllib.request.build_opener(_NoRedirectHandler())
         clock = lambda: self._monotonic()  # noqa: E731, follows a patched clock
@@ -1250,6 +1364,7 @@ class PrijevodiOnlineProvider:
         self._sessions.pop(session.digest, None)
         session.jar.clear()
         session.snapshot = None
+        session.member_id = None
 
     def _snapshot_fresh(self, session):
         snapshot = session.snapshot
@@ -1258,6 +1373,8 @@ class PrijevodiOnlineProvider:
     def _ensure_snapshot(self, session, force=False):
         if force or not self._snapshot_fresh(session):
             session.snapshot = self._auth_me(session)
+            if session.snapshot.get("member"):
+                session.member_id = session.snapshot.get("member_id")
         return session.snapshot
 
     def _ensure_member(self, session, force=False):
@@ -1377,11 +1494,14 @@ class PrijevodiOnlineProvider:
             with self._opener.open(request, timeout=timeout) as response:
                 return response.status, response.headers, _read_capped(response)
         except urllib.error.HTTPError as error:
+            code, resp_headers = error.code, error.headers
             try:
                 data = _read_capped(error)
             except Exception:
                 data = b""
-            return error.code, error.headers, data
+            finally:
+                error.close()
+            return code, resp_headers, data
 
     def _pace(self, reserve=True):
         now = self._monotonic()
@@ -1428,7 +1548,18 @@ class PrijevodiOnlineProvider:
             reset = rate["reset"] if rate["reset"] is not None else DEFAULT_RETRY_AFTER_SECONDS
             self._rate_reset_at = self._monotonic() + reset
 
-    def _exchange(self, session, method, url, body, accept, timeout, reserve=True):
+    def _exchange(
+        self,
+        session,
+        method,
+        url,
+        body,
+        accept,
+        timeout,
+        reserve=True,
+        extra_headers=None,
+        keep_visitor_cookie=False,
+    ):
         """Pace, stamp the identity's cookies and User-Agent, and send once."""
         self._pace(reserve)
         remaining = self._remaining()
@@ -1444,6 +1575,8 @@ class PrijevodiOnlineProvider:
         if method == "POST":
             headers["Origin"] = SITE_ORIGIN
             headers["Referer"] = SITE_ORIGIN + "/"
+        if extra_headers:
+            headers.update(extra_headers)
         cookie = _cookie_header(session.jar, url)
         if cookie:
             headers["Cookie"] = cookie
@@ -1452,10 +1585,12 @@ class PrijevodiOnlineProvider:
         pairs = _header_pairs(raw_headers)
         header_map = {str(name).lower(): value for name, value in pairs}
         self._record_rate(header_map)
-        # Visitors send no cookies but Cloudflare's own, so only an account
-        # session keeps what the site sets.
+        # Visitors keep only Cloudflare clearance and the site's download
+        # visitor cookie when issuing tickets, never arbitrary session cookies.
         if session.mode != "anonymous":
             _extract_cookies(session.jar, url, pairs)
+        elif keep_visitor_cookie:
+            _extract_visitor_cookies(session.jar, url, pairs)
         return int(status), header_map, data or b""
 
     def _request(
@@ -1469,6 +1604,8 @@ class PrijevodiOnlineProvider:
         timeout=API_TIMEOUT_SECONDS,
         attempts=HTTP_ATTEMPTS,
         solve=True,
+        extra_headers=None,
+        keep_visitor_cookie=False,
     ):
         """Send with bounded retries on transport errors, 5xx and short 429 waits."""
         url = _api_url(path, query)
@@ -1480,7 +1617,16 @@ class PrijevodiOnlineProvider:
         while attempt < attempts:
             attempt += 1
             try:
-                status, headers, raw = self._exchange(session, method, url, body, accept, timeout)
+                status, headers, raw = self._exchange(
+                    session,
+                    method,
+                    url,
+                    body,
+                    accept,
+                    timeout,
+                    extra_headers=extra_headers,
+                    keep_visitor_cookie=keep_visitor_cookie,
+                )
             except _DeadlineExceeded:
                 raise
             except (OSError, http.client.HTTPException) as error:
@@ -1638,13 +1784,17 @@ class PrijevodiOnlineProvider:
                 except KeyError:  # pragma: no cover, already gone
                     pass
             domain = str(cookie.get("domain") or COOKIE_DOMAIN)
-            if not domain.lstrip(".").endswith(SITE_DOMAIN):
+            bare_domain = domain.lstrip(".").lower()
+            if bare_domain != SITE_DOMAIN and not bare_domain.endswith("." + SITE_DOMAIN):
                 domain = COOKIE_DOMAIN
             session.jar.set_cookie(_jar_cookie(name, value, domain=domain, path=str(cookie.get("path") or "/")))
 
     def _flaresolverr_transport(self, payload):
         """POST one command to FlareSolverr and return the parsed JSON."""
         endpoint = self._call.flaresolverr_url
+        parsed = urllib.parse.urlsplit(str(endpoint or ""))
+        if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+            raise CloudflareBlockedError("FlareSolverr URL must use http:// or https://")
         timeout_ms = _as_int(payload.get("maxTimeout")) or self._call.flaresolverr_timeout_ms
         request = urllib.request.Request(
             endpoint,
@@ -1656,6 +1806,8 @@ class PrijevodiOnlineProvider:
             with urllib.request.urlopen(request, timeout=timeout_ms / 1000 + SOLVER_TRANSPORT_BUFFER_SECONDS) as response:
                 raw = response.read(MAX_RESPONSE_BYTES)
         except Exception as error:
+            if isinstance(error, urllib.error.HTTPError):
+                error.close()
             raise CloudflareBlockedError(f"FlareSolverr request failed ({type(error).__name__})") from error
         try:
             return json.loads(raw.decode("utf-8"))
@@ -1664,16 +1816,26 @@ class PrijevodiOnlineProvider:
 
     # Search
 
-    def _find_series(self, session, title, year):
-        stripped, suffix_year = strip_year_suffix(title)
+    def _find_series(self, session, title, year, alternative_series=None, tmdb_id=None, imdb_id=None):
+        raw_title = str(title or "").strip()
+        year_stripped, suffix_year = strip_year_suffix(raw_title)
+        qual_stripped, qual_year, country = strip_title_qualifiers(raw_title)
         if year is None:
-            year = suffix_year
+            year = suffix_year if suffix_year is not None else qual_year
         queries = []
-        for query in (title.strip(), stripped):
+        candidates = [raw_title, year_stripped, qual_stripped]
+        for alt in alternative_series or ():
+            alt_text = str(alt or "").strip()
+            if alt_text:
+                candidates.append(alt_text)
+                candidates.append(strip_title_qualifiers(alt_text)[0])
+        for query in candidates:
             if 2 <= len(query) <= 255 and query not in queries:
                 queries.append(query)
+            if len(queries) >= 5:
+                break
         for query in queries:
-            key = (normalize_title(query), year)
+            key = (normalize_title(query), year, country if query != raw_title else None)
             cached = self._series_cache.get(key, _MISSING)
             if cached is _MISS:
                 continue
@@ -1683,7 +1845,13 @@ class PrijevodiOnlineProvider:
                 session, "/search/results", {"q": query, "type": "series", "perPage": SEARCH_PER_PAGE}
             )
             items, _total = _container(data, "results", "/search/results")
-            match = match_series(items, query, year)
+            match = match_series(
+                items,
+                query,
+                year,
+                country=country,
+                strict_year=(query != raw_title),
+            )
             if match is None:
                 if any(isinstance(item, dict) and _item_title_matches(item, query) for item in items):
                     self._log(logging.INFO, "Prijevodi-Online has several series titled like the query; skipping")
@@ -1692,10 +1860,38 @@ class PrijevodiOnlineProvider:
             value = {
                 "id": _as_int(match.get("id")),
                 "slug": str(match.get("slug") or ""),
-                "premiereYear": _as_int(match.get("premiereYear")),
+                "premiereYear": _premiere_year_of(match),
+                "verified": False,
+                "imdb_verified": False,
             }
             self._series_cache.set(key, value, SERIES_TTL_SECONDS)
             return value
+        series_tmdb = _as_int(tmdb_id)
+        if series_tmdb is not None and series_tmdb > 0:
+            wanted_imdb = _normalize_imdb(imdb_id)
+            tmdb_key = ("tmdb", series_tmdb, wanted_imdb)
+            cached = self._series_cache.get(tmdb_key, _MISSING)
+            if cached is _MISS:
+                return None
+            if cached is not _MISSING:
+                return cached
+            data = self._api_get(session, "/series", {"tmdbId": series_tmdb, "perPage": 5})
+            items, total = _container(data, "series", "/series")
+            if total == 1 and len(items) == 1 and isinstance(items[0], dict):
+                hit = items[0]
+                series_id = _as_int(hit.get("id"))
+                site_imdb = _normalize_imdb(hit.get("imdbId"))
+                if series_id and series_id > 0 and not (wanted_imdb and site_imdb and site_imdb != wanted_imdb):
+                    value = {
+                        "id": series_id,
+                        "slug": str(hit.get("slug") or ""),
+                        "premiereYear": _premiere_year_of(hit),
+                        "verified": True,
+                        "imdb_verified": bool(wanted_imdb and site_imdb == wanted_imdb),
+                    }
+                    self._series_cache.set(tmdb_key, value, SERIES_TTL_SECONDS)
+                    return value
+            self._series_cache.set(tmdb_key, _MISS, SERIES_MISS_TTL_SECONDS)
         return None
 
     def _seasons(self, session, series_id):
@@ -1750,7 +1946,14 @@ class PrijevodiOnlineProvider:
     def _search_episode(self, video, requested, identity, config):
         season = _as_int(video.get("season"))
         episode = _as_int(video.get("episode"))
-        series = self._find_series(identity.session, str(video.get("series") or ""), _as_int(video.get("year")))
+        series = self._find_series(
+            identity.session,
+            str(video.get("series") or ""),
+            _as_int(video.get("year")),
+            alternative_series=video.get("alternative_series"),
+            tmdb_id=video.get("series_tmdb_id"),
+            imdb_id=video.get("series_imdb_id"),
+        )
         if series is None or not series.get("id"):
             return [], _empty_hidden()
         season_id = season_id_for(self._seasons(identity.session, series["id"]), season)
@@ -1767,7 +1970,17 @@ class PrijevodiOnlineProvider:
             if season == 0 and normalize_title(item.get("episodeName")) != normalize_title(episode_title):
                 continue
             rows.append(item)
-        return self._candidates_for(video, rows, "series", requested, identity, config, year=series.get("premiereYear"))
+        return self._candidates_for(
+            video,
+            rows,
+            "series",
+            requested,
+            identity,
+            config,
+            year=series.get("premiereYear"),
+            verified=bool(series.get("verified")),
+            imdb_verified=bool(series.get("imdb_verified")),
+        )
 
     def _search_movie(self, video, requested, identity, config):
         session = identity.session
@@ -1853,7 +2066,9 @@ class PrijevodiOnlineProvider:
         self._movie_detail_cache.set(slug, detail, MOVIE_DETAIL_TTL_SECONDS)
         return detail
 
-    def _candidates_for(self, video, rows, kind, requested, identity, config, year=None, verified=False):
+    def _candidates_for(
+        self, video, rows, kind, requested, identity, config, year=None, verified=False, imdb_verified=False
+    ):
         hidden = _empty_hidden()
         member = identity.member
         snapshot = identity.snapshot
@@ -1887,16 +2102,31 @@ class PrijevodiOnlineProvider:
             candidates.append(
                 self._candidate(
                     video, item, kind, key, access, price, identity,
-                    year=year, verified=verified, may_cost=may_cost,
+                    year=year, verified=verified, imdb_verified=imdb_verified, may_cost=may_cost,
                 )
             )
         return candidates, hidden
 
-    def _candidate(self, video, item, kind, key, access, price, identity, year=None, verified=False, may_cost=None):
+    def _candidate(
+        self,
+        video,
+        item,
+        kind,
+        key,
+        access,
+        price,
+        identity,
+        year=None,
+        verified=False,
+        imdb_verified=False,
+        may_cost=None,
+    ):
         language = language_payload(key)
         language["hi"] = bool(item.get("hearingImpaired"))
         translation_id = _as_int(item.get("id"))
-        matches = derive_matches(video, item, kind, verified=verified, year=year)
+        matches = derive_matches(
+            video, item, kind, verified=verified, year=year, imdb_verified=imdb_verified
+        )
         score = score_for(matches, kind)
         # The file name and release tokens are the site's public data and feed
         # archive member selection, so they are not scrubbed: a configured
@@ -2014,31 +2244,207 @@ class PrijevodiOnlineProvider:
                 return classify_access(item, kind, identity.snapshot, ()) == "owned"
         return False
 
-    def _fetch_file(self, session, payload, kind):
-        """GET the file and interpret the answer; raises _DownloadRefused on a refusal."""
+    def _download_fingerprint(self, session):
+        """Stable, deterministic 64-hex SHA-256 fingerprint for download gates.
+
+        Derived from this host and the site's numeric member id (or anonymous)
+        so it never rotates across requests or restarts and never embeds secrets.
+        """
+        snapshot = session.snapshot or {}
+        member_id = snapshot.get("member_id") if snapshot.get("member") else session.member_id
+        subject = f"member:{member_id}" if _is_plain_int(member_id) and member_id > 0 else "anonymous"
+        material = f"bazarr-provider-hub\0prijevodionline\0v1\0{self._client_id}\0{subject}"
+        return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+    def _seconds_until_iso(self, value, default=3 * 3600):
+        target = _parse_iso_timestamp(value)
+        if target is None:
+            return default
+        delta = target - self._wall_time()
+        if delta <= 0:
+            return DEFAULT_RETRY_AFTER_SECONDS
+        return max(1, min(86400, math.ceil(delta)))
+
+    def _raise_download_error_envelope(self, status, raw, route_label):
+        envelope = parse_error(raw)
+        if not envelope:
+            return
+        code = envelope["code"]
+        if code == "Translation/NotFound":
+            raise ValueError("the subtitle was removed from Prijevodi-Online")
+        if code == "Copyright/InfringementNotice":
+            title = envelope["data"].get("title")
+            title = _clean_text(title) if isinstance(title, str) else ""
+            raise DownloadBlocked(
+                "Prijevodi-Online withholds this subtitle after a copyright notice"
+                + (f" ({self._scrub(title, limit=120)})" if title else "")
+            )
+        if code == "NOT_FOUND" and "route not found" in envelope["message"].lower():
+            raise ServiceUnavailable(_api_changed(route_label))
+        if code == "VALIDATION_ERROR":
+            raise ValueError("Prijevodi-Online rejected the download request as invalid; the provider needs an update")
+        if code == "Tracking/TicketInvalid":
+            raise ServiceUnavailable(
+                "Prijevodi-Online requires a valid download ticket for this download; "
+                "direct downloads are currently unavailable"
+            )
+        if code == "Tracking/SiteBlocked":
+            raise ServiceUnavailable("Prijevodi-Online blocked access from this address")
+        if code == "Purchase/MovieCap":
+            wait = self._seconds_until_iso(envelope["data"].get("resetsAt"), default=3 * 3600)
+            raise APIThrottled(
+                "Prijevodi-Online movie download limit reached.",
+                retry_after=wait,
+            )
+        if code == "Purchase/Blocked":
+            raise ServiceUnavailable("Prijevodi-Online blocked downloads for this account")
+        raise _DownloadRefused(status, code, envelope["message"])
+
+    def _format_blocked_refusal(self, reason, refusal):
+        parts = []
+        cause = refusal.get("cause")
+        cause_text = cause.strip() if isinstance(cause, str) else ""
+        if cause_text in BLOCK_CAUSES and cause_text != "other":
+            parts.append(cause_text)
+        if reason == "temporarily_blocked":
+            raw_ends_at = refusal.get("endsAt")
+            ends_at = _clean_text(raw_ends_at)[:40] if isinstance(raw_ends_at, str) else ""
+            if ends_at:
+                parts.append(f"until {ends_at}")
+        raw_message = refusal.get("message")
+        detail = _clean_text(raw_message) if isinstance(raw_message, str) else ""
+        if detail:
+            parts.append(self._scrub(detail, limit=120))
+        suffix = f" ({'; '.join(parts)})" if parts else ""
+        prefix = (
+            "Prijevodi-Online temporarily blocked downloads"
+            if reason == "temporarily_blocked"
+            else "Prijevodi-Online blocked downloads"
+        )
+        return f"{prefix}{suffix}"
+
+    def _raise_ticket_refusal(self, refusal):
+        if not isinstance(refusal, dict):
+            raise ServiceUnavailable(_api_changed("/downloads/ticket"))
+        reason = str(refusal.get("reason") or "").strip()
+        if reason == "cooldown":
+            wait = _parse_retry_after_seconds(refusal.get("retryAfterSeconds"))
+            if wait is None:
+                wait = DEFAULT_RETRY_AFTER_SECONDS
+            raise APIThrottled(
+                f"Prijevodi-Online download cooldown active; wait {wait}s before downloading again",
+                retry_after=wait,
+            )
+        if reason in ("daily_cap", "movie_cap"):
+            wait = self._seconds_until_iso(refusal.get("resetsAt"), default=3 * 3600)
+            hint = "" if refusal.get("signedIn") is True else " Sign in with an account for higher limits."
+            label = "daily" if reason == "daily_cap" else "movie"
+            raise APIThrottled(f"Prijevodi-Online {label} download limit reached.{hint}", retry_after=wait)
+        if reason == "captcha_required":
+            raise ServiceUnavailable("Prijevodi-Online requested a CAPTCHA verification for this download")
+        if reason in ("blocked", "temporarily_blocked"):
+            raise ServiceUnavailable(self._format_blocked_refusal(reason, refusal))
+        if reason == "consent_required":
+            raise ServiceUnavailable("Prijevodi-Online requires download protection consent for this download")
+        if reason == "bulk_not_allowed":
+            raise ValueError("Prijevodi-Online rejected the download ticket as a bulk request")
+        safe_reason = reason if reason and ERROR_CODE_RE.match(reason) else "unknown"
+        raise ServiceUnavailable(f"Prijevodi-Online refused the download ticket ({safe_reason})")
+
+    def _record_ticket_spend(self, identity, payload, kind, tokens_spent):
+        """Record an unexpected token spend reported by POST /api/v1/downloads/ticket."""
+        account_key = identity.account_key
+        ledger_key = (account_key, kind, payload["translation_id"])
+        self._ledger.set(ledger_key, "confirmed", LEDGER_TTL_SECONDS)
+        identity.session.snapshot = None
+        self._translations_cache.drop_where(lambda item: item[1] == identity.digest)
+        noun = "series" if kind == "series" else "movie"
+        self._log(
+            logging.ERROR,
+            "Prijevodi-Online spent %s via download ticket on %s subtitle %d without a purchase confirmation",
+            tokens_text(tokens_spent),
+            noun,
+            payload["translation_id"],
+        )
+        self._overcharged.set(account_key, True, LEDGER_TTL_SECONDS)
+
+    def _parse_ticket_response(self, status, raw):
+        if 300 <= status < 400:
+            raise ServiceUnavailable(_api_changed("/downloads/ticket"))
+        self._raise_download_error_envelope(status, raw, "/downloads/ticket")
+        if status in (401, 402, 403):
+            raise _DownloadRefused(status)
+        if _is_html_body(raw):
+            raise ServiceUnavailable(_api_changed("/downloads/ticket"))
+        if not 200 <= status < 300:
+            raise ValueError(f"Prijevodi-Online download ticket answered HTTP {status}")
+        data = _json_dict(raw)
+        if data is None:
+            raise ServiceUnavailable(_api_changed("/downloads/ticket"))
+        return data.get("download") if isinstance(data.get("download"), dict) else data
+
+    def _request_download_ticket(self, identity, payload, kind):
+        """Request a one-minute single-use download ticket via POST /api/v1/downloads/ticket."""
+        session = identity.session
+        section = "series" if kind == "series" else "movie"
+        status, _headers, raw = self._request(
+            session,
+            "POST",
+            "/downloads/ticket",
+            json_body={"section": section, "translationIds": [payload["translation_id"]]},
+            timeout=API_TIMEOUT_SECONDS,
+            attempts=1,
+            solve=False,
+            extra_headers={FINGERPRINT_HEADER: self._download_fingerprint(session)},
+            keep_visitor_cookie=True,
+        )
+        download_obj = self._parse_ticket_response(status, raw)
+        raw_spent = download_obj.get("tokensSpent")
+        tokens_spent = raw_spent if _is_plain_int(raw_spent) and raw_spent > 0 else 0
+        member_spent = (identity.member or identity.mode != "anonymous") and tokens_spent > 0
+        if member_spent:
+            self._record_ticket_spend(identity, payload, kind, tokens_spent)
+        outcome = download_obj.get("outcome")
+        if outcome == "refused":
+            self._raise_recorded_ticket_refusal(download_obj.get("refusal"), tokens_spent if member_spent else 0)
+        if outcome != "ticket":
+            raise ServiceUnavailable(_api_changed("/downloads/ticket"))
+        ticket_text = _valid_ticket(download_obj.get("ticket"))
+        if not ticket_text:
+            raise ServiceUnavailable(_api_changed("/downloads/ticket"))
+        return ticket_text, tokens_spent
+
+    def _raise_recorded_ticket_refusal(self, refusal, spent_tokens):
+        try:
+            self._raise_ticket_refusal(refusal)
+        except Exception as refusal_exc:
+            if spent_tokens > 0:
+                refusal_exc.args = (
+                    f"Prijevodi-Online spent {tokens_text(spent_tokens)} via download ticket, "
+                    f"then refused the download; Bazarr will not buy this subtitle again. {refusal_exc}",
+                )
+            raise
+
+    def _fetch_file(self, session, payload, kind, ticket):
+        """GET the file with a download ticket; raises _DownloadRefused on a refusal."""
         route = f"/translations/{kind}/{payload['translation_id']}/download"
+        fingerprint = self._download_fingerprint(session)
+        # Tickets are single-use: do not replay the same ticket after a 5xx or
+        # dropped connection, or a consumed ticket turns a transient error into
+        # Tracking/TicketInvalid.
         status, headers, raw = self._request(
-            session, "GET", route, accept="*/*", timeout=DOWNLOAD_TIMEOUT_SECONDS
+            session,
+            "GET",
+            route,
+            query={"ticket": ticket},
+            accept="*/*",
+            timeout=DOWNLOAD_TIMEOUT_SECONDS,
+            attempts=1,
+            extra_headers={FINGERPRINT_HEADER: fingerprint},
         )
         if 300 <= status < 400:
             raise ServiceUnavailable(_api_changed(f"/translations/{kind}/download"))
-        envelope = parse_error(raw)
-        if envelope:
-            code = envelope["code"]
-            if code == "Translation/NotFound":
-                raise ValueError("the subtitle was removed from Prijevodi-Online")
-            if code == "Copyright/InfringementNotice":
-                title = envelope["data"].get("title")
-                title = _clean_text(title) if isinstance(title, str) else ""
-                raise DownloadBlocked(
-                    "Prijevodi-Online withholds this subtitle after a copyright notice"
-                    + (f" ({self._scrub(title, limit=120)})" if title else "")
-                )
-            if code == "NOT_FOUND" and "route not found" in envelope["message"].lower():
-                raise ServiceUnavailable(_api_changed(f"/translations/{kind}/download"))
-            if code == "VALIDATION_ERROR":
-                raise ValueError("Prijevodi-Online rejected the download request as invalid; the provider needs an update")
-            raise _DownloadRefused(status, code, envelope["message"])
+        self._raise_download_error_envelope(status, raw, f"/translations/{kind}/download")
         if status in (401, 402, 403):
             raise _DownloadRefused(status)
         if _is_html_body(raw):
@@ -2049,7 +2455,8 @@ class PrijevodiOnlineProvider:
 
     def _download_anonymous(self, identity, payload, kind):
         try:
-            return self._fetch_file(identity.session, payload, kind)
+            ticket, _spent = self._request_download_ticket(identity, payload, kind)
+            return self._fetch_file(identity.session, payload, kind, ticket)
         except _DownloadRefused as refusal:
             if refusal.html:
                 # The app shell where a file belongs is a changed route, not a
@@ -2067,32 +2474,60 @@ class PrijevodiOnlineProvider:
                 raise AccountLoginFailed(_login_message(identity.failure)) from None
             raise AccountRequired(ANONYMOUS_REFUSED_MESSAGE) from None
 
+    def _handle_member_refusal(self, identity, payload, config, refusal, effective_purchased):
+        if refusal.status in (401, 403) or (refusal.code or "").startswith("Auth/"):
+            self._after_auth_refusal(identity, config, refusal.message)
+        asks_tokens = refusal.status == 402 or (refusal.code or "").startswith("Tokens/")
+        if asks_tokens and payload["access"] == "owned" and not effective_purchased:
+            # Listed as bought, yet the site wants tokens. Owned items are
+            # never bought, so this is refused rather than quoted.
+            raise PaidDownloadRefused(
+                "Prijevodi-Online listed this subtitle as bought, but asked for tokens to download it; "
+                "nothing was spent. Check Purchases on prijevodi-online.org"
+            ) from None
+        if refusal.status == 402 and effective_purchased:
+            raise ValueError(
+                "Prijevodi-Online: the purchase went through, but the site then asked for tokens "
+                "to download it; try the download again later. Bazarr will not buy this subtitle again"
+            ) from None
+        if refusal.code == "Tokens/InsufficientBalance" and not effective_purchased:
+            identity.session.snapshot = None
+            raise InsufficientTokens(
+                "Prijevodi-Online: the account does not have enough tokens; nothing was spent"
+            ) from None
+        if refusal.status == 402:
+            raise PaidDownloadRefused(
+                "Prijevodi-Online asks for tokens for this subtitle; nothing was spent"
+            ) from None
+        if refusal.html:
+            raise ValueError("Prijevodi-Online returned a web page instead of the subtitle") from None
+        raise ValueError(
+            f"Prijevodi-Online refused the download ({refusal.code or 'HTTP ' + str(refusal.status)})"
+        ) from None
+
     def _download_member(self, identity, payload, kind, config, purchased=False):
+        ticket_spent = 0
         try:
-            return self._fetch_file(identity.session, payload, kind)
-        except _DownloadRefused as refusal:
-            if refusal.status in (401, 403) or (refusal.code or "").startswith("Auth/"):
-                self._after_auth_refusal(identity, config, refusal.message)
-            asks_tokens = refusal.status == 402 or (refusal.code or "").startswith("Tokens/")
-            if asks_tokens and payload["access"] == "owned" and not purchased:
-                # Listed as bought, yet the site wants tokens. Owned items are
-                # never bought, so this is refused rather than quoted.
-                raise PaidDownloadRefused(
-                    "Prijevodi-Online listed this subtitle as bought, but asked for tokens to download it; "
-                    "nothing was spent. Check Purchases on prijevodi-online.org"
-                ) from None
-            if refusal.status == 402 and purchased:
-                raise ValueError(
-                    "Prijevodi-Online: the purchase went through, but the site then asked for tokens "
-                    "to download it; try the download again later. Bazarr will not buy this subtitle again"
-                ) from None
-            if refusal.status == 402:
-                raise PaidDownloadRefused(
-                    "Prijevodi-Online asks for tokens for this subtitle; nothing was spent"
-                ) from None
-            if refusal.html:
-                raise ValueError("Prijevodi-Online returned a web page instead of the subtitle") from None
-            raise ValueError(f"Prijevodi-Online refused the download ({refusal.code or 'HTTP ' + str(refusal.status)})") from None
+            try:
+                ticket, ticket_spent = self._request_download_ticket(identity, payload, kind)
+                return self._fetch_file(identity.session, payload, kind, ticket)
+            except _DownloadRefused as refusal:
+                self._handle_member_refusal(identity, payload, config, refusal, purchased or ticket_spent > 0)
+        except _SessionRenewed:
+            raise
+        except Exception as failure:
+            text = str(failure)
+            if (
+                ticket_spent > 0
+                and not purchased
+                and "via download ticket" not in text
+                and "purchase went through" not in text
+            ):
+                failure.args = (
+                    f"Prijevodi-Online spent {tokens_text(ticket_spent)} via download ticket, "
+                    f"but the download failed; try it again later. Bazarr will not buy this subtitle again. {text}",
+                )
+            raise
 
     def _after_auth_refusal(self, identity, config, message):
         """One re-check after a 401/403 on an account call. Always raises.
@@ -2292,8 +2727,14 @@ class PrijevodiOnlineProvider:
             # Outside the retry loop and never through FlareSolverr: a
             # confirmation is sent once and never replayed.
             status, headers, raw = self._exchange(
-                session, "POST", API_ROOT + "/purchases/confirm",
-                json.dumps({"token": token}).encode("utf-8"), "application/json", timeout, reserve=False,
+                session,
+                "POST",
+                API_ROOT + "/purchases/confirm",
+                json.dumps({"token": token}).encode("utf-8"),
+                "application/json",
+                timeout,
+                reserve=False,
+                extra_headers={FINGERPRINT_HEADER: self._download_fingerprint(session)},
             )
         except Exception as caught:  # classified below, never retried
             error = caught
@@ -2603,9 +3044,68 @@ def _extract_cookies(jar, url, pairs):
         jar.extract_cookies(_CookieResponse(message), urllib.request.Request(url))
 
 
+def _extract_visitor_cookies(jar, url, pairs):
+    temp = CookieJar()
+    _extract_cookies(temp, url, pairs)
+    for cookie in temp:
+        bare_domain = cookie.domain.lstrip(".").lower()
+        if cookie.name == VISITOR_COOKIE_NAME and (
+            bare_domain == SITE_DOMAIN or bare_domain.endswith("." + SITE_DOMAIN)
+        ):
+            jar.set_cookie(cookie)
+
+
+def _client_host_id():
+    try:
+        host = socket.gethostname()
+    except OSError:
+        host = ""
+    return str(host or "").strip() or "default"
+
+
+def _valid_ticket(value):
+    text = value.strip() if isinstance(value, str) else ""
+    if not text or len(text) > MAX_TICKET_CHARS or any(not (0x21 <= ord(ch) <= 0x7E) for ch in text):
+        return None
+    return text
+
+
+def _parse_retry_after_seconds(value):
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        seconds = float(value.strip()) if isinstance(value, str) else float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(seconds) or seconds <= 0:
+        return None
+    return max(1, min(86400, math.ceil(seconds)))
+
+
+def _parse_iso_timestamp(value):
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text or len(text) > 64:
+        return None
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+    return parsed.timestamp()
+
+
 def _has_session_cookie(jar):
     return any(
-        cookie.domain.lstrip(".").endswith(SITE_DOMAIN) and not DROPPED_COOKIE_RE.match(cookie.name)
+        (
+            cookie.domain.lstrip(".").lower() == SITE_DOMAIN
+            or cookie.domain.lstrip(".").lower().endswith("." + SITE_DOMAIN)
+        )
+        and not DROPPED_COOKIE_RE.match(cookie.name)
         for cookie in jar
     )
 
@@ -2681,7 +3181,11 @@ def _download_payload(body, payload):
         if member is not None:
             archive["member"] = member
         else:
-            archive["episode"] = payload.get("episode")
+            season = _as_int(payload.get("season"))
+            if season is not None and season >= 0:
+                archive["season"] = season
+            episode = _as_int(payload.get("episode"))
+            archive["episode"] = episode if (episode is not None and episode >= 0) else None
         return archive
     if _json_dict(body) is not None:
         raise ValueError("Prijevodi-Online returned an unexpected JSON answer instead of the subtitle")
@@ -2689,7 +3193,7 @@ def _download_payload(body, payload):
 
 
 def _is_archive_body(body):
-    return _is_rar_archive(body) or zipfile.is_zipfile(io.BytesIO(body or b""))
+    return _is_rar_archive(body) or _is_7z_archive(body) or zipfile.is_zipfile(io.BytesIO(body or b""))
 
 
 def _is_rar_archive(body):
@@ -2699,22 +3203,47 @@ def _is_rar_archive(body):
     )
 
 
-def _subtitle_members(body):
-    if _is_rar_archive(body) or not zipfile.is_zipfile(io.BytesIO(body)):
-        return None
+def _is_7z_archive(body):
+    return bool(body) and body.startswith(b"7z\xbc\xaf\x27\x1c")
+
+
+def _inspect_subtitle_members(body):
+    if _is_rar_archive(body) or _is_7z_archive(body) or not zipfile.is_zipfile(io.BytesIO(body)):
+        return None, []
     with zipfile.ZipFile(io.BytesIO(body)) as archive:
-        return [
-            name
-            for name in archive.namelist()
-            if not name.endswith("/")
-            and _subtitle_extension(name)
-            and not name.rsplit("/", 1)[-1].startswith(".")
-            and not name.startswith("__MACOSX/")
-        ]
+        all_subs = []
+        for name in archive.namelist():
+            norm = name.replace("\\", "/")
+            parts = norm.split("/")
+            base = parts[-1]
+            if (
+                norm.endswith("/")
+                or not _subtitle_extension(base)
+                or base.startswith(".")
+                or any(part.lower() == "__macosx" for part in parts)
+            ):
+                continue
+            all_subs.append(name)
+    non_forced = []
+    excluded_forced = []
+    for name in all_subs:
+        stem = os.path.splitext(name.replace("\\", "/").rsplit("/", 1)[-1])[0]
+        if "forced" in _tokens(stem):
+            excluded_forced.append(name)
+        else:
+            non_forced.append(name)
+    if all_subs and not non_forced:
+        raise ValueError("Prijevodi-Online archive contains only forced subtitles")
+    return non_forced, excluded_forced
+
+
+def _subtitle_members(body):
+    members, _excluded = _inspect_subtitle_members(body)
+    return members
 
 
 def _single_subtitle_member(body):
-    members = _subtitle_members(body)
+    members, _excluded = _inspect_subtitle_members(body)
     if members is not None and len(members) == 1:
         return members[0]
     return None
@@ -2723,12 +3252,17 @@ def _single_subtitle_member(body):
 def _select_release_member(body, payload):
     """Pin the zip member for the requested season and episode, then by release overlap.
 
-    Returns None for rar (not listable here), a single member, an absent
-    episode, or no unique winner, so the host picks by episode instead.
+    Returns None for rar (not listable here), a lone unforced single-member
+    archive, an absent episode, or no unique winner, so the host picks by
+    episode instead. When forced members were filtered out, a single remaining
+    eligible member is pinned after validating episode scope so the host does
+    not receive the unfiltered forced track.
     """
     payload = payload or {}
-    members = _subtitle_members(body)
-    if members is None or len(members) < 2:
+    members, excluded_forced = _inspect_subtitle_members(body)
+    if members is None or not members:
+        return None
+    if len(members) < 2 and not excluded_forced:
         return None
     season = _as_int(payload.get("season"))
     episode = _as_int(payload.get("episode"))
@@ -2737,14 +3271,17 @@ def _select_release_member(body, payload):
         episode_pool = [name for name in members if _member_matches_episode(name, season, episode)]
         if episode_pool:
             # A lone SxxExx match is a confident pin: the host's episode-only
-            # pick is season-blind in a pack that repeats episode numbers.
+            # pick is season-blind in a pack that repeats episode numbers, and
+            # also prevents a filtered forced sibling from leaking to the host.
             if len(episode_pool) == 1:
                 return episode_pool[0]
             pool = episode_pool
+        elif excluded_forced and any(_member_matches_episode(name, season, episode) for name in excluded_forced):
+            raise ValueError("Prijevodi-Online archive contains only forced subtitles for the requested episode")
         elif any(_member_has_episode_marker(name) for name in members):
             return None
-    if len(pool) < 2:
-        return None
+    if len(pool) == 1:
+        return pool[0] if excluded_forced else None
     wanted = set()
     for value in payload.get("releases") or []:
         wanted.update(_tokens(value))

@@ -65,6 +65,14 @@ class JimakuSearchParamTests(unittest.TestCase):
 
         self.assertEqual(params, {"tmdb_id": "movie:940721"})
 
+    def test_episode_uses_series_tmdb_id_when_anilist_missing(self):
+        params = self.mod.build_entry_search_params(
+            {"kind": "episode", "series": "Frieren", "series_tmdb_id": 209867, "tmdb_id": 999999},
+            enable_name_search_fallback=False,
+        )
+
+        self.assertEqual(params, {"tmdb_id": "tv:209867"})
+
     def test_name_fallback_appends_season_number_after_season_one(self):
         params = self.mod.build_entry_search_params(
             {"kind": "episode", "series": "Show", "season": 2},
@@ -289,6 +297,13 @@ class JimakuProviderSearchTests(unittest.TestCase):
 
         self.assertEqual(calls, ["entries/search?anilist_id=154587", "entries/123/files?episode=17"])
         self.assertEqual(results[0]["provider_payload"]["episode"], 17)
+        self.assertIn("episode", results[0]["matches"])
+        self.assertIn("season", results[0]["matches"])
+        # Wrong episode or conflicting season still does not match offset translation.
+        wrong_ep = self.mod.derive_matches(VIDEO_OFFSET, ENTRY_ANILIST[0], "Sousou.no.Frieren.S01E18.JA.srt", 17)
+        wrong_season = self.mod.derive_matches(VIDEO_OFFSET, ENTRY_ANILIST[0], "Sousou.no.Frieren.S03E17.JA.srt", 17)
+        self.assertNotIn("episode", wrong_ep)
+        self.assertNotIn("episode", wrong_season)
 
     def test_episode_file_retry_without_episode_only_returns_archives(self):
         provider = self.mod.JimakuProvider()
@@ -643,3 +658,284 @@ class JimakuDownloadTests(unittest.TestCase):
                 {"alpha3": "jpn", "alpha2": "ja"},
                 {"api_key": "secret"},
             )
+
+    def test_7z_archive_accepted_and_passed_through_with_coerced_episode(self):
+        rows = self.mod.filter_file_entries(
+            [
+                {
+                    "name": "Sousou.no.Frieren.S01.JP.7z",
+                    "size": 50000,
+                    "url": "https://jimaku.cc/files/frieren-pack.7z",
+                }
+            ],
+            enable_archives_download=True,
+            enable_ai_subs=False,
+            only_archives=False,
+        )
+        self.assertEqual([r["name"] for r in rows], ["Sousou.no.Frieren.S01.JP.7z"])
+
+        provider = self.mod.JimakuProvider()
+        raw_7z = b"7z\xbc\xaf\x27\x1c" + b"\x00" * 16
+        provider._http_get = lambda url, config=None: raw_7z
+        result = provider.download(
+            {
+                "provider": "jimaku",
+                "schema": 1,
+                "url": "https://jimaku.cc/files/frieren-pack.7z",
+                "filename": "Sousou.no.Frieren.S01.JP.7z",
+                "episode": "5",
+            },
+            {"alpha3": "jpn"},
+            {"api_key": "secret"},
+        )
+        self.assertEqual(base64.b64decode(result["archive_b64"]), raw_7z)
+        self.assertEqual(result["episode"], 5)
+
+        neg_result = provider.download(
+            {
+                "provider": "jimaku",
+                "schema": 1,
+                "url": "https://jimaku.cc/files/frieren-pack.7z",
+                "filename": "Sousou.no.Frieren.S01.JP.7z",
+                "episode": -1,
+                "video": {"episode": -5},
+            },
+            {"alpha3": "jpn"},
+            {"api_key": "secret"},
+        )
+        self.assertIsNone(neg_result["episode"])
+
+        fallback_result = provider.download(
+            {
+                "provider": "jimaku",
+                "schema": 1,
+                "url": "https://jimaku.cc/files/frieren-pack.7z",
+                "filename": "Sousou.no.Frieren.S01.JP.7z",
+                "episode": -2,
+                "video": {"episode": 0},
+            },
+            {"alpha3": "jpn"},
+            {"api_key": "secret"},
+        )
+        self.assertEqual(fallback_result["episode"], 0)
+
+    def test_download_excludes_forced_zip_members(self):
+        provider = self.mod.JimakuProvider()
+        mixed = _zip_body(
+            {
+                "Show.S01E05.JA.srt": SRT_BODY,
+                "Show.S01E05.JA.forced.srt": b"signs",
+            }
+        )
+        provider._http_get = lambda url, config=None: mixed
+        result = provider.download(
+            {
+                "provider": "jimaku",
+                "url": "https://jimaku.cc/files/show.zip",
+                "episode": 5,
+                "video": {"kind": "episode", "season": 1, "episode": 5},
+            },
+            {"alpha3": "jpn"},
+            {"api_key": "secret"},
+        )
+        self.assertEqual(result["member"], "Show.S01E05.JA.srt")
+
+        forced_only = _zip_body({"Show.S01E05.JA.forced.srt": b"signs"})
+        provider._http_get = lambda url, config=None: forced_only
+        with self.assertRaisesRegex(ValueError, "forced"):
+            provider.download(
+                {
+                    "provider": "jimaku",
+                    "url": "https://jimaku.cc/files/show.zip",
+                    "episode": 5,
+                    "video": {"kind": "episode", "season": 1, "episode": 5},
+                },
+                {"alpha3": "jpn"},
+                {"api_key": "secret"},
+            )
+
+    def test_http_get_caps_response_size_and_closes_http_errors(self):
+        import urllib.error
+        from unittest.mock import patch
+
+        provider = self.mod.JimakuProvider()
+
+        class _BigResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, size=-1):
+                return b"x" * (size if size > 0 else 200)
+
+        class _Opener:
+            def __init__(self, outcomes):
+                self._outcomes = list(outcomes)
+
+            def open(self, req, timeout=None):
+                del req, timeout
+                item = self._outcomes.pop(0)
+                if isinstance(item, Exception):
+                    raise item
+                return item
+
+        with patch.object(self.mod.urllib.request, "build_opener", return_value=_Opener([_BigResp()])):
+            with self.assertRaisesRegex(ValueError, "size limit"):
+                provider._http_get("https://jimaku.cc/files/a.srt", config={"api_key": "k"}, max_bytes=32)
+
+        err401 = urllib.error.HTTPError("https://jimaku.cc/api/entries", 401, "Unauthorized", {}, io.BytesIO(b""))
+        with patch.object(self.mod.urllib.request, "build_opener", return_value=_Opener([err401])):
+            with self.assertRaises(PermissionError):
+                provider._http_get("entries/search", config={"api_key": "bad"}, api=True)
+        self.assertTrue(err401.fp.closed)
+
+        err429 = urllib.error.HTTPError(
+            "https://jimaku.cc/api/entries", 429, "Too Many", {"x-ratelimit-reset-after": "0"}, io.BytesIO(b"")
+        )
+        ok_resp = type("_Ok", (), {"__enter__": lambda s: s, "__exit__": lambda s, *a: False, "read": lambda s, n=-1: b"[]"})()
+        with patch.object(self.mod.time, "sleep"), patch.object(
+            self.mod.urllib.request, "build_opener", return_value=_Opener([err429, ok_resp])
+        ):
+            self.assertEqual(provider._http_get("entries/search", config={"api_key": "k"}, api=True), b"[]")
+        self.assertTrue(err429.fp.closed)
+
+
+class JimakuMatchAndScoreTests(unittest.TestCase):
+    def setUp(self):
+        self.mod = _load_provider_module()
+        self.entry = {
+            "id": 42,
+            "name": "Usagi Drop",
+            "english_name": "Bunny Drop",
+            "japanese_name": "うさぎドロップ",
+        }
+
+    def _episode(self, **overrides):
+        video = {
+            "kind": "episode",
+            "series": "Usagi Drop",
+            "season": 1,
+            "episode": 1,
+            "year": 2011,
+        }
+        video.update(overrides)
+        return video
+
+    def test_absolute_episode_matches_when_filename_uses_absolute_numbering(self):
+        video = self._episode(season=2, episode=1, absolute_episode=13)
+        matches = self.mod.derive_matches(video, self.entry, "[Group] Usagi Drop - 13 [1080p].srt")
+
+        self.assertIn("episode", matches)
+        self.assertIn("season", matches)
+
+    def test_standard_episode_match_does_not_infer_season(self):
+        video = self._episode(season=1, episode=1)
+        matches = self.mod.derive_matches(video, self.entry, "Usagi Drop - E01 [TV].srt")
+
+        self.assertIn("episode", matches)
+        self.assertNotIn("season", matches)
+
+    def test_absolute_episode_ignored_when_guessed_season_conflicts(self):
+        video = self._episode(season=2, episode=1, absolute_episode=13)
+        matches = self.mod.derive_matches(video, self.entry, "Usagi Drop S01E13.srt")
+
+        self.assertNotIn("episode", matches)
+        self.assertNotIn("season", matches)
+
+    def test_absolute_episode_ignored_when_video_has_no_absolute_episode(self):
+        video = self._episode(season=2, episode=1, absolute_episode=None)
+        matches = self.mod.derive_matches(video, self.entry, "[Group] Usagi Drop - 13 [1080p].srt")
+
+        self.assertNotIn("episode", matches)
+
+    def test_standard_episode_still_matches(self):
+        video = self._episode(season=1, episode=1)
+        matches = self.mod.derive_matches(video, self.entry, "Usagi Drop - S01E01.srt")
+
+        self.assertIn("series", matches)
+        self.assertIn("season", matches)
+        self.assertIn("episode", matches)
+
+    def test_source_and_release_attributes_differentiate_scores(self):
+        video = self._episode(
+            season=1,
+            episode=1,
+            source="Blu-ray",
+            resolution="1080p",
+            video_codec="H.264",
+            release_group="Pog42",
+        )
+        bd_exact = self.mod.derive_matches(
+            video,
+            self.entry,
+            "[Pog42][Usagi_Drop][01][BDRIP][1920x1080_10bpp][AVC_FLAC].jp.srt",
+        )
+        bd_other_group = self.mod.derive_matches(
+            video,
+            self.entry,
+            "[A.I.R.nesSub][Usagi_Drop][01][BDRIP][1920x1080_10bpp][AVC_FLAC].jp.srt",
+        )
+        tv = self.mod.derive_matches(video, self.entry, "Usagi Drop - E01 [TV].srt")
+
+        self.assertIn("source", bd_other_group)
+        self.assertIn("resolution", bd_other_group)
+        self.assertIn("video_codec", bd_other_group)
+        self.assertNotIn("release_group", bd_other_group)
+        self.assertIn("release_group", bd_exact)
+        self.assertNotIn("source", tv)
+        self.assertGreater(self.mod.compute_score(bd_exact), self.mod.compute_score(bd_other_group))
+        self.assertGreater(self.mod.compute_score(bd_other_group), self.mod.compute_score(tv))
+
+    def test_srt_files_keep_audio_codec_priority_over_ass(self):
+        video = self._episode(season=1, episode=1)
+        srt_matches = self.mod.derive_matches(video, self.entry, "Usagi Drop - E01.srt")
+        ass_matches = self.mod.derive_matches(video, self.entry, "Usagi Drop - E01.ass")
+
+        self.assertIn("audio_codec", srt_matches)
+        self.assertNotIn("audio_codec", ass_matches)
+        self.assertGreater(self.mod.compute_score(srt_matches), self.mod.compute_score(ass_matches))
+
+    def test_search_sorts_differentiated_candidates_by_release_match(self):
+        provider = self.mod.JimakuProvider()
+        responses = {
+            "entries/search?anilist_id=10162": [self.entry],
+            "entries/42/files?episode=1": [
+                {
+                    "name": "Usagi Drop - E01 [TV].ass",
+                    "size": 12000,
+                    "url": "https://jimaku.cc/files/tv.ass",
+                },
+                {
+                    "name": "[A.I.R.nesSub][Usagi_Drop][01][BDRIP][1920x1080_10bpp][AVC_FLAC].jp.srt",
+                    "size": 15000,
+                    "url": "https://jimaku.cc/files/bd.srt",
+                },
+                {
+                    "name": "[Pog42][Usagi_Drop][01][BDRIP][1920x1080_10bpp][AVC_FLAC].jp.srt",
+                    "size": 15000,
+                    "url": "https://jimaku.cc/files/pog42.srt",
+                },
+            ],
+        }
+        provider._get_json = lambda path, params=None, config=None: responses[self.mod.api_path(path, params)]
+        video = self._episode(
+            anilist_id=10162,
+            source="Blu-ray",
+            resolution="1080p",
+            video_codec="H.264",
+            release_group="Pog42",
+        )
+        results = provider.search(video, [{"alpha3": "jpn"}], {"api_key": "secret"})
+
+        self.assertEqual(
+            [row["filename"] for row in results],
+            [
+                "[Pog42][Usagi_Drop][01][BDRIP][1920x1080_10bpp][AVC_FLAC].jp.srt",
+                "[A.I.R.nesSub][Usagi_Drop][01][BDRIP][1920x1080_10bpp][AVC_FLAC].jp.srt",
+                "Usagi Drop - E01 [TV].ass",
+            ],
+        )
+        scores = [row["score"] for row in results]
+        self.assertEqual(len(set(scores)), 3)

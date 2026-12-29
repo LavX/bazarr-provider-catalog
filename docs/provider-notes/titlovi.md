@@ -17,8 +17,9 @@ Clean-room target for `titlovi`.
   - `slv` maps to `Slovenski`
   - `srp` maps to `Srpski`
   - `srp` with script `Cyrl` maps to `Cirilica`
-- Search follows up to three result pages.
-- Episode searches send season only and filter the requested episode locally. API episode `0` is treated as a season pack.
+- Search follows up to three result pages (and scans up to eight pages for episodes when the requested episode has not appeared in the first three pages).
+- Episode searches prefer `series_imdb_id` over `imdb_id` for `imdbID`, send season only and filter the requested episode locally (API episode `0` is treated as a season pack), and fall back across qualifier-stripped titles (such as `Shameless (US)` -> `Shameless`), without `imdbID`, and `alternative_series` while guarding against wrong-year remakes.
+- Login tokens honor `ExpirationDate`, invalidate on credential changes, and refresh once on HTTP `401` during search.
 - Downloads may be direct subtitle files, ZIP archives, or RAR archives.
 
 ## Compatibility quirks

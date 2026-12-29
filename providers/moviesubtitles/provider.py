@@ -6,6 +6,7 @@ import html
 import io
 import os
 import re
+import stat
 import time
 import unicodedata
 import urllib.error
@@ -19,6 +20,10 @@ from ua_generator.options import Options
 PROVIDER_ID = "moviesubtitles"
 PUBLIC_BASE_URL = "https://www.moviesubtitles.org"
 HTTP_TIMEOUT_SECONDS = 15
+MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+MAX_ERROR_BYTES = 2 * 1024 * 1024
+MAX_ZIP_MEMBER_BYTES = 16 * 1024 * 1024
+MAX_ZIP_TOTAL_BYTES = 32 * 1024 * 1024
 MAX_MOVIE_PAGES = 3
 MAX_RESULTS = 25
 SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".vtt", ".sub")
@@ -167,6 +172,33 @@ def derive_matches(video, candidate_title):
     return matches
 
 
+def _require_moviesubtitles_url(url):
+    try:
+        parts = urllib.parse.urlsplit(str(url or ""))
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError("moviesubtitles URL must use https://www.moviesubtitles.org") from exc
+    host = (parts.hostname or "").lower()
+    if (
+        parts.scheme.lower() != "https"
+        or port not in (None, 443)
+        or parts.username is not None
+        or parts.password is not None
+        or not (host == "moviesubtitles.org" or host.endswith(".moviesubtitles.org"))
+    ):
+        raise ValueError("moviesubtitles URL must use https://www.moviesubtitles.org")
+    return str(url)
+
+
+class _MoviesubtitlesRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follow HTTPS redirects only within moviesubtitles.org."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        _require_moviesubtitles_url(resolved)
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
 class MoviesubtitlesProvider:
     def __init__(self):
         self._user_agent = ua_generator.generate(
@@ -175,11 +207,17 @@ class MoviesubtitlesProvider:
             browser=("firefox", "chrome"),
             options=Options(latest_versions=True),
         ).text
+        self._opener = urllib.request.build_opener(_MoviesubtitlesRedirectHandler())
 
     def _http_request(self, url, data=None, timeout=HTTP_TIMEOUT_SECONDS, referer=None):
         try:
             return _open_url(
-                url, data=data, timeout=timeout, referer=referer, user_agent=self._user_agent
+                url,
+                data=data,
+                timeout=timeout,
+                referer=referer,
+                user_agent=self._user_agent,
+                opener=self._opener,
             )
         except urllib.error.HTTPError as error:
             body = _read_http_error_body(error)
@@ -298,10 +336,25 @@ def extract_download(body, payload=None):
         # RAR/7z are not stdlib-listable (and bundling rarfile/py7zz is banned), so even a
         # multipart rar falls back to the host's episode pick over the whole archive.
         return _archive_payload(body, episode=payload.get("episode"))
-    subtitle_format = _subtitle_extension(payload.get("filename", ""))
+    subtitle_format = _subtitle_extension(payload.get("filename", "")) or _sniff_subtitle_format(body)
     if not subtitle_format:
         raise ValueError("moviesubtitles download did not return a supported subtitle file")
     return _content_payload(body, subtitle_format)
+
+
+def _sniff_subtitle_format(body):
+    head = (body or b"")[:2048].lstrip(b"\xef\xbb\xbf").lstrip()
+    if not head:
+        return None
+    if head.startswith(b"WEBVTT"):
+        return "vtt"
+    if b"[script info]" in head[:256].lower():
+        return "ass"
+    if re.match(rb"\{\d+\}\{\d+\}", head):
+        return "sub"
+    if re.search(rb"\d{1,2}:\d{2}:\d{2}[,.]\d{3}\s*-->\s*\d{1,2}:\d{2}:\d{2}[,.]\d{3}", head):
+        return "srt"
+    return None
 
 
 def select_subtitle_file(names):
@@ -319,23 +372,36 @@ def select_subtitle_files(names):
 
 
 def _subtitle_candidates(names):
-    # Drop directory entries and editor/OS sidecars (__MACOSX/._x.srt, .DS_Store) so a stray
-    # resource fork never shadows the real subtitle in selection or multipart grouping.
-    return [
+    # Drop directory entries, editor/OS sidecars (__MACOSX/._x.srt, .DS_Store), and forced tracks
+    # so a stray resource fork or forced subtitle never shadows the main subtitle.
+    subtitles = [
         name
         for name in names
-        if not name.endswith("/") and _subtitle_extension(name) and not _is_sidecar(name)
+        if not name.replace("\\", "/").endswith("/") and _subtitle_extension(name) and not _is_sidecar(name)
     ]
+    if not subtitles:
+        return []
+    eligible = [name for name in subtitles if not _is_forced_member(name)]
+    if not eligible:
+        raise ValueError("moviesubtitles archive contains only forced subtitle files")
+    return eligible
+
+
+def _is_forced_member(name):
+    base = name.replace("\\", "/").rsplit("/", 1)[-1]
+    tokens = set(_tokens(os.path.splitext(base)[0]))
+    return "forced" in tokens or {"foreign", "parts"} <= tokens
 
 
 def _is_sidecar(name):
     parts = name.replace("\\", "/").split("/")
-    if any(part == "__MACOSX" for part in parts):
+    if any(part.lower() == "__macosx" for part in parts):
         return True
-    return os.path.basename(name).startswith(".")
+    return parts[-1].startswith(".")
 
 
-def _open_url(url, data=None, timeout=HTTP_TIMEOUT_SECONDS, referer=None, *, user_agent):
+def _open_url(url, data=None, timeout=HTTP_TIMEOUT_SECONDS, referer=None, *, user_agent, opener=None):
+    url = _require_moviesubtitles_url(url)
     headers = {
         "User-Agent": user_agent,
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -344,13 +410,17 @@ def _open_url(url, data=None, timeout=HTTP_TIMEOUT_SECONDS, referer=None, *, use
     if referer:
         headers["Referer"] = referer
     request = urllib.request.Request(url, data=data, headers=headers)
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        return response.read()
+    active_opener = opener or urllib.request.build_opener(_MoviesubtitlesRedirectHandler())
+    with active_opener.open(request, timeout=timeout) as response:
+        body = response.read(MAX_RESPONSE_BYTES + 1)
+        if len(body) > MAX_RESPONSE_BYTES:
+            raise ValueError("moviesubtitles response exceeded maximum size")
+        return body
 
 
 def _read_http_error_body(error):
     try:
-        return error.read()
+        return error.read(MAX_ERROR_BYTES)
     finally:
         error.close()
 
@@ -453,9 +523,23 @@ def _multipart_content(body):
         multipart = _multipart_subset(names)
         if not multipart:
             return None
-        # Same order and b"\n\n" join the pre-migration worker used, so the rendered subtitle
-        # is byte-for-byte what it produced before extraction moved to the host.
-        content = b"\n\n".join(archive.read(name) for name in multipart)
+        # Same order and b"\n\n" join the pre-migration worker used, with strict size/symlink caps.
+        chunks = []
+        remaining = MAX_ZIP_TOTAL_BYTES
+        for member in multipart:
+            entry = archive.getinfo(member)
+            if stat.S_ISLNK(entry.external_attr >> 16):
+                raise ValueError("moviesubtitles archive contains a symbolic link")
+            budget = min(MAX_ZIP_MEMBER_BYTES, remaining)
+            if entry.file_size > budget:
+                raise ValueError("moviesubtitles archive member exceeds size limit")
+            with archive.open(entry) as stream:
+                data = stream.read(budget + 1)
+            if len(data) > budget:
+                raise ValueError("moviesubtitles archive member exceeds size limit")
+            remaining -= len(data)
+            chunks.append(data)
+        content = b"\n\n".join(chunks)
     return _content_payload(content, _subtitle_extension(multipart[0]) or "srt")
 
 
@@ -482,8 +566,8 @@ def _content_type(subtitle_format):
 
 
 def _sleep(config):
-    delay_ms = (config or {}).get("request_delay_ms", 0) or 0
-    if delay_ms > 0:
+    delay_ms = _safe_int((config or {}).get("request_delay_ms"))
+    if delay_ms and delay_ms > 0:
         time.sleep(min(delay_ms, 5000) / 1000.0)
 
 
@@ -498,6 +582,8 @@ def _int_from_text(text):
 
 
 def _safe_int(value):
+    if isinstance(value, bool):
+        return None
     try:
         return int(value)
     except (TypeError, ValueError):

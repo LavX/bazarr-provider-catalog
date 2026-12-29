@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "31fe20f55b45fa5092bed0eca569c520291b4e6f2d1d2373e974b5db691b66f0",
+  "bundle_sha256": "e7c81e8faeedc426fe9e6a19369c171f5f1b37fd3893d5e4a5833462178cbc33",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -30,7 +30,7 @@
   "entry_class": "KitsunekkoProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "648f5d49320085680714130b5d1e8bf1d835015122a6a09d9a0221e49bc8bb4a"
+    "provider.py": "377a065954bb6f21d700917bf6d29f34b3e4c51fcd9c94736f4d88743ebcfa2c"
   },
   "languages": [
     "eng",
@@ -53,5 +53,5 @@
     "movie",
     "episode"
   ],
-  "version": "0.1.4"
+  "version": "0.1.6"
 }

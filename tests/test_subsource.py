@@ -1174,8 +1174,10 @@ class _FakeResponse:
         self._body = body
         self.headers = headers or {}
 
-    def read(self):
-        return self._body
+    def read(self, size=-1):
+        if size is None or size < 0:
+            return self._body
+        return self._body[:size]
 
     def __enter__(self):
         return self
@@ -1227,9 +1229,10 @@ class SubSourceTransportRetryTests(unittest.TestCase):
                 self._http_errors.append(outcome)
         calls = []
 
-        def fake_urlopen(request, timeout=None):
+        def fake_urlopen(opener_or_req, request=None, timeout=None):
             del timeout
-            calls.append(request)
+            req = request if request is not None else opener_or_req
+            calls.append(req)
             outcome = outcomes[len(calls) - 1]
             if isinstance(outcome, Exception):
                 raise outcome
@@ -1238,7 +1241,7 @@ class SubSourceTransportRetryTests(unittest.TestCase):
             return _FakeResponse(outcome)
 
         urlopen_patcher = mock.patch.object(
-            self.mod.urllib.request, "urlopen", side_effect=fake_urlopen
+            self.mod.urllib.request.OpenerDirector, "open", autospec=True, side_effect=fake_urlopen
         )
         urlopen_patcher.start()
         self.addCleanup(urlopen_patcher.stop)
@@ -1553,6 +1556,283 @@ class SubSourceTransportRetryTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(self.sleeps, [])
         ctx.exception.__cause__.close()
+
+
+class SubSourceAlternativeTitleAndImdbTests(unittest.TestCase):
+    def setUp(self):
+        self.mod = _load_provider_module()
+
+    @staticmethod
+    def _subtitle(sub_id=8801, release="Infernal.Affairs.2002.1080p.BluRay.x264", lang="English"):
+        return {
+            "subtitleId": sub_id,
+            "language": lang,
+            "link": f"/subtitles/infernal-affairs/{lang.lower()}/{sub_id}",
+            "releaseInfo": [release],
+            "commentary": "",
+            "hearingImpaired": False,
+            "foreignParts": False,
+            "contributors": _contributors(),
+            "uploaderId": 20,
+        }
+
+    def test_imdb_lookup_accepts_localized_title_with_matching_imdb_id(self):
+        provider = self.mod.SubSourceProvider()
+        calls = []
+
+        def stub(path, params, config):
+            del config
+            calls.append((path, dict(params)))
+            if path == "movies/search" and params["searchType"] == "imdb":
+                return {
+                    "data": [
+                        {
+                            "movieId": 338564,
+                            "title": "Infernal Affairs",
+                            "releaseYear": 2002,
+                            "imdbId": "tt0338564",
+                        }
+                    ]
+                }
+            if path == "subtitles":
+                self.assertEqual(params["movieId"], 338564)
+                return {"success": True, "data": [self._subtitle()]}
+            raise AssertionError(f"unexpected call: {path} {params}")
+
+        provider._http_get_json = stub
+        results = provider.search(
+            {
+                "kind": "movie",
+                "title": "无间道",
+                "year": 2002,
+                "imdb_id": "tt0338564",
+                "tmdb_id": "10775",
+            },
+            [{"alpha3": "eng"}],
+            {"api_key": "test-key"},
+        )
+
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0], ("movies/search", {"searchType": "imdb", "imdb": "tt0338564"}))
+        self.assertEqual(len(results), 1)
+        self.assertIn("title", results[0]["matches"])
+        self.assertIn("imdb_id", results[0]["matches"])
+
+    def test_imdb_lookup_accepts_single_result_without_echoed_imdb_for_localized_title(self):
+        provider = self.mod.SubSourceProvider()
+        calls = []
+
+        def stub(path, params, config):
+            del config
+            calls.append((path, dict(params)))
+            if path == "movies/search" and params["searchType"] == "imdb":
+                return {
+                    "data": [
+                        {"movieId": 338564, "title": "Infernal Affairs", "releaseYear": 2002}
+                    ]
+                }
+            if path == "subtitles":
+                return {"success": True, "data": [self._subtitle()]}
+            raise AssertionError(f"unexpected call: {path} {params}")
+
+        provider._http_get_json = stub
+        results = provider.search(
+            {"kind": "movie", "title": "无间道", "year": 2002, "imdb_id": "tt0338564"},
+            [{"alpha3": "eng"}],
+            {"api_key": "test-key"},
+        )
+
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(results), 1)
+        self.assertIn("imdb_id", results[0]["matches"])
+        self.assertIn("title", results[0]["matches"])
+
+    def test_imdb_lookup_rejects_mismatched_returned_imdb_id_and_falls_back_to_alt_title(self):
+        provider = self.mod.SubSourceProvider()
+        calls = []
+
+        def stub(path, params, config):
+            del config
+            calls.append((path, dict(params)))
+            if path == "movies/search" and params["searchType"] == "imdb":
+                return {
+                    "data": [
+                        {
+                            "movieId": 999999,
+                            "title": "Infernal Affairs",
+                            "releaseYear": 2002,
+                            "imdbId": "tt9999999",
+                        }
+                    ]
+                }
+            if path == "movies/search" and params.get("q") == "无间道":
+                return {"data": []}
+            if path == "movies/search" and params.get("q") == "infernal affairs":
+                return {
+                    "data": [
+                        {
+                            "movieId": 338564,
+                            "title": "Infernal Affairs",
+                            "releaseYear": 2002,
+                            "imdbId": "tt0338564",
+                        }
+                    ]
+                }
+            if path == "subtitles":
+                self.assertEqual(params["movieId"], 338564)
+                return {"success": True, "data": [self._subtitle()]}
+            raise AssertionError(f"unexpected call: {path} {params}")
+
+        provider._http_get_json = stub
+        results = provider.search(
+            {
+                "kind": "movie",
+                "title": "无间道",
+                "alternative_titles": ["Infernal Affairs"],
+                "year": 2002,
+                "imdb_id": "tt0338564",
+                "tmdb_id": "10775",
+            },
+            [{"alpha3": "eng"}],
+            {"api_key": "test-key"},
+        )
+
+        self.assertEqual(
+            [params for path, params in calls if path == "movies/search"],
+            [
+                {"searchType": "imdb", "imdb": "tt0338564"},
+                {"searchType": "text", "q": "无间道"},
+                {"searchType": "text", "q": "infernal affairs"},
+            ],
+        )
+        self.assertEqual(len(results), 1)
+        self.assertIn("title", results[0]["matches"])
+        self.assertNotIn("imdb_id", results[0]["matches"])
+
+    def test_episode_alternative_series_fallback_is_bounded_and_stops_on_hit(self):
+        provider = self.mod.SubSourceProvider()
+        calls = []
+
+        def stub(path, params, config):
+            del config
+            calls.append((path, dict(params)))
+            if path == "movies/search":
+                if params.get("q") == "infernal affairs":
+                    return {
+                        "data": [
+                            {"movieId": 4401, "title": "Infernal Affairs", "releaseYear": 2016}
+                        ]
+                    }
+                return {"data": []}
+            if path == "subtitles":
+                return {
+                    "success": True,
+                    "data": [self._subtitle(sub_id=8802, release="Infernal.Affairs.S01E02.1080p")],
+                }
+            raise AssertionError(f"unexpected call: {path} {params}")
+
+        provider._http_get_json = stub
+        results = provider.search(
+            {
+                "kind": "episode",
+                "series": "无间道",
+                "alternative_series": ["無間道", "Infernal Affairs", "Unused Alias", "Extra 4", "Extra 5"],
+                "year": 2016,
+                "season": 1,
+                "episode": 2,
+            },
+            [{"alpha3": "eng"}],
+            {"api_key": "test-key"},
+        )
+
+        search_queries = [params["q"] for path, params in calls if path == "movies/search"]
+        self.assertEqual(search_queries, ["无间道", "infernal affairs"])
+        self.assertEqual(len(results), 1)
+        self.assertIn("series", results[0]["matches"])
+        self.assertIn("season", results[0]["matches"])
+        self.assertIn("episode", results[0]["matches"])
+
+    def test_text_fallback_rejects_wrong_year_and_bounds_queries(self):
+        provider = self.mod.SubSourceProvider()
+        calls = []
+
+        def stub(path, params, config):
+            del config
+            calls.append((path, dict(params)))
+            if path == "movies/search":
+                return {
+                    "data": [
+                        {"movieId": 555, "title": "Infernal Affairs", "releaseYear": 2020}
+                    ]
+                }
+            raise AssertionError(f"unexpected call: {path} {params}")
+
+        provider._http_get_json = stub
+        results = provider.search(
+            {
+                "kind": "movie",
+                "title": "无间道",
+                "alternative_titles": ["Infernal Affairs", "Alias 2", "Alias 3", "Alias 4", "Alias 5"],
+                "year": 2002,
+            },
+            [{"alpha3": "eng"}],
+            {"api_key": "test-key"},
+        )
+
+        self.assertEqual(results, [])
+        self.assertEqual(len(calls), self.mod.MAX_TITLE_SEARCH_QUERIES)
+
+
+class SubSourceHardeningTests(unittest.TestCase):
+    def setUp(self):
+        self.mod = _load_provider_module()
+
+    def test_empty_or_invalid_subtitle_id_guarded(self):
+        video = {"kind": "movie", "title": "Dune", "year": 2021}
+        langs = [{"alpha3": "eng"}]
+        for bad_id in (None, "", "   ", "../etc", "12/34", True):
+            item = {"subtitleId": bad_id, "language": "English", "releaseInfo": ["Dune.2021"]}
+            self.assertIsNone(self.mod._candidate_from_item(video, langs, item))
+        provider = self.mod.SubSourceProvider()
+        for bad_id in (None, "", "../secret", "123?foo=1", False):
+            with self.assertRaises(ValueError):
+                provider.download(
+                    {"provider": "subsource", "subtitle_id": bad_id},
+                    {"alpha3": "eng"},
+                    {"api_key": "k"},
+                )
+
+    def test_string_release_info_parsed_not_iterated_as_chars(self):
+        self.assertEqual(self.mod.parse_release_season_episode("Show.S02E09.1080p"), (2, 9))
+
+    def test_redirect_handler_blocks_off_domain_and_strips_api_key(self):
+        handler = self.mod._SubSourceRedirectHandler()
+        req = self.mod.urllib.request.Request(
+            "https://api.subsource.net/api/v1/subtitles",
+            headers={"X-API-Key": "secret", "Authorization": "Bearer x"},
+        )
+        with self.assertRaises(ValueError):
+            handler.redirect_request(req, None, 302, "Found", {}, "https://evil.example/leak")
+        same_site = handler.redirect_request(req, None, 302, "Found", {}, "https://subsource.net/other")
+        hdrs = {k.lower() for k in same_site.headers} | {k.lower() for k in same_site.unredirected_hdrs}
+        self.assertNotIn("x-api-key", hdrs)
+        self.assertNotIn("authorization", hdrs)
+
+    def test_zip_filters_backslash_hidden_and_forced_and_defer_includes_season(self):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("__MACOSX\\._Show.S01E01.srt", "mac")
+            zf.writestr("dir\\.hidden.srt", "hid")
+            zf.writestr("Show.S01E01.Forced.srt", "forced")
+            zf.writestr("Show.S01E01.srt", "real")
+        self.assertEqual(
+            self.mod._select_zip_member(buf.getvalue(), {"kind": "episode", "season": 1, "episode": 1, "is_pack": True}),
+            "Show.S01E01.srt",
+        )
+        seven_z = b"7z\xbc\xaf\x27\x1c" + b"\x00" * 16
+        res = self.mod._archive_payload(seven_z, {"season": 3, "episode": [4, 5]}, is_zip=False)
+        self.assertEqual(res["season"], 3)
+        self.assertEqual(res["episode"], 4)
 
 
 if __name__ == "__main__":

@@ -162,12 +162,12 @@ class FakeSession:
         self.cookies = FakeCookieJar()
         self.calls = []
 
-    def get(self, url, headers=None, cookies=None, timeout=None, allow_redirects=True):
-        self.calls.append(("GET", url, headers, cookies, timeout, allow_redirects))
+    def get(self, url, headers=None, cookies=None, timeout=None, allow_redirects=True, proxies=None):
+        self.calls.append(("GET", url, headers, cookies, timeout, allow_redirects, proxies))
         return self.responses.pop(0)
 
-    def post(self, url, data=None, headers=None, cookies=None, timeout=None, allow_redirects=True):
-        self.calls.append(("POST", url, data, headers, cookies, timeout, allow_redirects))
+    def post(self, url, data=None, headers=None, cookies=None, timeout=None, allow_redirects=True, proxies=None):
+        self.calls.append(("POST", url, data, headers, cookies, timeout, allow_redirects, proxies))
         return self.responses.pop(0)
 
 
@@ -664,6 +664,163 @@ class TurkceAltyaziSearchTests(unittest.TestCase):
         self.assertEqual(response.status, 200)
         self.assertEqual(len(session.calls), 2)
 
+    def test_flaresolverr_solution_body_is_used_without_direct_retry(self):
+        session = FakeSession(
+            [
+                FakeResponse(
+                    403,
+                    b"<html><title>Just a moment...</title></html>",
+                    {"cf-mitigated": "challenge"},
+                ),
+            ]
+        )
+
+        class FakeCloudscraper:
+            @staticmethod
+            def create_scraper(**kwargs):
+                return session
+
+        self.mod.cloudscraper = FakeCloudscraper
+        provider = self.mod.TurkceAltyaziOrgProvider()
+
+        def fake_post(url, payload, timeout):
+            return {
+                "solution": {
+                    "url": "https://turkcealtyazi.org/find.php?cat=sub&find=1375666",
+                    "status": 200,
+                    "response": "<html>solved by solver</html>",
+                    "cookies": [
+                        {"name": "cf_clearance", "value": "clear", "domain": ".turkcealtyazi.org"}
+                    ],
+                    "userAgent": "Solved UA",
+                }
+            }
+
+        provider._post_flaresolverr = fake_post
+
+        response = provider._http_get(
+            "https://turkcealtyazi.org/find.php?cat=sub&find=1375666",
+            provider._headers({}),
+            {},
+            config={"flaresolverr_url": "http://127.0.0.1:8191/v1"},
+        )
+
+        self.assertEqual(response.status, 200)
+        self.assertEqual(response.body, b"<html>solved by solver</html>")
+        self.assertEqual(
+            response.url,
+            "https://turkcealtyazi.org/find.php?cat=sub&find=1375666",
+        )
+        # The solver already rendered the page: no second direct request is made.
+        self.assertEqual(len(session.calls), 1)
+        # The solved session is still stored for any later direct attempt.
+        self.assertEqual(session.headers["User-Agent"], "Solved UA")
+        self.assertEqual(session.cookies["cf_clearance"]["value"], "clear")
+
+    def test_http_post_sends_form_data_through_flaresolverr(self):
+        session = FakeSession(
+            [
+                FakeResponse(
+                    403,
+                    b"<html><title>Just a moment...</title></html>",
+                    {"cf-mitigated": "challenge"},
+                ),
+            ]
+        )
+
+        class FakeCloudscraper:
+            @staticmethod
+            def create_scraper(**kwargs):
+                return session
+
+        captured = []
+
+        def fake_post(url, payload, timeout):
+            captured.append(payload)
+            return {
+                "solution": {
+                    "status": 200,
+                    "response": "<html>posted</html>",
+                    "cookies": [],
+                    "userAgent": "Solved UA",
+                }
+            }
+
+        self.mod.cloudscraper = FakeCloudscraper
+        provider = self.mod.TurkceAltyaziOrgProvider()
+        provider._post_flaresolverr = fake_post
+
+        response = provider._http_post(
+            "https://turkcealtyazi.org/ind",
+            {"idid": "11", "altid": "22"},
+            provider._headers({}),
+            {},
+            config={"flaresolverr_url": "http://127.0.0.1:8191/v1"},
+        )
+
+        self.assertEqual(captured[0]["cmd"], "request.post")
+        self.assertEqual(captured[0]["url"], "https://turkcealtyazi.org/ind")
+        self.assertEqual(captured[0]["postData"], "idid=11&altid=22")
+        self.assertEqual(response.body, b"<html>posted</html>")
+        # The challenged direct POST is the only direct request; the solved
+        # body comes straight from the solver.
+        self.assertEqual(len(session.calls), 1)
+
+    def test_send_routes_requests_through_configured_proxy(self):
+        session = FakeSession([FakeResponse(200, b"<html>ok</html>")])
+
+        class FakeCloudscraper:
+            @staticmethod
+            def create_scraper(**kwargs):
+                return session
+
+        self.mod.cloudscraper = FakeCloudscraper
+        provider = self.mod.TurkceAltyaziOrgProvider()
+
+        provider._http_get(
+            "https://turkcealtyazi.org/find.php?cat=sub&find=1375666",
+            provider._headers({}),
+            {},
+            config={"proxy_url": "http://127.0.0.1:8888"},
+        )
+
+        proxies = session.calls[0][6]
+        self.assertEqual(
+            proxies,
+            {"http": "http://127.0.0.1:8888", "https": "http://127.0.0.1:8888"},
+        )
+
+    def test_send_without_proxy_passes_none(self):
+        session = FakeSession([FakeResponse(200, b"<html>ok</html>")])
+
+        class FakeCloudscraper:
+            @staticmethod
+            def create_scraper(**kwargs):
+                return session
+
+        self.mod.cloudscraper = FakeCloudscraper
+        provider = self.mod.TurkceAltyaziOrgProvider()
+
+        provider._http_get(
+            "https://turkcealtyazi.org/find.php?cat=sub&find=1375666",
+            provider._headers({}),
+            {},
+            config={},
+        )
+
+        self.assertIsNone(session.calls[0][6])
+
+    def test_invalid_proxy_scheme_is_rejected(self):
+        provider = self.mod.TurkceAltyaziOrgProvider()
+
+        with self.assertRaises(ValueError):
+            provider._http_get(
+                "https://turkcealtyazi.org/find.php?cat=sub&find=1375666",
+                provider._headers({}),
+                {},
+                config={"proxy_url": "socks5://127.0.0.1:1080"},
+            )
+
 
 class TurkceAltyaziDownloadTests(unittest.TestCase):
     def setUp(self):
@@ -1034,6 +1191,93 @@ class TurkceAltyaziDownloadTests(unittest.TestCase):
         # download() needs episode (and season) for host-side member selection.
         self.assertEqual(results[0]["provider_payload"]["season"], 1)
         self.assertEqual(results[0]["provider_payload"]["episode"], 2)
+
+    def test_security_allowlist_flaresolverr_7z_forced_empty_link_and_session_close(self):
+        import urllib.error
+        from unittest.mock import patch
+
+        provider = self.mod.TurkceAltyaziOrgProvider()
+        for bad in ("file:///etc/passwd", "http://turkcealtyazi.org/mov/1", "https://evil.example/steal"):
+            with self.assertRaises(ValueError):
+                provider.download({"page_url": bad}, {"alpha3": "tur"}, {"cookies": "cf_clearance=secret"})
+
+        # Empty href in search row must be dropped instead of resolving to BASE_URL.
+        empty_link_html = b"""
+        <div class="altsonsez2">
+          <div class="alisim"><a href="">Empty</a></div>
+          <div class="aldil"><span class="flagtr"></span></div>
+          <div class="ripdiv"><span class="rps r12"></span></div>
+        </div>
+        """
+        self.assertEqual(self.mod.parse_search_page(empty_link_html, {"kind": "movie"}), [])
+
+        # Replaced session is closed when user_agent changes.
+        closed = []
+        provider._session = type("S", (), {"close": lambda self: closed.append(True)})()
+        provider._headers({"user_agent": "NewUA/2.0"})
+        self.assertEqual(closed, [True])
+
+        # FlareSolverr rejects file:// scheme, closes HTTPError, rejects non-dict JSON, and caps reads.
+        with self.assertRaises(PermissionError):
+            provider._post_flaresolverr("file:///etc/passwd", {}, 5)
+
+        fs_closed = []
+
+        class FakeFP(io.BytesIO):
+            def close(self):
+                fs_closed.append(True)
+                super().close()
+
+        fs_err = urllib.error.HTTPError("http://127.0.0.1:8191/v1", 502, "Bad Gateway", {}, FakeFP(b""))
+
+        class ErrOpener:
+            def open(self, req, timeout=5):
+                del req, timeout
+                raise fs_err
+
+        with patch.object(self.mod.urllib.request, "build_opener", return_value=ErrOpener()):
+            with self.assertRaises(PermissionError):
+                provider._post_flaresolverr("http://127.0.0.1:8191/v1", {}, 5)
+        self.assertTrue(fs_closed)
+
+        class ListJsonOpener:
+            def open(self, req, timeout=5):
+                del req, timeout
+                return io.BytesIO(b"[]")
+
+        with patch.object(self.mod.urllib.request, "build_opener", return_value=ListJsonOpener()):
+            with self.assertRaises(PermissionError):
+                provider._post_flaresolverr("http://127.0.0.1:8191/v1", {}, 5)
+
+        # Redirect off turkcealtyazi.org is blocked before following.
+        redir_session = FakeSession(
+            [FakeResponse(302, b"", {"Location": "https://evil.example/leak"}, "https://turkcealtyazi.org/mov/1")]
+        )
+        provider._session = redir_session
+        with self.assertRaises(ValueError):
+            provider._send("GET", "https://turkcealtyazi.org/mov/1", {}, {"cf_clearance": "s"}, None, 5, True)
+
+        # 7z archive passthrough.
+        seven_z = b"7z\xbc\xaf\x27\x1c" + b"\x00" * 32
+        p7 = self._provider_with_archive(seven_z)
+        res7 = p7.download(
+            {"page_url": "https://turkcealtyazi.org/serie/201/pack.html", "season": 1, "episode": 4},
+            {"alpha3": "tur"},
+            {},
+        )
+        self.assertEqual(base64.b64decode(res7["archive_b64"]), seven_z)
+        self.assertEqual(res7["episode"], 4)
+
+        # Forced member is excluded before pinning.
+        forced_pack = _zip_with(["Show.S01E02.forced.tr.srt", "Show.S01E03.srt"])
+        pf = self._provider_with_archive(forced_pack)
+        resf = pf.download(
+            {"page_url": "https://turkcealtyazi.org/serie/201/pack.html", "season": 1, "episode": 2},
+            {"alpha3": "tur"},
+            {},
+        )
+        self.assertNotIn("member", resf)
+        self.assertEqual(resf["episode"], 2)
 
 
 if __name__ == "__main__":

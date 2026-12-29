@@ -19,6 +19,7 @@ from ua_generator.options import Options
 PROVIDER_ID = "kitsunekko"
 BASE_URL = "https://kitsunekko.net"
 HTTP_TIMEOUT_SECONDS = 30
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 HTTP_RETRIES = 2
 MAX_DIRECTORIES_PER_LANGUAGE = 5
 SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".vtt")
@@ -160,6 +161,33 @@ def compute_score(video, candidate, directory_score):
     return directory_score
 
 
+def _require_kitsunekko_url(url):
+    try:
+        parts = urllib.parse.urlsplit(str(url or ""))
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError("kitsunekko URL must use https://kitsunekko.net") from exc
+    host = (parts.hostname or "").lower()
+    if (
+        parts.scheme.lower() != "https"
+        or port not in (None, 443)
+        or parts.username is not None
+        or parts.password is not None
+        or not (host == "kitsunekko.net" or host.endswith(".kitsunekko.net"))
+    ):
+        raise ValueError("kitsunekko URL must use https://kitsunekko.net")
+    return str(url)
+
+
+class _KitsunekkoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follow HTTPS redirects only within kitsunekko.net."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        _require_kitsunekko_url(resolved)
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
 class KitsunekkoProvider:
     def __init__(self):
         self._user_agent = ua_generator.generate(
@@ -168,8 +196,10 @@ class KitsunekkoProvider:
             browser=("firefox", "chrome"),
             options=Options(latest_versions=True),
         ).text
+        self._opener = urllib.request.build_opener(_KitsunekkoRedirectHandler())
 
     def _http_get(self, url, timeout=HTTP_TIMEOUT_SECONDS, referer=None):
+        url = _require_kitsunekko_url(url)
         headers = {
             "User-Agent": self._user_agent,
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -180,8 +210,11 @@ class KitsunekkoProvider:
         request = urllib.request.Request(url, headers=headers)
         for attempt in range(HTTP_RETRIES + 1):
             try:
-                with urllib.request.urlopen(request, timeout=timeout) as response:
-                    return response.read()
+                with self._opener.open(request, timeout=timeout) as response:
+                    data = response.read(MAX_RESPONSE_BYTES + 1)
+                if len(data) > MAX_RESPONSE_BYTES:
+                    raise ValueError(f"kitsunekko response exceeded {MAX_RESPONSE_BYTES} bytes")
+                return data
             except urllib.error.HTTPError:
                 raise
             except (TimeoutError, socket.timeout, urllib.error.URLError):
@@ -271,7 +304,12 @@ class KitsunekkoProvider:
         if not url:
             raise ValueError("kitsunekko download requires url")
         body = self._http_get(url)
-        if payload.get("archive_format") == "zip" or zipfile.is_zipfile(io.BytesIO(body or b"")):
+        if not body or not body.strip():
+            raise ValueError("kitsunekko download returned an empty body")
+        head = body.lstrip(b"\xef\xbb\xbf \t\r\n")[:1024].lower()
+        if head.startswith((b"<!doctype html", b"<html", b"<head", b"<body")) or b"<html" in head[:256]:
+            raise ValueError("kitsunekko download returned an HTML error page")
+        if zipfile.is_zipfile(io.BytesIO(body)):
             # Host-side extraction (Provider Hub v1.1+): list the zip cheaply with stdlib
             # zipfile, pick the member, and hand the raw archive bytes back to the host,
             # which extracts that member and detects the encoding.
@@ -281,6 +319,14 @@ class KitsunekkoProvider:
                 "archive_sha256": _hashlib.sha256(body).hexdigest(),
                 "member": member,
             }
+        if body.startswith((b"Rar!\x1a\x07\x00", b"Rar!\x1a\x07\x01\x00", b"7z\xbc\xaf\x27\x1c")):
+            return {
+                "archive_b64": _base64.b64encode(body).decode("ascii"),
+                "archive_sha256": _hashlib.sha256(body).hexdigest(),
+                "episode": payload.get("episode"),
+            }
+        if payload.get("archive_format") == "zip":
+            raise ValueError("kitsunekko download expected a ZIP archive")
         return _content_payload(body, fmt)
 
 
@@ -310,12 +356,38 @@ def _directory_score(video, title):
     return 0
 
 
+_EP_TOKEN_RE = re.compile(r"s\d{1,2}e\d{1,3}|e\d{1,3}|ep\d{1,3}")
+
+
 def _select_zip_member(body, episode):
     with zipfile.ZipFile(io.BytesIO(body)) as archive:
-        names = [name for name in archive.namelist() if name.lower().endswith(SUBTITLE_EXTENSIONS)]
+        names = []
+        for name in archive.namelist():
+            if name.endswith(("/", "\\")) or not name.lower().endswith(SUBTITLE_EXTENSIONS):
+                continue
+            parts = [part for part in name.replace("\\", "/").split("/") if part]
+            if not parts or any(part.startswith(".") or part.lower() == "__macosx" for part in parts):
+                continue
+            if "forced" in _tokens(parts[-1].rsplit(".", 1)[0]):
+                continue
+            names.append(name)
     if not names:
         raise ValueError("kitsunekko archive contained no subtitle files")
-    names.sort(key=lambda name: _archive_sort_key(name, episode))
+    try:
+        episode_number = int(episode)
+    except (TypeError, ValueError):
+        episode_number = None
+    if episode_number is not None:
+        matched = [name for name in names if _episode_in_text(_normalize(name), episode_number)]
+        if matched:
+            names = matched
+        elif len(names) > 1 or any(
+            (tok.isdigit() and len(tok) <= 3) or _EP_TOKEN_RE.fullmatch(tok)
+            for name in names
+            for tok in _tokens(name.replace("\\", "/").rsplit("/", 1)[-1].rsplit(".", 1)[0])
+        ):
+            raise ValueError(f"kitsunekko archive contained no subtitle for episode {episode_number}")
+    names.sort(key=lambda name: _archive_sort_key(name, episode_number))
     return names[0]
 
 

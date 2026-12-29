@@ -1397,7 +1397,7 @@ class HDBitsDownloadTests(unittest.TestCase):
 
     def test_download_returns_rar_archive_for_host_extraction(self):
         provider = self.mod.HDBitsProvider()
-        raw_archive = b"rar bytes"
+        raw_archive = b"Rar!\x1a\x07\x00rar bytes"
         provider._http_get = lambda url, timeout=15: raw_archive
 
         result = provider.download(
@@ -1414,3 +1414,79 @@ class HDBitsDownloadTests(unittest.TestCase):
         )
 
         self.assertEqual(base64.b64decode(result["archive_b64"]), raw_archive)
+
+    def test_archive_detection_requires_magic_bytes_and_supports_7z(self):
+        provider = self.mod.HDBitsProvider()
+        provider._http_get = lambda url, timeout=15: SRT_BODY
+        plain = provider.download(
+            {"provider": "hdbits", "subtitle_id": 604, "filename": "Chernobyl.S01.zip"},
+            {"alpha3": "eng"},
+            {"username": "user", "passkey": "secret"},
+        )
+        self.assertIn("content_b64", plain)
+        self.assertNotIn("archive_b64", plain)
+
+        raw_7z = b"7z\xbc\xaf\x27\x1c" + b"\x00" * 16
+        provider._http_get = lambda url, timeout=15: raw_7z
+        seven = provider.download(
+            {"provider": "hdbits", "subtitle_id": 605, "filename": "Chernobyl.S01.7z"},
+            {"alpha3": "eng"},
+            {"username": "user", "passkey": "secret"},
+        )
+        self.assertEqual(base64.b64decode(seven["archive_b64"]), raw_7z)
+
+    def test_bih_removed_none_id_skipped_forced_excluded_and_redirect_guarded(self):
+        import urllib.request
+        from unittest import mock
+
+        manifest = json.loads((PROVIDER_DIR / "provider.json").read_text(encoding="utf-8"))
+        self.assertNotIn("bih", manifest["languages"])
+        self.assertNotIn("bih", self.mod.HDBITS_LANGUAGES)
+
+        rows = self.mod.parse_subtitles(
+            [{"filename": "Dune.2021.en.srt", "id": None, "language": "uk", "title": "Dune"}],
+            requested_alpha3=[{"alpha3": "eng"}],
+            video=MOVIE_VIDEO,
+            base_matches=["imdb_id"],
+        )
+        self.assertEqual(rows, [])
+
+        provider = self.mod.HDBitsProvider()
+        for payload, members in (
+            ({"season": 1, "episode": 1}, ["Show.S01E01.en.forced.srt"]),
+            ({}, ["Subs/Forced/Movie.2021.en.srt"]),
+        ):
+            self.assertEqual(
+                provider.select_archive_member(payload, {"alpha3": "eng", "forced": False}, members, {}),
+                {"decision": "reject"},
+            )
+
+        guard = self.mod._HDBitsRedirectGuard()
+        req = urllib.request.Request("https://hdbits.org/getdox.php?id=1&passkey=secret")
+        with self.assertRaises(ValueError):
+            guard.redirect_request(req, None, 302, "Found", {}, "https://evil.example/steal")
+        with self.assertRaises(ValueError):
+            guard.redirect_request(req, None, 302, "Found", {}, "http://hdbits.org/plain")
+
+        class _BigResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, size=-1):
+                return b"x" * (size if size > 0 else 200)
+
+        orig_limit = self.mod.MAX_DOWNLOAD_BYTES
+        self.mod.MAX_DOWNLOAD_BYTES = 32
+        try:
+            with mock.patch.object(
+                self.mod.urllib.request,
+                "build_opener",
+                return_value=mock.Mock(open=mock.Mock(return_value=_BigResp())),
+            ):
+                with self.assertRaisesRegex(ValueError, "size limit"):
+                    provider._http_get("https://hdbits.org/getdox.php?id=1&passkey=secret")
+        finally:
+            self.mod.MAX_DOWNLOAD_BYTES = orig_limit

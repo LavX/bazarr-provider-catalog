@@ -304,6 +304,28 @@ class ShooterProviderTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "provider"):
             provider.download({"provider": "other", "schema": 1, "download_url": "https://example.test/a.srt"}, {}, {})
 
+    def test_url_allowlist_redirect_guard_multi_episode_and_utf16le_normalization(self):
+        client = self.module.ShooterHttpClient()
+        for bad in ("file:///etc/passwd", "https://evil.example/a.srt", "http://127.0.0.1/a.srt"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    client.get(bad)
+        guard = self.module._ShooterRedirectGuard()
+        req = self.module.request.Request("https://www.shooter.cn/download/a.srt")
+        with self.assertRaises(ValueError):
+            guard.redirect_request(req, None, 302, "Found", {}, "https://evil.example/x.srt")
+
+        # Multi-episode list [1, 2] must not crash _video_name
+        name = self.module._video_name({"kind": "episode", "series": "Show", "season": 1, "episode": [1, 2]})
+        self.assertEqual(name, "Show.S01E01.mkv")
+
+        # UTF-16LE CJK char U+4E0D contains byte 0x0d (0x0d 0x4e); must not be corrupted
+        utf16_text = "1\r\n00:00:01,000 --> 00:00:02,000\r\n不可思议\r\n"
+        raw_utf16 = b"\xff\xfe" + utf16_text.encode("utf-16-le")
+        self.assertIn(b"\x0d\x4e", raw_utf16)
+        normalized = self.module._normalize_line_endings(raw_utf16)
+        self.assertEqual(normalized.decode("utf-16"), "1\n00:00:01,000 --> 00:00:02,000\n不可思议\n")
+
 
 if __name__ == "__main__":
     unittest.main()

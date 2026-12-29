@@ -5,7 +5,9 @@ import hashlib
 import io
 import os
 import re
+import stat
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -18,10 +20,29 @@ PROVIDER_ID = "subtitlestar"
 BASE_URL = "https://subtitlestar.com"
 DOWNLOAD_BASE_URL = "https://dl2.subtitlestar.com/dlsub"
 HTTP_TIMEOUT_SECONDS = 15
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024
+MAX_MULTIPART_BYTES = 16 * 1024 * 1024
 SUPPORTED_ALPHA3 = "fas"
 SUPPORTED_ALPHA2 = "fa"
 MAX_CANDIDATES_PER_QUERY = 8
 SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".sub", ".vtt")
+_RAR4_MAGIC = b"Rar!\x1a\x07\x00"
+_RAR5_MAGIC = b"Rar!\x1a\x07\x01\x00"
+_SEVEN_ZIP_MAGIC = b"7z\xbc\xaf\x27\x1c"
+_NON_POST_SLUGS = frozenset({
+    "top",
+    "about",
+    "contact",
+    "faq",
+    "privacy",
+    "terms",
+    "dmca",
+    "login",
+    "register",
+    "search",
+    "تماس-با-ما",
+    "درباره-ما",
+})
 
 
 def _coerce_text(value):
@@ -77,29 +98,105 @@ def _strip_tags(fragment):
     return _WHITESPACE_RE.sub(" ", text).strip()
 
 
-_SEARCH_RESULT_RE = re.compile(
-    r"""<a[^>]+href=["'](https://subtitlestar\.com/persian-subtitles-[^"']+)["'][^>]*>"""
-    r"""[^<]*<img[^>]+alt=["']([^"']*)["']""",
-    re.IGNORECASE | re.DOTALL,
-)
+def _is_post_detail_url(href, inside_heading=False):
+    if not href:
+        return False
+    try:
+        parsed = urllib.parse.urlsplit(href)
+    except ValueError:
+        return False
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme.lower() != "https" or host not in {"subtitlestar.com", "www.subtitlestar.com"}:
+        return False
+    if parsed.query or parsed.fragment:
+        return False
+    segments = [seg for seg in parsed.path.split("/") if seg]
+    if len(segments) != 1:
+        return False
+    slug = urllib.parse.unquote(segments[0]).strip().lower()
+    if not slug or slug in _NON_POST_SLUGS:
+        return False
+    if inside_heading:
+        return True
+    return slug.startswith("persian-subtitles-") or "زیرنویس" in slug
 
-_SEARCH_RESULT_ALT_RE = re.compile(
-    r"""<a[^>]+href=["'](https://subtitlestar\.com/persian-subtitles-[^"']+)["'][^>]*>"""
-    r'\s*<h2[^>]*>([^<]+)</h2>',
-    re.IGNORECASE | re.DOTALL,
-)
+
+class _SearchResultParser(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.items = []
+        self._in_h2 = False
+        self._a_href = None
+        self._a_title = ""
+        self._a_in_h2 = False
+        self._a_text = []
+        self._h2_in_a = False
+        self._h2_text = []
+        self._img_alt = None
+
+    def handle_starttag(self, tag, attrs):
+        lower = tag.lower()
+        attrs_map = {k.lower(): (v or "") for k, v in attrs}
+        if lower == "h2":
+            self._in_h2 = True
+            if self._a_href is not None:
+                self._h2_in_a = True
+                self._h2_text = []
+        elif lower == "a":
+            href = attrs_map.get("href", "").strip()
+            if href.startswith("/"):
+                href = urllib.parse.urljoin(BASE_URL, href)
+            if _is_post_detail_url(href, inside_heading=self._in_h2):
+                self._a_href = href
+                self._a_title = attrs_map.get("title", "").strip()
+                self._a_in_h2 = self._in_h2
+                self._a_text = []
+                self._h2_in_a = False
+                self._h2_text = []
+                self._img_alt = None
+        elif lower == "img" and self._a_href is not None and self._img_alt is None:
+            if "alt" in attrs_map:
+                self._img_alt = attrs_map["alt"]
+
+    def handle_data(self, data):
+        if self._a_href is not None:
+            self._a_text.append(data)
+            if self._h2_in_a:
+                self._h2_text.append(data)
+
+    def handle_endtag(self, tag):
+        lower = tag.lower()
+        if lower == "h2":
+            self._in_h2 = False
+            self._h2_in_a = False
+        elif lower == "a" and self._a_href is not None:
+            title = None
+            if self._a_in_h2:
+                title = _WHITESPACE_RE.sub(" ", "".join(self._a_text)).strip() or self._a_title
+            elif self._img_alt is not None:
+                title = self._img_alt
+            elif self._h2_text:
+                title = _WHITESPACE_RE.sub(" ", "".join(self._h2_text)).strip()
+            if title is not None:
+                self.items.append((self._a_href, title))
+            self._a_href = None
+            self._a_title = ""
+            self._a_in_h2 = False
+            self._a_text = []
+            self._h2_in_a = False
+            self._h2_text = []
+            self._img_alt = None
 
 
 def parse_search_results(html_bytes):
     if not html_bytes:
         return []
     text = html_bytes.decode("utf-8", errors="replace")
+    parser = _SearchResultParser()
+    parser.feed(text)
     results = []
     seen = set()
-    
-    for match in _SEARCH_RESULT_RE.finditer(text):
-        url = match.group(1)
-        title = match.group(2)
+    for url, title in parser.items:
         if url in seen:
             continue
         seen.add(url)
@@ -107,18 +204,6 @@ def parse_search_results(html_bytes):
             "detail_url": url,
             "title": title,
         })
-    
-    for match in _SEARCH_RESULT_ALT_RE.finditer(text):
-        url = match.group(1)
-        title = _strip_tags(match.group(2))
-        if url in seen:
-            continue
-        seen.add(url)
-        results.append({
-            "detail_url": url,
-            "title": title,
-        })
-    
     return results
 
 
@@ -127,8 +212,7 @@ _IMDB_RE = re.compile(r'imdb\.com/title/(tt\d+)', re.IGNORECASE)
 _ICON_YEARS_RE = re.compile(r"icon-years", re.IGNORECASE | re.ASCII)
 _ANCHOR_YEAR_RE = re.compile(r"<a\b[^<>]*>(\d{4})</a>", re.IGNORECASE)
 _QUALITY_RE = re.compile(r'<b>کیفیت\s*:</b>([^<]+)</span>', re.IGNORECASE | re.DOTALL)
-_DOWNLOAD_EXTENSIONS = (".zip", ".srt", ".ass", ".ssa", ".sub", ".vtt")
-_UNSUPPORTED_ARCHIVE_EXTENSIONS = (".rar", ".7z")
+_DOWNLOAD_EXTENSIONS = (".zip", ".rar", ".7z", ".srt", ".ass", ".ssa", ".sub", ".vtt")
 
 
 class _DownloadLinkParser(HTMLParser):
@@ -154,11 +238,7 @@ def _is_download_href(href, attrs):
     lowered = href.lower()
     parsed = urllib.parse.urlparse(lowered)
     path = parsed.path.lower()
-    if (
-        "trailer" in lowered
-        or path.endswith((".mp4", ".mkv"))
-        or path.endswith(_UNSUPPORTED_ARCHIVE_EXTENSIONS)
-    ):
+    if "trailer" in lowered or path.endswith((".mp4", ".mkv")):
         return False
 
     host = parsed.netloc.lower()
@@ -490,8 +570,19 @@ def _has_required_match(video, matches, candidate_title=None):
 
 def _is_archive_sidecar(name):
     path = (name or "").replace("\\", "/")
+    if path.endswith("/"):
+        return True
     parts = [part for part in path.split("/") if part]
-    return "__MACOSX" in parts or os.path.basename(path).startswith("._")
+    return "__MACOSX" in parts or os.path.basename(path).startswith(".")
+
+
+def _is_forced_member(name):
+    path = (name or "").replace("\\", "/")
+    parts = [part for part in path.split("/") if part]
+    if any(part.lower() == "forced" for part in parts[:-1]):
+        return True
+    stem = os.path.splitext(os.path.basename(path))[0]
+    return "forced" in _normalize(stem).split()
 
 
 def _is_paired_vobsub_sub(name, names):
@@ -506,16 +597,18 @@ def _is_paired_vobsub_sub(name, names):
     return idx_path in normalized_names
 
 
-def select_subtitle_file(names, video):
-    return select_subtitle_files(names, video)[0]
+def select_subtitle_file(names, video, forced=False):
+    return select_subtitle_files(names, video, forced=forced)[0]
 
 
-def select_subtitle_files(names, video):
+def select_subtitle_files(names, video, forced=False):
     candidates = [
         name
         for name in names
-        if _subtitle_extension(name) and not _is_archive_sidecar(name)
+        if _subtitle_extension(name)
+        and not _is_archive_sidecar(name)
         and not _is_paired_vobsub_sub(name, names)
+        and (forced or not _is_forced_member(name))
     ]
     if not candidates:
         raise ValueError("subtitlestar archive contains no supported subtitle files")
@@ -630,15 +723,40 @@ def _subtitle_extension(name):
     return None
 
 
+def _non_negative_int(value):
+    if isinstance(value, bool):
+        return None
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed >= 0 else None
+
+
 def extract_download(body, filename="", video=None):
     if not body:
         return _content_payload(b"", _format_from_filename(filename), empty=True)
+
+    video = video or {}
+    if body.startswith((_RAR4_MAGIC, _RAR5_MAGIC, _SEVEN_ZIP_MAGIC)):
+        payload = {
+            "archive_b64": base64.b64encode(body).decode("ascii"),
+            "archive_sha256": hashlib.sha256(body).hexdigest(),
+            "empty": False,
+        }
+        season = _non_negative_int(video.get("season"))
+        episode = _non_negative_int(video.get("episode"))
+        if season is not None:
+            payload["season"] = season
+        if episode is not None:
+            payload["episode"] = episode
+        return payload
 
     stream = io.BytesIO(body)
     if zipfile.is_zipfile(stream):
         with zipfile.ZipFile(stream) as archive:
             names = archive.namelist()
-            selected = select_subtitle_files(names, video or {})
+            selected = select_subtitle_files(names, video)
             if len(selected) > 1:
                 # A multipart subtitle (CD1/CD2 ...) cannot survive the single-member
                 # host contract: pinning one member would silently drop the other discs.
@@ -648,7 +766,22 @@ def extract_download(body, filename="", video=None):
                     _subtitle_extension(selected[0])
                     or _format_from_filename(selected[0])
                 )
-                content = b"\n\n".join(archive.read(name) for name in selected)
+                infos = [archive.getinfo(name) for name in selected]
+                if any(stat.S_ISLNK(info.external_attr >> 16) for info in infos):
+                    raise ValueError("subtitlestar archive contains a symlink member")
+                if sum(info.file_size for info in infos) > MAX_MULTIPART_BYTES:
+                    raise ValueError("subtitlestar multipart archive exceeds size limit")
+                parts = []
+                total_bytes = 0
+                for info in infos:
+                    limit = MAX_MULTIPART_BYTES - total_bytes
+                    with archive.open(info) as member_fp:
+                        chunk = member_fp.read(limit + 1)
+                    total_bytes += len(chunk)
+                    if total_bytes > MAX_MULTIPART_BYTES:
+                        raise ValueError("subtitlestar multipart archive exceeds size limit")
+                    parts.append(chunk)
+                content = b"\n\n".join(parts)
                 if not content:
                     return _content_payload(b"", subtitle_format, empty=True)
                 return _content_payload(content, subtitle_format)
@@ -665,10 +798,10 @@ def extract_download(body, filename="", video=None):
 
     filename_path = urllib.parse.urlparse(filename or "").path.lower()
     subtitle_format = _subtitle_extension(filename)
-    if filename_path.endswith(".zip") or not subtitle_format or _looks_like_html(body):
+    if filename_path.endswith((".zip", ".rar", ".7z")) or not subtitle_format or _looks_like_html(body):
         raise ValueError("subtitlestar download did not return a subtitle payload")
-    if (video or {}).get("kind") == "episode":
-        select_subtitle_files([filename_path or filename], video or {})
+    if video.get("kind") == "episode":
+        select_subtitle_files([filename_path or filename], video)
     return _content_payload(body, subtitle_format)
 
 
@@ -730,9 +863,9 @@ def _requested_persian_language(languages):
 
 
 def _sleep(config):
-    delay_ms = (config or {}).get("request_delay_ms", 0) or 0
+    delay_ms = _non_negative_int((config or {}).get("request_delay_ms", 0)) or 0
     if delay_ms > 0:
-        time.sleep(min(int(delay_ms), 5000) / 1000.0)
+        time.sleep(min(delay_ms, 5000) / 1000.0)
 
 
 def _filename_from_headers(headers):
@@ -761,6 +894,33 @@ def _candidate_scoring_title(video, candidate_title, details):
     return scoring_title
 
 
+def _require_subtitlestar_url(url):
+    try:
+        parts = urllib.parse.urlsplit(str(url or ""))
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError("subtitlestar URL must use https://subtitlestar.com") from exc
+    host = (parts.hostname or "").lower()
+    if (
+        parts.scheme.lower() != "https"
+        or port not in (None, 443)
+        or parts.username is not None
+        or parts.password is not None
+        or not (host == "subtitlestar.com" or host.endswith(".subtitlestar.com"))
+    ):
+        raise ValueError("subtitlestar URL must use https://subtitlestar.com")
+    return str(url)
+
+
+class _SubtitlestarRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follow HTTPS redirects only within subtitlestar.com."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        _require_subtitlestar_url(resolved)
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
 class SubtitlestarProvider:
     def __init__(self):
         self._user_agent = ua_generator.generate(
@@ -769,8 +929,10 @@ class SubtitlestarProvider:
             browser=("firefox", "chrome"),
             options=Options(latest_versions=True),
         ).text
+        self._opener = urllib.request.build_opener(_SubtitlestarRedirectHandler())
 
     def _http_get(self, url, timeout=HTTP_TIMEOUT_SECONDS):
+        url = _require_subtitlestar_url(url)
         request = urllib.request.Request(
             url,
             headers={
@@ -778,8 +940,11 @@ class SubtitlestarProvider:
                 "Accept-Language": "fa,en;q=0.8",
             },
         )
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            return response.read()
+        with self._opener.open(request, timeout=timeout) as response:
+            data = response.read(MAX_RESPONSE_BYTES + 1)
+        if len(data) > MAX_RESPONSE_BYTES:
+            raise ValueError("subtitlestar response exceeded size limit")
+        return data
 
     def search(self, video, languages, config):
         config = dict(config or {})
@@ -806,6 +971,9 @@ class SubtitlestarProvider:
                 _sleep(config)
                 try:
                     detail_body = self._http_get(candidate["detail_url"])
+                except urllib.error.HTTPError as exc:
+                    exc.close()
+                    continue
                 except Exception:
                     continue
                 

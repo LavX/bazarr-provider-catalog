@@ -275,6 +275,7 @@ class SubvaultProviderSearchTests(unittest.TestCase):
                 "series_tvdb_id": 81189,
                 "season": 1,
                 "episode": 1,
+                "title": "Pilot",
                 "release_group": "0TV",
             },
             [{"alpha3": "eng", "alpha2": "en", "hi": False, "forced": False}],
@@ -291,10 +292,11 @@ class SubvaultProviderSearchTests(unittest.TestCase):
         self.assertEqual(first["provider"], "gestdown")
         self.assertEqual(first["id"], "gestdown-69cf7d79-052c-4f12-a57d-995d77de43ad-eng")
         self.assertEqual(first["language"]["alpha3"], "eng")
+        self.assertIn("title", first["matches"])
         self.assertIn("series", first["matches"])
         self.assertIn("season", first["matches"])
         self.assertIn("episode", first["matches"])
-        self.assertIn("tvdb_id", first["matches"])
+        self.assertNotIn("tvdb_id", first["matches"])
         self.assertIn("release_group", first["matches"])
         self.assertFalse(first["hash_verifiable"])
         self.assertTrue(first["hearing_impaired_verifiable"])
@@ -368,6 +370,7 @@ class SubvaultProviderSearchTests(unittest.TestCase):
                 "series_tvdb_id": 81189,
                 "season": 1,
                 "episode": 1,
+                "title": "Pilot",
                 "release_group": "0TV",
             },
             [{"alpha3": "eng", "alpha2": "en"}],
@@ -435,6 +438,7 @@ class SubvaultProviderSearchTests(unittest.TestCase):
                     "year": 2008,
                     "season": 1,
                     "episode": 1,
+                    "title": "Pilot",
                     "release_group": "0TV",
                 },
                 [{"alpha3": "eng", "alpha2": "en"}],
@@ -1011,6 +1015,236 @@ class GestdownReleaseFormattingTests(unittest.TestCase):
             provider._http_get("https://api.subvault.tv/shows/external/tvdb/81189")
 
         self.assertEqual(seen, ["BazarrProviderHub/1.0"])
+
+    def test_search_skips_forced_requests_and_always_emits_forced_false(self):
+        provider = self.mod.SubvaultProvider()
+        calls = []
+
+        def get_json(url, timeout=30):
+            calls.append(url)
+            if url == "https://api.subvault.tv/shows/external/tvdb/81189":
+                return SHOW_LOOKUP
+            if url == (
+                "https://api.subvault.tv/subtitles/get/"
+                "31ffb6ce-c000-4079-8912-b3f72057baed/1/1/English"
+            ):
+                return SUBTITLES_ENGLISH
+            raise AssertionError(f"unexpected URL: {url}")
+
+        provider._http_get = get_json
+        video = {
+            "kind": "episode",
+            "series": "Breaking Bad",
+            "series_tvdb_id": 81189,
+            "season": 1,
+            "episode": 1,
+        }
+        self.assertEqual(
+            provider.search(video, [{"alpha3": "eng", "forced": True}], {"locked_retry_delay_ms": 0}),
+            [],
+        )
+        self.assertEqual(calls, [])
+
+        results = provider.search(
+            video,
+            [{"alpha3": "eng", "forced": True}, {"alpha3": "eng", "forced": False}],
+            {"locked_retry_delay_ms": 0},
+        )
+        self.assertTrue(results)
+        self.assertTrue(all(item["language"]["forced"] is False for item in results))
+
+    def test_search_closes_404_http_errors(self):
+        provider = self.mod.SubvaultProvider()
+        show_404 = urllib.error.HTTPError(
+            "https://api.subvault.tv/shows/external/tvdb/81189",
+            404,
+            "Not Found",
+            hdrs=None,
+            fp=io.BytesIO(b""),
+        )
+        provider._http_get = lambda url, timeout=30: (_ for _ in ()).throw(show_404)
+        video = {
+            "kind": "episode",
+            "series": "Breaking Bad",
+            "series_tvdb_id": 81189,
+            "season": 1,
+            "episode": 1,
+        }
+        self.assertEqual(provider.search(video, [{"alpha3": "eng"}], {"locked_retry_delay_ms": 0}), [])
+        self.assertTrue(show_404.fp.closed)
+
+        sub_404 = urllib.error.HTTPError(
+            "https://api.subvault.tv/subtitles/get/31ffb6ce-c000-4079-8912-b3f72057baed/1/1/English",
+            404,
+            "Not Found",
+            hdrs=None,
+            fp=io.BytesIO(b""),
+        )
+
+        def show_then_404(url, timeout=30):
+            del timeout
+            if url.endswith("/81189"):
+                return SHOW_LOOKUP
+            raise sub_404
+
+        provider._http_get = show_then_404
+        self.assertEqual(provider.search(video, [{"alpha3": "eng"}], {"locked_retry_delay_ms": 0}), [])
+        self.assertTrue(sub_404.fp.closed)
+
+    def test_season_range_regex_stays_linear_on_adversarial_input(self):
+        import time
+
+        for adversarial in ("s1" + ("-" * 50000) + "x", "season 1" + (" " * 50000) + "x"):
+            start = time.perf_counter()
+            self.assertIsNone(self.mod._SEASON_RANGE.search(adversarial))
+            self.assertFalse(self.mod._names_season(adversarial, 2))
+            self.assertLess(time.perf_counter() - start, 0.1)
+
+
+class SubvaultEpisodeIdentityTests(unittest.TestCase):
+    def setUp(self):
+        self.mod = _load_provider_module()
+
+    def _search_with_episode(self, episode_obj, version="NF, WEB-DL", video_overrides=None):
+        show_id = "032V1sqscMHvOecw7NGcQf"
+        show_body = json.dumps(
+            {
+                "shows": [
+                    {
+                        "id": show_id,
+                        "name": "Black Clover",
+                        "nbSeasons": 4,
+                        "seasons": [1, 2, 3, 4],
+                        "tvDbId": 331753,
+                        "tmdbId": 73223,
+                        "slug": "black-clover",
+                    }
+                ]
+            }
+        ).encode("utf-8")
+        sub_payload = {
+            "matchingSubtitles": [
+                {
+                    "subtitleId": "sp_entry_1",
+                    "version": version,
+                    "completed": True,
+                    "hearingImpaired": False,
+                    "corrected": False,
+                    "hd": False,
+                    "downloadUri": "/subtitles/download/sp_entry_1",
+                    "language": "English",
+                    "downloadCount": 477,
+                    "source": "SuperSubtitles",
+                    "qualities": ["1080p"],
+                }
+            ]
+        }
+        if episode_obj is not None:
+            sub_payload["episode"] = episode_obj
+        sub_body = json.dumps(sub_payload).encode("utf-8")
+
+        provider = self.mod.SubvaultProvider()
+
+        def fake_get(url, timeout=30):
+            del timeout
+            if url == "https://api.subvault.tv/shows/external/tvdb/331753":
+                return show_body
+            if url == f"https://api.subvault.tv/subtitles/get/{show_id}/2/11/English":
+                return sub_body
+            raise AssertionError(f"unexpected URL: {url}")
+
+        provider._http_get = fake_get
+        video = {
+            "kind": "episode",
+            "series": "Black Clover",
+            "season": 2,
+            "episode": 11,
+            "title": "Partner",
+            "year": 2017,
+            "tvdb_id": 12006285,
+            "series_tvdb_id": 331753,
+            "resolution": "1080p",
+            "release_group": "GROUP",
+        }
+        if video_overrides:
+            video.update(video_overrides)
+        return provider.search(video, [{"alpha3": "eng", "alpha2": "en"}], {"locked_retry_delay_ms": 0})
+
+    def test_placeholder_or_missing_episode_titles_are_unresolved_without_identity_matches(self):
+        full_release = "Black.Clover.S02E11.1080p.WEB-DL.AAC2.0.H.264-GROUP"
+        for bad_title in ("", "N/A", "n/a", "NA", "unknown", "TBD", "tba", "-", None):
+            with self.subTest(title=bad_title):
+                results = self._search_with_episode(
+                    {"season": 2, "number": 11, "title": bad_title, "show": "Black Clover"},
+                    version=full_release,
+                )
+                self.assertEqual(len(results), 1)
+                cand = results[0]
+                matches = set(cand["matches"])
+                self.assertIn("series", matches)
+                self.assertEqual(matches & self.mod._IDENTITY_FIELDS, set())
+                self.assertEqual(cand["release_info"], "")
+                self.assertEqual(cand["display"]["release"], full_release)
+                self.assertLess(cand["score"], 90)
+
+        missing_ep = self._search_with_episode(None, version=full_release)
+        self.assertEqual(set(missing_ep[0]["matches"]) & self.mod._IDENTITY_FIELDS, set())
+        self.assertEqual(missing_ep[0]["release_info"], "")
+
+    def test_conflicting_title_or_slot_returns_empty_matches_and_zero_score(self):
+        full_release = "Black.Clover.S02E11.1080p.WEB-DL.AAC2.0.H.264-GROUP"
+        cases = [
+            ({"season": 2, "number": 11, "title": "Bettering One Another", "show": "Black Clover"}, {}),
+            ({"season": 2, "number": 12, "title": "Partner", "show": "Black Clover"}, {}),
+            ({"season": 3, "number": 11, "title": "Partner", "show": "Black Clover"}, {}),
+            ({"season": 2, "number": 11, "title": "Partner", "show": "Black Clover"}, {"title": ""}),
+        ]
+        for ep_obj, overrides in cases:
+            with self.subTest(ep=ep_obj, overrides=overrides):
+                results = self._search_with_episode(ep_obj, version=full_release, video_overrides=overrides)
+                self.assertEqual(len(results), 1)
+                self.assertEqual(results[0]["matches"], [])
+                self.assertEqual(results[0]["score"], 0)
+                self.assertEqual(results[0]["release_info"], "")
+
+    def test_confirmed_title_awards_episode_identity_never_tvdb_id(self):
+        results = self._search_with_episode(
+            {"season": 2, "number": 11, "title": "Partner", "show": "Black Clover"},
+            version="NF, WEB-DL",
+        )
+        self.assertEqual(len(results), 1)
+        cand = results[0]
+        matches = set(cand["matches"])
+        self.assertTrue({"title", "series", "season", "episode"} <= matches)
+        self.assertNotIn("tvdb_id", matches)
+        self.assertNotIn("imdb_id", matches)
+        self.assertIn("year", matches)
+        self.assertGreaterEqual(cand["score"], 90)
+        self.assertIn("Black.Clover.S02E11.", cand["release_info"])
+
+    def test_title_normalization_preserves_scripts_voicing_indic_and_nfc_equivalence(self):
+        norm = self.mod._normalize_title
+        self.assertTrue(norm("パートナー"))
+        self.assertTrue(norm("仲間"))
+        self.assertNotEqual(norm("パートナー"), norm("仲間"))
+        self.assertNotEqual(norm("かき"), norm("かぎ"))
+        self.assertNotEqual(norm("パートナー"), norm("ハートナー"))
+        self.assertNotEqual(norm("दिन"), norm("देन"))
+        self.assertEqual(norm("Café"), norm("Cafe\u0301"))
+
+        results = self._search_with_episode(
+            {"season": 2, "number": 11, "title": "パートナー", "show": "Black Clover"},
+            video_overrides={"title": "パートナー"},
+        )
+        self.assertTrue({"title", "series", "season", "episode"} <= set(results[0]["matches"]))
+
+    def test_episode_title_key_fallback_confirms_identity(self):
+        results = self._search_with_episode(
+            {"season": 2, "number": 11, "title": "Partner", "show": "Black Clover"},
+            video_overrides={"title": None, "episode_title": "Partner"},
+        )
+        self.assertTrue({"title", "series", "season", "episode"} <= set(results[0]["matches"]))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -23,6 +23,7 @@ LOGIN_URL = f"{BASE_URL}/login"
 SEARCH_URL = f"{BASE_URL}/legendas"
 DOWNLOAD_URL = f"{BASE_URL}/legendas/download/{{id}}"
 HTTP_TIMEOUT_SECONDS = 15
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".sub", ".vtt")
 
 LANGUAGES = {
@@ -60,10 +61,11 @@ _NON_ALNUM_RE = re.compile(r"[\W_]+", re.UNICODE)
 
 
 class HttpResponse:
-    def __init__(self, status_code, body, headers=None):
+    def __init__(self, status_code, body, headers=None, url=None):
         self.status_code = int(status_code or 0)
         self.body = body if isinstance(body, bytes) else str(body or "").encode("utf-8")
         self.headers = headers or {}
+        self.url = str(url or "")
 
 
 class _PageAttributes(HTMLParser):
@@ -102,9 +104,15 @@ class _CookieCapturingRedirectHandler(urllib.request.HTTPRedirectHandler):
         self._cookie_header = cookie_header
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        _require_pipocas_url(newurl)
+        target = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        try:
+            _require_pipocas_url(target)
+        except ValueError:
+            if fp is not None:
+                fp.close()
+            raise
         self._store_cookies(headers)
-        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        redirected = super().redirect_request(req, fp, code, msg, headers, target)
         if redirected is not None:
             redirected.remove_header("Cookie")
             cookie = self._cookie_header()
@@ -148,7 +156,7 @@ class PipocasProvider:
                 params={"t": "rel", "l": language["site"], "page": 1, "s": query},
             )
             _raise_for_status(response, SEARCH_URL)
-            if _requires_account(response.body):
+            if _is_unauthenticated(response):
                 raise PermissionError("Pipocas login is required for search")
             for detail_url in parse_search_results(response.body):
                 _sleep(config)
@@ -179,7 +187,7 @@ class PipocasProvider:
         self._ensure_authenticated(config)
         response = self._authenticated_get(url, config)
         _raise_for_status(response, url)
-        if _requires_account(response.body):
+        if _is_unauthenticated(response):
             raise PermissionError("Pipocas login is required for download")
         if not response.body:
             raise RuntimeError("Pipocas download returned an empty response")
@@ -191,7 +199,7 @@ class PipocasProvider:
         url = _absolute_url(url)
         response = self._authenticated_get(url, config)
         _raise_for_status(response, url)
-        if _requires_account(response.body):
+        if _is_unauthenticated(response):
             raise PermissionError("Pipocas login is required for details")
         item = parse_detail_page(response.body, url)
         if not item or _names_other_episode(video, item["release_info"]):
@@ -253,18 +261,28 @@ class PipocasProvider:
             },
         )
         _raise_for_status(response, LOGIN_URL)
-        if _requires_account(response.body):
+        if _is_unauthenticated(response):
             raise PermissionError("Pipocas login failed, check username and password")
         self._authenticated = True
 
     def _authenticated_get(self, url, config, params=None):
         response = self._http_get(url, params=params)
-        if response.status_code == 429 or not _requires_account(response.body):
+        if response.status_code == 429 or not _is_unauthenticated(response):
             return response
         self._authenticated = False
         self._cookies.clear()
         self._ensure_authenticated(config)
         return self._http_get(url, params=params)
+
+    def _open_response(self, request, timeout):
+        with self._opener.open(request, timeout=timeout) as response:
+            body = response.read(MAX_RESPONSE_BYTES + 1)
+            if len(body) > MAX_RESPONSE_BYTES:
+                raise ValueError("Pipocas response exceeded size limit")
+            final_url = response.geturl() if hasattr(response, "geturl") else request.full_url
+            result = HttpResponse(response.getcode(), body, response.headers, url=final_url)
+            self._store_cookies(result.headers)
+            return result
 
     def _http_get(self, url, headers=None, timeout=HTTP_TIMEOUT_SECONDS, params=None):
         _require_pipocas_url(url)
@@ -273,11 +291,7 @@ class PipocasProvider:
             separator = "&" if urllib.parse.urlparse(url).query else "?"
             url = f"{url}{separator}{query}"
         request = urllib.request.Request(url, headers=self._headers(headers, url))
-        with self._opener.open(request, timeout=timeout) as response:
-            body = response.read()
-            result = HttpResponse(response.getcode(), body, response.headers)
-            self._store_cookies(result.headers)
-            return result
+        return self._open_response(request, timeout)
 
     def _http_post(self, url, data, headers=None, timeout=HTTP_TIMEOUT_SECONDS):
         _require_pipocas_url(url)
@@ -285,11 +299,7 @@ class PipocasProvider:
         merged_headers = {"Content-Type": "application/x-www-form-urlencoded"}
         merged_headers.update(headers or {})
         request = urllib.request.Request(url, data=encoded, headers=self._headers(merged_headers, url))
-        with self._opener.open(request, timeout=timeout) as response:
-            body = response.read()
-            result = HttpResponse(response.getcode(), body, response.headers)
-            self._store_cookies(result.headers)
-            return result
+        return self._open_response(request, timeout)
 
     def _headers(self, extra=None, url=None):
         headers = {
@@ -419,7 +429,7 @@ def derive_matches(video, release):
 
 def extract_download(body, payload=None, response_filename=None, response_content_type=None):
     payload = payload or {}
-    if _is_rar_archive(body) or zipfile.is_zipfile(io.BytesIO(body)):
+    if _is_rar_archive(body) or (bool(body) and body.startswith(b"7z\xbc\xaf\x27\x1c")) or zipfile.is_zipfile(io.BytesIO(body)):
         return {
             "archive_b64": base64.b64encode(body).decode("ascii"),
             "archive_sha256": hashlib.sha256(body).hexdigest(),
@@ -566,7 +576,20 @@ def _header_values(headers, name):
 
 def _raise_for_status(response, url):
     if response.status_code >= 400:
-        raise urllib.error.HTTPError(url, response.status_code, f"HTTP {response.status_code}", response.headers, None)
+        raise urllib.error.HTTPError(url, response.status_code, f"HTTP {response.status_code}", response.headers, io.BytesIO(b""))
+
+
+_LOGIN_PATH = urllib.parse.urlsplit(LOGIN_URL).path.rstrip("/")
+
+
+def _is_login_url(url):
+    if not url:
+        return False
+    return urllib.parse.urlsplit(str(url)).path.rstrip("/") == _LOGIN_PATH
+
+
+def _is_unauthenticated(response):
+    return _is_login_url(getattr(response, "url", "")) or _requires_account(response.body)
 
 
 def _requires_account(body):
@@ -587,7 +610,7 @@ def _sort_results(results):
 
 
 def _sleep(config):
-    delay_ms = (config or {}).get("request_delay_ms", 0) or 0
+    delay_ms = _safe_int((config or {}).get("request_delay_ms")) or 0
     if delay_ms > 0:
         time.sleep(min(delay_ms, 5000) / 1000.0)
 

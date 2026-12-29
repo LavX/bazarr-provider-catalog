@@ -468,8 +468,9 @@ class PipocasProviderTests(unittest.TestCase):
         provider._authenticated = True
         provider._http_get = mock.Mock(return_value=self.mod.HttpResponse(429, b"<html><body>Cria uma conta</body></html>"))
         provider._http_post = mock.Mock()
-        with self.assertRaisesRegex(urllib.error.HTTPError, "429"):
+        with self.assertRaisesRegex(urllib.error.HTTPError, "429") as ctx:
             provider.search({"kind": "movie", "title": "Dune"}, [{"alpha3": "por"}], {"username": "user", "password": "pass"})
+        ctx.exception.close()
         self.assertEqual(provider._http_get.call_count, 1)
         provider._http_post.assert_not_called()
 
@@ -565,6 +566,144 @@ class PipocasProviderTests(unittest.TestCase):
 
         # The only detail page is S01E01, so an S01E02 search has nothing to offer.
         self.assertEqual(results, [])
+
+    def test_7z_archive_size_cap_and_string_delay(self):
+        seven_z = b"7z\xbc\xaf\x27\x1c" + b"\x00" * 16
+        res = self.mod.extract_download(seven_z, {"season": 1, "episode": 2})
+        self.assertEqual(base64.b64decode(res["archive_b64"]), seven_z)
+        self.assertEqual(res["season"], 1)
+        self.assertEqual(res["episode"], 2)
+
+        provider = self.mod.PipocasProvider()
+
+        class _OversizedResponse:
+            headers = {}
+            def getcode(self):
+                return 200
+            def read(self, size=-1):
+                return b"x" * (self.limit + 1)
+            def __enter__(self):
+                return self
+            def __exit__(self, *exc):
+                return False
+
+        _OversizedResponse.limit = self.mod.MAX_RESPONSE_BYTES
+        provider._opener = mock.Mock()
+        provider._opener.open.return_value = _OversizedResponse()
+        with self.assertRaisesRegex(ValueError, "size limit"):
+            provider._http_get("https://pipocas.tv/legendas")
+        with self.assertRaisesRegex(ValueError, "size limit"):
+            provider._http_post("https://pipocas.tv/login", {"a": "1"})
+
+        self.mod._sleep({"request_delay_ms": "0"})
+        self.mod._sleep({"request_delay_ms": "invalid"})
+
+    def test_search_redirect_to_login_url_renews_session_once(self):
+        for retry_url in (self.mod.SEARCH_URL, self.mod.LOGIN_URL):
+            with self.subTest(retry_url=retry_url):
+                provider = self.mod.PipocasProvider()
+                provider._authenticated = True
+                provider._cookies = {"session": "expired"}
+                searches = []
+                logins = []
+
+                def get(url, headers=None, timeout=15, params=None):
+                    del headers, timeout
+                    if url == self.mod.LOGIN_URL:
+                        return self.mod.HttpResponse(200, _fixture("pipocas_login.html"), {}, url=self.mod.LOGIN_URL)
+                    searches.append((url, dict(params or {})))
+                    if len(searches) == 1:
+                        return self.mod.HttpResponse(200, b"<html>login form</html>", {}, url=self.mod.LOGIN_URL + "/")
+                    if retry_url == self.mod.LOGIN_URL:
+                        return self.mod.HttpResponse(200, b"<html>login form</html>", {}, url=self.mod.LOGIN_URL)
+                    return self.mod.HttpResponse(200, b"<html></html>", {}, url=self.mod.SEARCH_URL)
+
+                def post(url, data, **kwargs):
+                    del data, kwargs
+                    logins.append(url)
+                    return self.mod.HttpResponse(200, b"<html>profile</html>", {}, url="https://pipocas.tv/perfil")
+
+                provider._http_get = get
+                provider._http_post = post
+                if retry_url == self.mod.LOGIN_URL:
+                    with self.assertRaisesRegex(PermissionError, "search"):
+                        provider.search(
+                            {"kind": "movie", "title": "Example"},
+                            [{"alpha3": "por", "alpha2": "pt", "country": "BR"}],
+                            {"username": "user", "password": "pass"},
+                        )
+                else:
+                    self.assertEqual(
+                        provider.search(
+                            {"kind": "movie", "title": "Example"},
+                            [{"alpha3": "por", "alpha2": "pt", "country": "BR"}],
+                            {"username": "user", "password": "pass"},
+                        ),
+                        [],
+                    )
+                self.assertEqual(len(logins), 1)
+                self.assertEqual(len(searches), 2)
+                self.assertEqual(searches[0], searches[1])
+
+    def test_download_redirect_to_login_url_renews_session_once(self):
+        provider = self.mod.PipocasProvider()
+        provider._authenticated = True
+        provider._cookies = {"session": "expired"}
+        downloads = []
+        logins = []
+        subtitle = b"1\n00:00:01,000 --> 00:00:02,000\nText\n"
+
+        def get(url, headers=None, timeout=15, params=None):
+            del headers, timeout, params
+            if url == self.mod.LOGIN_URL:
+                return self.mod.HttpResponse(200, _fixture("pipocas_login.html"), {}, url=self.mod.LOGIN_URL)
+            downloads.append(url)
+            if len(downloads) == 1:
+                return self.mod.HttpResponse(200, b"<html>login form</html>", {}, url=self.mod.LOGIN_URL)
+            return self.mod.HttpResponse(200, subtitle, {}, url=url)
+
+        def post(url, data, **kwargs):
+            del data, kwargs
+            logins.append(url)
+            return self.mod.HttpResponse(200, b"<html>profile</html>", {}, url="https://pipocas.tv/perfil")
+
+        provider._http_get = get
+        provider._http_post = post
+        result = provider.download(
+            {"download_url": self.mod.DOWNLOAD_URL.format(id=501), "filename": "pipocas.dune.pt"},
+            {"alpha3": "por"},
+            {"username": "user", "password": "pass"},
+        )
+        self.assertEqual(base64.b64decode(result["content_b64"]), subtitle)
+        self.assertEqual((len(downloads), len(logins)), (2, 1))
+
+    def test_open_response_captures_final_redirected_url(self):
+        provider = self.mod.PipocasProvider()
+
+        class _RedirectedResp:
+            headers = {}
+
+            def getcode(self):
+                return 200
+
+            def geturl(self):
+                return "https://pipocas.tv/login"
+
+            def read(self, size=-1):
+                del size
+                return b"<html></html>"
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        provider._opener = mock.Mock()
+        provider._opener.open.return_value = _RedirectedResp()
+        resp = provider._http_get("https://pipocas.tv/legendas")
+        self.assertEqual(resp.url, "https://pipocas.tv/login")
+        self.assertTrue(self.mod._is_unauthenticated(resp))
 
 
 class _FakeHeaders:

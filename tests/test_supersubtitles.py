@@ -653,6 +653,62 @@ class SuperSubtitlesProviderTests(unittest.TestCase):
             "https://feliratok.eu/index.php?action=letolt&fnev=Dune%20%282021%29.hun.srt&felirat=1735404922",
         )
 
+    def test_download_seven_zip_returns_archive_b64(self):
+        archive = b"7z\xbc\xaf\x27\x1c" + b"\x00" * 32
+        result = self.mod.extract_download(
+            archive,
+            {"filename": "La.Brea.S02E13.7z", "season": 2, "episode": 13},
+        )
+        self.assertEqual(base64.b64decode(result["archive_b64"]), archive)
+        self.assertEqual(result["archive_sha256"], hashlib.sha256(archive).hexdigest())
+        self.assertEqual(result["episode"], 13)
+        self.assertNotIn("member", result)
+
+    def test_episode_search_url_preserves_season_zero_and_episode_zero(self):
+        url = self.mod._episode_search_url("8142", 0, 0)
+        self.assertIn("ev=0", url)
+        self.assertIn("rtol=0", url)
+
+    def test_detail_fetch_errors_are_isolated_and_capped_and_read_is_bounded(self):
+        import urllib.error
+        from unittest.mock import patch
+
+        provider = self.mod.SuperSubtitlesProvider()
+        detail_calls = []
+
+        def get_stub(url, timeout=15, referer=None):
+            del timeout, referer
+            if "tab=film" in url:
+                return MOVIE_DUNE_HTML
+            detail_calls.append(url)
+            raise urllib.error.HTTPError(url, 404, "Not Found", {}, io.BytesIO(b""))
+
+        provider._http_get = get_stub
+        results = provider.search(
+            {"kind": "movie", "title": "Dune", "year": 2021, "imdb_id": "tt1160419"},
+            [{"alpha3": "hun", "alpha2": "hu", "forced": False}],
+            {},
+        )
+        self.assertGreater(len(results), 0)
+        self.assertLessEqual(len(detail_calls), self.mod.MAX_DETAIL_FETCHES)
+
+        class BigResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, n=-1):
+                return b"x" * (n if n > 0 else 100)
+
+        p2 = self.mod.SuperSubtitlesProvider()
+        with patch.object(self.mod, "MAX_RESPONSE_BYTES", 16), patch.object(
+            p2._opener, "open", return_value=BigResp()
+        ):
+            with self.assertRaisesRegex(ValueError, "size limit"):
+                p2._http_get("https://feliratok.eu/index.php?tab=film")
+
 
 if __name__ == "__main__":
     unittest.main()

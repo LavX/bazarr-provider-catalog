@@ -118,9 +118,17 @@ class BSPlayerParserTests(unittest.TestCase):
         self.assertEqual(self.mod.bsplayer_language_code({"alpha3": "deu"}), "ger")
         self.assertEqual(self.mod.bsplayer_language_code({"alpha3": "ces"}), "cze")
         self.assertEqual(
+            self.mod.bsplayer_language_code({"alpha3": "por", "country_alpha2": "BR"}),
+            "pob",
+        )
+        self.assertEqual(
             self.mod.bsplayer_language_code({"alpha3": "por", "country": "BR"}),
             "pob",
         )
+        pob_lang = self.mod._language_for_result("pob", [])
+        self.assertEqual(pob_lang["alpha3"], "por")
+        self.assertEqual(pob_lang["country_alpha2"], "BR")
+        self.assertNotIn("country", pob_lang)
 
     def test_extract_login_token(self):
         self.assertEqual(self.mod.parse_login_token(LOGIN_XML), "token-value")
@@ -174,6 +182,21 @@ class BSPlayerProviderSearchTests(unittest.TestCase):
 
         self.assertEqual(provider.search(VIDEO, [{"alpha3": "eng"}], {}), [])
 
+    def test_search_matches_uppercase_sublang_and_brazilian_portuguese(self):
+        upper_xml = SEARCH_XML.replace(b">eng<", b">POB<")
+        provider = self.mod.BSPlayerProvider(api_client=FakeClient(search_xml=upper_xml))
+
+        results = provider.search(
+            VIDEO,
+            [{"alpha3": "por", "alpha2": "pt", "country_alpha2": "BR"}],
+            {},
+        )
+
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["language"]["alpha3"], "por")
+        self.assertEqual(results[0]["language"]["country_alpha2"], "BR")
+        self.assertNotIn("country", results[0]["language"])
+
 
 class BSPlayerProviderDownloadTests(unittest.TestCase):
     def setUp(self):
@@ -223,13 +246,13 @@ class BSPlayerTransportRetryTests(unittest.TestCase):
         self._http_errors = []
         # urllib and time are shared module singletons, so save and restore the
         # originals to avoid leaking the monkeypatch into other test cases.
-        self._orig_urlopen = self.mod.urllib.request.urlopen
+        self._orig_build_opener = self.mod.urllib.request.build_opener
         self._orig_sleep = self.mod.time.sleep
         # Make the backoff sleep a mockable no-op via the module-level time.sleep.
         self.mod.time.sleep = lambda seconds: self.sleeps.append(seconds)
 
     def tearDown(self):
-        self.mod.urllib.request.urlopen = self._orig_urlopen
+        self.mod.urllib.request.build_opener = self._orig_build_opener
         self.mod.time.sleep = self._orig_sleep
         # HTTPError keeps an internal tempfile open; close it to avoid noisy
         # ResourceWarning during garbage collection.
@@ -250,15 +273,16 @@ class BSPlayerTransportRetryTests(unittest.TestCase):
     def _patch_urlopen(self, side_effects):
         calls = {"count": 0}
 
-        def fake_urlopen(request, timeout=None):
-            index = calls["count"]
-            calls["count"] += 1
-            effect = side_effects[index]
-            if isinstance(effect, Exception):
-                raise effect
-            return _FakeResponse(effect)
+        class _Opener:
+            def open(self, request, timeout=None):
+                index = calls["count"]
+                calls["count"] += 1
+                effect = side_effects[index]
+                if isinstance(effect, Exception):
+                    raise effect
+                return _FakeResponse(effect)
 
-        self.mod.urllib.request.urlopen = fake_urlopen
+        self.mod.urllib.request.build_opener = lambda *_handlers: _Opener()
         return calls
 
     def test_retries_url_error_then_succeeds(self):
@@ -326,10 +350,36 @@ class BSPlayerTransportRetryTests(unittest.TestCase):
 
     def test_get_bytes_retries_transient_then_returns(self):
         client = self.mod.BSPlayerApiClient(api_url="http://s1.api.bsplayer-subtitles.com/v1.php")
-        self._patch_urlopen([self._http_error(503), b"payload"])
+        err = self._http_error(503)
+        self._patch_urlopen([err, b"payload"])
 
-        self.assertEqual(client.get_bytes("http://download.test/file"), b"payload")
+        self.assertEqual(client.get_bytes("http://download.bsplayer-subtitles.com/file"), b"payload")
         self.assertEqual(len(self.sleeps), 1)
+        self.assertTrue(err.fp.closed)
+
+    def test_urlopen_read_enforces_max_bytes_and_request_closes_http_error(self):
+        request = self.mod.urllib.request.Request("http://s1.api.bsplayer-subtitles.com/v1.php")
+        self._patch_urlopen([b"x" * 128])
+
+        with self.assertRaisesRegex(ValueError, "size limit"):
+            self.mod._urlopen_read(request, timeout=12, max_bytes=64)
+
+        err = self._http_error(404)
+        client = self.mod.BSPlayerApiClient(api_url="http://s1.api.bsplayer-subtitles.com/v1.php")
+        self._patch_urlopen([err])
+        with self.assertRaises(self.mod.BSPlayerServiceError):
+            client.request("logIn", "")
+        self.assertTrue(err.fp.closed)
+
+    def test_decode_download_enforces_decompressed_size_limit(self):
+        bomb = gzip.compress(b"a" * 1024)
+        orig = self.mod.MAX_DECOMPRESSED_BYTES
+        self.mod.MAX_DECOMPRESSED_BYTES = 128
+        try:
+            with self.assertRaisesRegex(ValueError, "size limit"):
+                self.mod._decode_download(bomb)
+        finally:
+            self.mod.MAX_DECOMPRESSED_BYTES = orig
 
 
 if __name__ == "__main__":

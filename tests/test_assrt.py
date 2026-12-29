@@ -2605,8 +2605,9 @@ class AssrtProviderTests(unittest.TestCase):
             def __exit__(self, *args):
                 return False
 
-            def read(self):
-                return b"{}"
+            def read(self, size=-1):
+                body = b"{}"
+                return body if size is None or size < 0 else body[:size]
 
         class _FakeOpener:
             def open(self, request, timeout=None):
@@ -2627,6 +2628,217 @@ class AssrtProviderTests(unittest.TestCase):
             seen,
             ["BazarrProviderHub/1.0", "BazarrProviderHub/1.0", "Bazarr+/2.8.2"],
         )
+
+    def test_quota_safe_does_not_double_requests_when_primary_hits(self):
+        provider = self.mod.AssrtProvider()
+        queries = []
+
+        def stub(url, timeout=15, config=None):
+            del timeout, config
+            if "/user/quota" in url:
+                return QUOTA
+            queries.append(_query(url)["q"])
+            return {
+                "status": 0,
+                "sub": {
+                    "subs": [
+                        {
+                            "fileid": 91001,
+                            "sub_name": "无间道2002蓝光中字",
+                            "m_langn": ["langchs"],
+                        }
+                    ]
+                },
+            }
+
+        provider._http_get_json = stub
+        provider._sleep = lambda seconds: None
+        results = provider.search(
+            {
+                "kind": "movie",
+                "title": "无间道",
+                "year": 2002,
+                "alternative_titles": ["Infernal Affairs"],
+            },
+            [{"alpha3": "zho", "country_alpha2": "CN"}],
+            {"token": "secret-token"},
+        )
+
+        self.assertEqual(queries, ["无间道 2002"])
+        self.assertEqual(len(results), 1)
+        self.assertIn("title", results[0]["matches"])
+        self.assertEqual(results[0]["score"], 95)
+
+    def test_zero_result_fallback_prioritizes_latin_alternative_and_awards_match_credit(self):
+        provider = self.mod.AssrtProvider()
+        queries = []
+        responses = iter([
+            {"status": 0, "sub": {"subs": {}}},
+            {
+                "status": 0,
+                "sub": {
+                    "subs": [
+                        {
+                            "fileid": 91002,
+                            "sub_name": "Infernal.Affairs.2002.1080p.BluRay",
+                            "m_langn": ["langchs"],
+                        }
+                    ]
+                },
+            },
+        ])
+
+        def stub(url, timeout=15, config=None):
+            del timeout, config
+            if "/user/quota" in url:
+                return QUOTA
+            queries.append(_query(url)["q"])
+            return next(responses)
+
+        provider._http_get_json = stub
+        provider._sleep = lambda seconds: None
+        results = provider.search(
+            {
+                "kind": "movie",
+                "title": "无间道",
+                "year": 2002,
+                "alternative_titles": ["無間道", "Infernal Affairs", "Mou gaan dou"],
+            },
+            [{"alpha3": "zho", "country_alpha2": "CN"}],
+            {"token": "secret-token"},
+        )
+
+        self.assertEqual(queries, ["无间道 2002", "Infernal Affairs 2002"])
+        self.assertEqual([item["provider_payload"]["subtitle_id"] for item in results], ["91002"])
+        self.assertIn("title", results[0]["matches"])
+        self.assertIn("year", results[0]["matches"])
+        self.assertEqual(results[0]["score"], 95)
+
+    def test_episode_zero_result_fallback_prioritizes_latin_alternative_series(self):
+        provider = self.mod.AssrtProvider()
+        queries = []
+        responses = iter([
+            {"status": 0, "sub": {"subs": {}}},
+            {
+                "status": 0,
+                "sub": {
+                    "subs": [
+                        {
+                            "fileid": 91003,
+                            "sub_name": "Black.Mirror.S01E01.1080p.WEB-DL",
+                            "m_langn": ["langchs"],
+                        }
+                    ]
+                },
+            },
+        ])
+
+        def stub(url, timeout=15, config=None):
+            del timeout, config
+            if "/user/quota" in url:
+                return QUOTA
+            queries.append(_query(url)["q"])
+            return next(responses)
+
+        provider._http_get_json = stub
+        provider._sleep = lambda seconds: None
+        results = provider.search(
+            {
+                "kind": "episode",
+                "series": "黑镜",
+                "season": 1,
+                "episode": 1,
+                "alternative_series": ["黑鏡", "Black Mirror"],
+            },
+            [{"alpha3": "zho", "country_alpha2": "CN"}],
+            {"token": "secret-token"},
+        )
+
+        self.assertEqual(queries, ["黑镜 S01E01", "Black Mirror S01E01"])
+        self.assertTrue({"series", "season", "episode"}.issubset(results[0]["matches"]))
+        self.assertEqual(results[0]["score"], 95)
+
+    def test_http_get_bytes_rejects_oversized_response(self):
+        provider = self.mod.AssrtProvider()
+
+        class _BigResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, size=-1):
+                return b"x" * (size if size and size > 0 else 64)
+
+        class _FakeOpener:
+            def open(self, request, timeout=None):
+                del request, timeout
+                return _BigResp()
+
+        with mock.patch.object(self.mod, "_MAX_RESPONSE_BYTES", 16):
+            with mock.patch.object(self.mod.urllib.request, "build_opener", return_value=_FakeOpener()):
+                with self.assertRaisesRegex(ValueError, "exceeds"):
+                    provider._http_get_bytes("https://api.assrt.net/v1/sub/search")
+
+    def test_zip_member_chunked_stream_enforces_limit_without_trusting_header_size(self):
+        provider = self.mod.AssrtProvider()
+        provider._sleep = lambda seconds: None
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("Show.S01E01.chs.srt", b"1\n00:00:01,000 --> 00:00:02,000\n" + (b"A" * 200) + b"\n")
+        archive_bytes = buf.getvalue()
+        provider._http_get_bytes = lambda url, timeout=15, config=None: archive_bytes
+
+        with mock.patch.object(self.mod, "_MAX_ARCHIVE_MEMBER_BYTES", 64):
+            with mock.patch.object(zipfile.ZipFile, "read", side_effect=AssertionError("must use archive.open")):
+                with self.assertRaisesRegex(ValueError, "size limit"):
+                    provider._download_from_archive(
+                        archive_url="https://file1.assrt.net/archive.zip",
+                        wanted_name="Show.S01E01.chs.srt",
+                        payload={"season": 1, "episode": 1, "language_code": "chs"},
+                        quota=20,
+                        config={"token": "secret"},
+                        subtitle_id="999",
+                    )
+
+    def test_title_only_archive_fallback_closes_http_error(self):
+        provider = self.mod.AssrtProvider()
+        provider._sleep = lambda seconds: None
+        provider._quota_by_token["secret"] = 20
+        provider._detail_cache[("secret", "777")] = (
+            self.mod.time.monotonic(),
+            {
+                "status": 0,
+                "sub": {
+                    "subs": [
+                        {
+                            "url": "https://file1.assrt.net/pack.zip",
+                            "filelist": [
+                                {"f": "Show.S01E01.chs.srt", "url": "https://file1.assrt.net/onthefly/ep1.srt"}
+                            ],
+                        }
+                    ]
+                },
+            },
+        )
+        fp = io.BytesIO(b"fail")
+        err = urllib.error.HTTPError("https://file1.assrt.net/pack.zip", 502, "Bad Gateway", {}, fp)
+
+        def stub_bytes(url, timeout=15, config=None):
+            del timeout, config
+            if url.endswith("pack.zip"):
+                raise err
+            return b"1\n00:00:01,000 --> 00:00:02,000\nFallback\n"
+
+        provider._http_get_bytes = stub_bytes
+        result = provider.download(
+            {"subtitle_id": "777", "language_code": "chs", "season": 1, "episode": 1, "title_only": True},
+            {"alpha3": "zho"},
+            {"token": "secret"},
+        )
+        self.assertTrue(fp.closed)
+        self.assertEqual(result["format"], "srt")
 
 
 if __name__ == "__main__":

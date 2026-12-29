@@ -8,6 +8,7 @@ import json
 import os
 import re
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -18,6 +19,8 @@ from ua_generator.options import Options
 PROVIDER_ID = "supersubtitles"
 BASE_URL = "https://feliratok.eu"
 HTTP_TIMEOUT_SECONDS = 15
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024
+MAX_DETAIL_FETCHES = 25
 SUPPORTED_LANGUAGES = {"hun": "hu", "eng": "en"}
 ALPHA2_TO_ALPHA3 = {value: key for key, value in SUPPORTED_LANGUAGES.items()}
 LANGUAGE_LABELS = {"magyar": "hun", "angol": "eng"}
@@ -224,6 +227,33 @@ def derive_matches(video, row):
     return []
 
 
+def _require_supersubtitles_url(url):
+    try:
+        parts = urllib.parse.urlsplit(str(url or ""))
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError("supersubtitles URL must use https://feliratok.eu") from exc
+    host = (parts.hostname or "").lower()
+    if (
+        parts.scheme.lower() != "https"
+        or port not in (None, 443)
+        or parts.username is not None
+        or parts.password is not None
+        or not (host == "feliratok.eu" or host.endswith(".feliratok.eu"))
+    ):
+        raise ValueError("supersubtitles URL must use https://feliratok.eu")
+    return str(url)
+
+
+class _SuperSubtitlesRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follow HTTPS redirects only within feliratok.eu."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        _require_supersubtitles_url(resolved)
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
 class SuperSubtitlesProvider:
     def __init__(self):
         self._user_agent = ua_generator.generate(
@@ -232,17 +262,22 @@ class SuperSubtitlesProvider:
             browser=("firefox", "chrome"),
             options=Options(latest_versions=True),
         ).text
+        self._opener = urllib.request.build_opener(_SuperSubtitlesRedirectHandler())
 
     def _http_get(self, url, timeout=HTTP_TIMEOUT_SECONDS, referer=None):
+        safe_url = _require_supersubtitles_url(_request_url(url))
         headers = {
             "User-Agent": self._user_agent,
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             "Accept-Language": "hu-HU,hu;q=0.9,en-US;q=0.8,en;q=0.7",
         }
         headers["Referer"] = referer or f"{BASE_URL}/"
-        request = urllib.request.Request(_request_url(url), headers=headers)
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            return response.read()
+        request = urllib.request.Request(safe_url, headers=headers)
+        with self._opener.open(request, timeout=timeout) as response:
+            body = response.read(MAX_RESPONSE_BYTES + 1)
+            if len(body) > MAX_RESPONSE_BYTES:
+                raise ValueError("supersubtitles response exceeded size limit")
+            return body
 
     def search(self, video, languages, config):
         kind = (video or {}).get("kind")
@@ -258,6 +293,7 @@ class SuperSubtitlesProvider:
     def _search_movie(self, video, variants, config):
         results = []
         seen = set()
+        detail_fetches = 0
         requested = {(item["alpha3"], item["forced"]) for item in variants}
         for query in build_queries(video):
             _sleep(config)
@@ -267,9 +303,12 @@ class SuperSubtitlesProvider:
                     continue
                 if not _movie_row_matches(video, row):
                     continue
+                if detail_fetches >= MAX_DETAIL_FETCHES:
+                    break
+                detail_fetches += 1
                 _sleep(config)
                 row = dict(row)
-                row["imdb_id"] = parse_detail_imdb_id(self._http_get(row["page_url"], referer=search_url))
+                row["imdb_id"] = _fetch_detail_imdb_id(self._http_get, row["page_url"], search_url)
                 matches = derive_matches(video, row)
                 if _clean_imdb(video.get("imdb_id")) and row.get("imdb_id") and "imdb_id" not in matches:
                     continue
@@ -304,7 +343,9 @@ class SuperSubtitlesProvider:
             rows = parse_episode_rows(self._http_get(episode_url), video)
         results = []
         seen = set()
-        for row in _matching_episode_rows(rows, requested, video):
+        for detail_count, row in enumerate(_matching_episode_rows(rows, requested, video)):
+            if detail_count >= MAX_DETAIL_FETCHES:
+                break
             item = _episode_result_from_row(self._http_get, row, video, episode_url, seen, config)
             if item is not None:
                 results.append(item)
@@ -354,17 +395,19 @@ def extract_download(body, payload=None):
 
 
 def _is_archive_body(body):
-    return _is_rar_archive(body) or zipfile.is_zipfile(io.BytesIO(body or b""))
+    raw = body or b""
+    return _is_rar_archive(raw) or raw.startswith(b"7z\xbc\xaf\x27\x1c") or zipfile.is_zipfile(io.BytesIO(raw))
 
 
 def _select_zip_member(body, payload):
     # Pin the zip member matching the requested season+episode and the scored release
     # group / resolution / source. Listing only, no extraction or decoding: the host reads
-    # the named member and runs chardet. Returns None for rar (not stdlib-listable), a
+    # the named member and runs chardet. Returns None for rar/7z (not stdlib-listable), a
     # single member (nothing to disambiguate), or when no field breaks the tie, so the
     # caller falls back to host-side episode selection.
     payload = payload or {}
-    if _is_rar_archive(body) or not zipfile.is_zipfile(io.BytesIO(body or b"")):
+    raw = body or b""
+    if _is_rar_archive(raw) or raw.startswith(b"7z\xbc\xaf\x27\x1c") or not zipfile.is_zipfile(io.BytesIO(raw)):
         return None
     with zipfile.ZipFile(io.BytesIO(body)) as archive:
         members = [
@@ -550,11 +593,21 @@ def _matching_episode_rows(rows, requested, video):
         yield row
 
 
+def _fetch_detail_imdb_id(fetch, page_url, referer):
+    try:
+        return parse_detail_imdb_id(fetch(page_url, referer=referer))
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        return ""
+    except (OSError, ValueError):
+        return ""
+
+
 def _episode_result_from_row(fetch, row, video, episode_url, seen, config):
     _sleep(config)
     row = dict(row)
     _apply_matched_release(video, row)
-    row["imdb_id"] = parse_detail_imdb_id(fetch(row["page_url"], referer=episode_url))
+    row["imdb_id"] = _fetch_detail_imdb_id(fetch, row["page_url"], episode_url)
     matches = derive_matches(video, row)
     if _clean_imdb(video.get("series_imdb_id")) and row.get("imdb_id") and "series_imdb_id" not in matches:
         return None
@@ -815,9 +868,12 @@ def _autoname_url(query):
 
 
 def _episode_search_url(series_id, season, episode=None):
-    params = {"action": "xbmc", "sid": str(series_id), "ev": str(_safe_int(season) or season or "")}
+    season_num = _safe_int(season)
+    ev = str(season_num) if season_num is not None else ("" if season is None else str(season))
+    params = {"action": "xbmc", "sid": str(series_id), "ev": ev}
     if episode is not None:
-        params["rtol"] = str(_safe_int(episode) or episode)
+        episode_num = _safe_int(episode)
+        params["rtol"] = str(episode_num) if episode_num is not None else str(episode)
     return f"{BASE_URL}/index.php?{urllib.parse.urlencode(params)}"
 
 

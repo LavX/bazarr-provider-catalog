@@ -378,8 +378,8 @@ class _FakeResponse:
     def __exit__(self, *exc_info):
         return False
 
-    def read(self):
-        return self._body
+    def read(self, size=-1):
+        return self._body if size is None or size < 0 else self._body[:size]
 
 
 class _TimedOpener:
@@ -743,6 +743,11 @@ class GreekSubtitlesLocalServerDeadlineTests(unittest.TestCase):
         self.mod = _load_provider_module()
         self.server = _StallingServer()
         self.addCleanup(self.server.close)
+        allow_local = mock.patch.object(
+            self.mod, "_require_greeksubtitles_url", side_effect=lambda url: url
+        )
+        allow_local.start()
+        self.addCleanup(allow_local.stop)
 
     def test_answer_inside_the_deadline_is_read(self):
         provider = self.mod.GreekSubtitlesProvider()
@@ -829,7 +834,9 @@ class GreekSubtitlesTimeBudgetTests(unittest.TestCase):
         self.assertTrue(timed_out(socket.timeout("timed out")))
         self.assertTrue(timed_out(urllib.error.URLError(TimeoutError("timed out"))))
         self.assertFalse(timed_out(urllib.error.URLError(ConnectionRefusedError())))
-        self.assertFalse(timed_out(urllib.error.HTTPError("https://x", 503, "Busy", None, None)))
+        http_err = urllib.error.HTTPError("https://x", 503, "Busy", None, None)
+        self.addCleanup(http_err.close)
+        self.assertFalse(timed_out(http_err))
 
     def test_search_requests_use_the_short_timeout(self):
         opener = self._paged_site(1)
@@ -1116,7 +1123,9 @@ class GreekSubtitlesTimeBudgetTests(unittest.TestCase):
     def test_search_still_raises_a_server_error_after_the_first_page(self):
         opener = self._paged_site(2)
         second_url = list(opener.pages)[1]
-        opener.pages[second_url] = urllib.error.HTTPError(second_url, 500, "Server Error", None, None)
+        err = urllib.error.HTTPError(second_url, 500, "Server Error", None, None)
+        self.addCleanup(err.close)
+        opener.pages[second_url] = err
 
         with self.assertRaises(urllib.error.HTTPError):
             self._provider(opener).search(self.EPISODE, self.GREEK, self.CONFIG)
@@ -1133,6 +1142,62 @@ class GreekSubtitlesTimeBudgetTests(unittest.TestCase):
 
     def test_fallback_user_agent_constant_uses_provider_hub_branding(self):
         self.assertEqual(self.mod.USER_AGENT, "BazarrProviderHub/1.0")
+
+    def test_url_and_redirect_allowlist_blocks_foreign_and_non_https_urls(self):
+        provider = self.mod.GreekSubtitlesProvider()
+        bad_urls = (
+            "http://gr.greek-subtitles.com/search.php?name=Dune",
+            "https://evil.example/getp.php?id=1",
+            "file:///etc/passwd",
+            "https://www.greeksubtitles.info:8443/getp.php?id=1",
+            "https://user:pass@www.greeksubtitles.info/getp.php?id=1",
+        )
+        for bad in bad_urls:
+            with self.subTest(url=bad):
+                with self.assertRaises(ValueError):
+                    provider._http_get(bad)
+                with self.assertRaises(ValueError):
+                    provider.download({"download_url": bad}, {"alpha3": "ell"}, {})
+
+        handler = self.mod._DeadlineRedirectHandler(self.clock)
+        req = urllib.request.Request("https://www.greeksubtitles.info/getp.php?id=1")
+        for bad_target in ("https://evil.example/x.zip", "http://www.greeksubtitles.info/x.zip", "file:///etc/passwd"):
+            with self.subTest(target=bad_target):
+                fp = io.BytesIO(b"moved")
+                with self.assertRaises(ValueError):
+                    handler.redirect_request(req, fp, 302, "Found", {}, bad_target)
+                self.assertTrue(fp.closed)
+        ok_req = handler.redirect_request(req, io.BytesIO(b""), 302, "Found", {}, "https://subtitles.gr/files/1.zip")
+        self.assertEqual(ok_req.full_url, "https://subtitles.gr/files/1.zip")
+
+    def test_read_and_deadline_read_enforce_byte_cap(self):
+        provider = self.mod.GreekSubtitlesProvider()
+        opener = _TimedOpener(self.clock, {"https://gr.greek-subtitles.com/search.php?name=Dune": b"x" * 64})
+        provider._opener = opener
+        with mock.patch.object(self.mod, "MAX_RESPONSE_BYTES", 16):
+            with self.assertRaisesRegex(ValueError, "exceeded"):
+                provider._http_get("https://gr.greek-subtitles.com/search.php?name=Dune")
+            with self.assertRaisesRegex(ValueError, "exceeded"):
+                self.mod._read_by_deadline(
+                    _FakeResponse(b"x" * 64), self.clock() + 10, self.clock, max_bytes=16
+                )
+            with self.assertRaisesRegex(ValueError, "exceeded"):
+                self.mod._read_by_deadline(
+                    io.BufferedReader(io.BytesIO(b"x" * 64)), self.clock() + 10, self.clock, max_bytes=16
+                )
+
+    def test_download_returns_7z_archive_for_host(self):
+        provider = self.mod.GreekSubtitlesProvider()
+        body = b"7z\xbc\xaf\x27\x1c" + b"\x00" * 32
+        provider._http_get = lambda url, timeout=30, referer=None, deadline=None: body
+        result = provider.download(
+            {"download_url": "https://www.greeksubtitles.info/getp.php?id=9", "episode": 2},
+            {"alpha3": "ell"},
+            {},
+        )
+        self.assertEqual(base64.b64decode(result["archive_b64"]), body)
+        self.assertEqual(result["archive_sha256"], hashlib.sha256(body).hexdigest())
+        self.assertEqual(result["episode"], 2)
 
 
 if __name__ == "__main__":

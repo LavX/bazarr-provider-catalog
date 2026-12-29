@@ -21,6 +21,13 @@ PROVIDER_CASES = {
             ("_http_get", ("https://animetosho.org/second",), {}),
         ],
     ),
+    "bayflix": (
+        "BayflixProvider",
+        [
+            ("_http_get", ("https://bayflix.sb/api/subtitles/search?title=Dune",), {}),
+            ("_http_get", ("https://bayflix.sb/api/subtitles/download/dune-2021",), {}),
+        ],
+    ),
     "bollynook": (
         "BollyNookProvider",
         [
@@ -35,11 +42,18 @@ PROVIDER_CASES = {
             ("_http_post", ("https://fansubs.ru/second", {"search": "test"}), {}),
         ],
     ),
-    "greeksubs": (
+    "greeksubsnet": (
         "GreekSubsProvider",
         [
             ("_http_request", ("https://greeksubs.net/first",), {}),
             ("_http_request", ("https://greeksubs.net/second", b"x=1"), {}),
+        ],
+    ),
+    "greeksubspro": (
+        "GreekSubsProProvider",
+        [
+            ("_http_request", ("https://greeksubs.pro/first",), {}),
+            ("_http_request", ("https://greeksubs.pro/second", b"x=1"), {}),
         ],
     ),
     "isubtitles": (
@@ -123,7 +137,8 @@ PROVIDER_CASES = {
 
 COOKIE_PROVIDERS = {
     "animekalesi",
-    "greeksubs",
+    "greeksubsnet",
+    "greeksubspro",
     "pipocas",
     "regielive",
     "soustitreseu",
@@ -140,7 +155,7 @@ class _OfflineResponse:
         if set_cookie:
             self.headers.add_header("Set-Cookie", set_cookie)
 
-    def read(self):
+    def read(self, *_args):
         return b"ok"
 
     def getcode(self):

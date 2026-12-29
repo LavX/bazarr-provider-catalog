@@ -16,10 +16,12 @@ import ua_generator
 from ua_generator.options import Options
 
 PROVIDER_ID = "animetosho"
-FEED_URL = "https://feed.animetosho.org/json"
-STORAGE_ATTACH_URL = "https://animetosho.org/storage/attach"
+FEED_URL = "https://feed.animetosho.net/json"
+STORAGE_ATTACH_URL = "https://animetosho.net/storage/attach"
 HTTP_TIMEOUT_SECONDS = 15
 HTTP_RETRIES = 2
+MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+MAX_SUBTITLE_BYTES = 8 * 1024 * 1024
 DEFAULT_SEARCH_THRESHOLD = 5
 MAX_SEARCH_THRESHOLD = 50
 XZ_MAGIC = b"\xfd7zXZ\x00"
@@ -28,7 +30,9 @@ SUBTITLE_CODEC_FORMATS = {
     "ssa": "ssa",
     "srt": "srt",
     "subrip": "srt",
+    "vtt": "vtt",
     "webvtt": "vtt",
+    "sub": "sub",
 }
 
 SUPPORTED_LANGUAGES = {
@@ -134,7 +138,15 @@ def parse_torrent_subtitles(body, entry, video=None):
             subtitle_id = _int_or_none(attachment.get("id"))
             if subtitle_id is None:
                 continue
-            fmt = _format_from_attachment(info)
+            raw_url = attachment.get("url")
+            if raw_url:
+                try:
+                    download_url = _require_animetosho_url(raw_url)
+                except ValueError:
+                    continue
+            else:
+                download_url = _storage_url(subtitle_id)
+            fmt = _format_from_attachment(info, download_url)
             if not fmt:
                 continue
             row = {
@@ -144,11 +156,11 @@ def parse_torrent_subtitles(body, entry, video=None):
                 "format": fmt,
                 "filename": filename,
                 "release_info": entry.get("title") or filename,
-                "download_url": _storage_url(subtitle_id),
+                "download_url": download_url,
                 "size_bytes": _int_or_zero(attachment.get("size")),
                 "forced": language["forced"],
                 "hearing_impaired": _is_hearing_impaired(info),
-                "codec": info.get("codec"),
+                "codec": info.get("format") or info.get("codec"),
                 "track_id": info.get("trackid"),
                 "track_number": info.get("tracknum"),
             }
@@ -195,6 +207,38 @@ def compute_score(video, row):
     return 50
 
 
+def _require_animetosho_url(url):
+    parts = urllib.parse.urlsplit(str(url or ""))
+    host = (parts.hostname or "").lower()
+    allowed_host = any(
+        host == domain or host.endswith(f".{domain}")
+        for domain in ("animetosho.net", "animetosho.org")
+    )
+    if (
+        parts.scheme != "https"
+        or parts.port not in (None, 443)
+        or parts.username
+        or parts.password
+        or not allowed_host
+    ):
+        raise ValueError("animetosho URL must use https://animetosho.net")
+    return str(url)
+
+
+class _AnimeToshoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follow HTTPS redirects only within animetosho.net or animetosho.org."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        try:
+            _require_animetosho_url(resolved)
+        except ValueError:
+            if fp is not None:
+                fp.close()
+            raise
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
 class AnimeToshoProvider:
     def __init__(self):
         self._user_agent = ua_generator.generate(
@@ -203,8 +247,10 @@ class AnimeToshoProvider:
             browser=("firefox", "chrome"),
             options=Options(latest_versions=True),
         ).text
+        self._opener = urllib.request.build_opener(_AnimeToshoRedirectHandler())
 
-    def _http_get(self, url, timeout=HTTP_TIMEOUT_SECONDS):
+    def _http_get(self, url, timeout=HTTP_TIMEOUT_SECONDS, max_bytes=MAX_RESPONSE_BYTES):
+        url = _require_animetosho_url(url)
         request = urllib.request.Request(
             url,
             headers={
@@ -215,8 +261,11 @@ class AnimeToshoProvider:
         )
         for attempt in range(HTTP_RETRIES + 1):
             try:
-                with urllib.request.urlopen(request, timeout=timeout) as response:
-                    return response.read()
+                with self._opener.open(request, timeout=timeout) as response:
+                    data = response.read(max_bytes + 1)
+                if len(data) > max_bytes:
+                    raise ValueError("animetosho response exceeded size limit")
+                return data
             except urllib.error.HTTPError:
                 raise
             except (TimeoutError, socket.timeout, urllib.error.URLError):
@@ -253,7 +302,10 @@ class AnimeToshoProvider:
                     entry,
                     video,
                 )
-            except (TimeoutError, socket.timeout, urllib.error.HTTPError, urllib.error.URLError, ValueError):
+            except urllib.error.HTTPError as exc:
+                exc.close()
+                continue
+            except (TimeoutError, socket.timeout, urllib.error.URLError, ValueError):
                 continue
             for row in rows:
                 language = row["language"]
@@ -325,7 +377,13 @@ class AnimeToshoProvider:
         body = self._http_get(url)
         if not body.startswith(XZ_MAGIC):
             raise ValueError("animetosho download did not return an xz subtitle attachment")
-        content = lzma.decompress(body)
+        decompressor = lzma.LZMADecompressor(format=lzma.FORMAT_XZ)
+        try:
+            content = decompressor.decompress(body, max_length=MAX_SUBTITLE_BYTES + 1)
+        except lzma.LZMAError as exc:
+            raise ValueError("animetosho xz subtitle decompression failed") from exc
+        if len(content) > MAX_SUBTITLE_BYTES or not decompressor.eof:
+            raise ValueError("animetosho subtitle exceeded decompressed size limit")
         return _content_payload(content, (payload.get("format") or "srt").lower())
 
 
@@ -336,7 +394,7 @@ def _load_json(body):
 
 
 def _language_payload(info):
-    raw_value = info.get("lang")
+    raw_value = info.get("lang") or info.get("language_code")
     raw = str(raw_value or "eng").lower()
     alpha3 = BIBLIOGRAPHIC_TO_CANONICAL.get(raw, raw)
     if len(alpha3) == 2:
@@ -390,11 +448,20 @@ def _is_forced(info):
     return bool(_int_or_zero(info.get("forced"))) or "forced" in name.split()
 
 
-def _format_from_attachment(info):
-    codec = str(info.get("codec") or "").lower()
-    if not codec:
-        return "srt"
-    return SUBTITLE_CODEC_FORMATS.get(codec)
+def _format_from_attachment(info, url=None):
+    codec = str(info.get("format") or info.get("codec") or "").strip().lower()
+    if codec:
+        return SUBTITLE_CODEC_FORMATS.get(codec)
+    if url:
+        parsed = urllib.parse.urlsplit(str(url))
+        qs_name = (urllib.parse.parse_qs(parsed.query).get("filename") or [""])[0]
+        for candidate in (qs_name, parsed.path):
+            lowered = str(candidate or "").lower().removesuffix(".xz")
+            if "." in lowered:
+                mapped = SUBTITLE_CODEC_FORMATS.get(lowered.rsplit(".", 1)[-1])
+                if mapped:
+                    return mapped
+    return "srt"
 
 
 def _storage_url(subtitle_id):
@@ -411,19 +478,20 @@ def _content_payload(body, fmt):
             "encoding": "utf-8",
             "empty": True,
         }
-    encoding = "utf-8"
-    try:
-        body.decode("utf-8")
-    except UnicodeDecodeError:
-        encoding = "latin-1"
-    return {
+    payload = {
         "content_b64": _base64.b64encode(body).decode("ascii"),
         "content_sha256": _hashlib.sha256(body).hexdigest(),
         "content_type": _content_type(fmt),
         "format": fmt,
-        "encoding": encoding,
         "empty": False,
     }
+    try:
+        body.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    else:
+        payload["encoding"] = "utf-8"
+    return payload
 
 
 def _content_type(fmt):

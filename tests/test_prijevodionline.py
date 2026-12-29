@@ -161,6 +161,20 @@ def confirm_insufficient(status=400):
     return api_error(status, "Tokens/InsufficientBalance", "Insufficient token balance")
 
 
+def ticket_ok(ticket="TICKET123", tokens_spent=0, headers=None, wrapped=True):
+    """Download ticket success from POST /api/v1/downloads/ticket."""
+    body = {"outcome": "ticket", "ticket": ticket, "tokensSpent": tokens_spent}
+    return ok({"download": body} if wrapped else body, headers)
+
+
+def ticket_refused(reason, tokens_spent=0, headers=None, wrapped=True, **details):
+    """Download ticket refusal (HTTP 200) from POST /api/v1/downloads/ticket."""
+    refusal = {"reason": reason}
+    refusal.update(details)
+    body = {"outcome": "refused", "refusal": refusal, "tokensSpent": tokens_spent}
+    return ok({"download": body} if wrapped else body, headers)
+
+
 def season_items(**changes):
     data = season_capture()
     for item in data["translations"]["items"]:
@@ -270,8 +284,10 @@ def anonymous_site(translations=None, movies=None, series_results=None, movie_re
     site.on("GET", API + "/translations/series", ok(translations or season_capture()))
     site.on("GET", API + "/movies/by-slug/inception-2010", ok(_fixture("api_movie_by_slug")))
     site.on("GET", API + "/translations/movies", ok(movies or movie_items()))
+    site.on("POST", API + "/downloads/ticket", ticket_ok())
     site.on("GET", API + "/translations/series/120299/download", zip_answer())
     site.on("GET", API + "/translations/series/165016/download", zip_answer())
+    site.on("GET", API + "/translations/movies/580/download", zip_answer())
     return site
 
 
@@ -741,6 +757,210 @@ class AnonymousSearchTests(ProviderTestCase):
         self.assertEqual({item["provider_payload"]["access"] for item in results}, {"owned"})
         self.assertEqual(len(results), 3)
 
+    def test_behind_tokens_false_with_null_price_is_free_while_true_stays_invalid(self):
+        # Live API schema (December 2026): free series and movie translations carry
+        # behindTokens=False with price=None, while token-gated items carry
+        # behindTokens=True with an integer price.
+        data = season_capture()
+        for item in data["translations"]["items"]:
+            item.update(behindTokens=False, price=None, isPurchased=False, isRevoked=False)
+        site = anonymous_site(translations=data)
+        results = self.provider(site).search(GOT_S01E02, [HRV, SRP], {})
+        self.assertEqual(len(results), 3)
+        self.assertEqual({item["provider_payload"]["access"] for item in results}, {"free"})
+        self.assertEqual({item["provider_payload"]["list_price"] for item in results}, {0})
+
+        # A member also sees behindTokens=False, price=None as free without spending.
+        member_site = cookie_member_site(member=member_me(series_free=False), translations=data)
+        member_results = self.provider(member_site).search(
+            GOT_S01E02, [HRV, SRP], {"session_cookie": COOKIE_HEADER}
+        )
+        self.assertEqual(len(member_results), 3)
+        self.assertEqual({item["provider_payload"]["access"] for item in member_results}, {"free"})
+
+        # behindTokens=True with price=None MUST still be rejected as invalid (never free).
+        self.assertEqual(self.mod._item_price({"behindTokens": True, "price": None}), (False, None))
+        # Missing behindTokens with price=None MUST still be rejected.
+        self.assertEqual(self.mod._item_price({"price": None}), (False, None))
+        # A positive integer price wins conservatively even if behindTokens is False.
+        self.assertEqual(self.mod._item_price({"behindTokens": False, "price": 2}), (True, 2))
+
+        broken_data = season_capture()
+        for item in broken_data["translations"]["items"]:
+            item.update(behindTokens=True, price=None, isPurchased=False, isRevoked=False)
+        broken_site = anonymous_site(translations=broken_data)
+        with self.assertRaisesRegex(self.mod.ServiceUnavailable, r"API changed \(/translations/series\)"):
+            self.provider(broken_site).search(GOT_S01E02, [HRV, SRP], {})
+
+    def test_country_qualified_series_lookup_slug_tiebreak_and_matches(self):
+        self.assertEqual(self.mod.strip_title_qualifiers("Shameless (US)"), ("Shameless", None, "us"))
+        self.assertEqual(self.mod.strip_title_qualifiers("Shameless (US) (2011)"), ("Shameless", 2011, "us"))
+        self.assertEqual(self.mod.strip_title_qualifiers("Shameless (2011) (US)"), ("Shameless", 2011, "us"))
+        self.assertEqual(self.mod.strip_title_qualifiers("Doctor Who (2005)"), ("Doctor Who", 2005, None))
+        self.assertEqual(self.mod.strip_title_qualifiers("Show (TV)"), ("Show (TV)", None, None))
+        self.assertEqual(self.mod.strip_title_qualifiers("(US)"), ("(US)", None, None))
+
+        twins = [
+            {
+                "type": "series",
+                "id": 711,
+                "slug": "shameless",
+                "title": "Shameless",
+                "originalTitle": "Shameless",
+                "premiereYear": 2004,
+            },
+            {
+                "type": "series",
+                "id": 913,
+                "slug": "shameless-us",
+                "title": "Shameless",
+                "originalTitle": "Shameless",
+                "premiereYear": 2011,
+            },
+        ]
+        self.assertEqual(self.mod.match_series(twins, "Shameless (US)", 2011)["id"], 913)
+        self.assertEqual(self.mod.match_series(twins, "Shameless (US)", None)["id"], 913)
+        # Do not match a wrong-year UK remake when only 2004 exists and 2011 was requested.
+        self.assertIsNone(self.mod.match_series([twins[0]], "Shameless (US)", 2011))
+
+        # End-to-end search reproducing Shameless (US) (2011) S10E10 with live API shape.
+        bos = {"alpha3": "bos", "alpha2": "bs", "script": None, "hi": False, "forced": False}
+        shameless_season = {
+            "seasons": {"items": [{"id": 3269, "seriesId": 913, "seasonNumber": 10}], "total": 1}
+        }
+        shameless_row = {
+            "id": 139890,
+            "seriesId": 913,
+            "seasonId": 3269,
+            "username": "uploader",
+            "name": "10x10 - Now Leaving Illinois 720p.WEB-DL BS",
+            "description": "720p.WEB.x265-MiNX / memich",
+            "fileName": "10x10.zip",
+            "status": "approved",
+            "languageCode": "bs",
+            "releaseFormatName": None,
+            "hearingImpaired": False,
+            "machineTranslated": False,
+            "seriesTitle": "Shameless",
+            "seriesOriginalTitle": "Shameless",
+            "seasonNumber": 10,
+            "episodeNumber": 10,
+            "fileId": 157960,
+            "isPublished": True,
+            "behindTokens": False,
+            "price": None,
+            "isPurchased": False,
+            "isRevoked": False,
+        }
+
+        site = FakeSite()
+        site.on("GET", API + "/auth/me", ok(ANON_ME))
+        site.on(
+            "GET",
+            API + "/search/results",
+            lambda call: (
+                ok({"results": {"items": twins, "total": 2}})
+                if call["query"].get("q") == "Shameless"
+                else ok({"results": {"items": [], "total": 0}})
+            ),
+        )
+        site.on("GET", API + "/series/913/seasons", ok(shameless_season))
+        site.on("GET", API + "/translations/series", ok({"translations": {"items": [shameless_row], "total": 1}}))
+        video = {
+            "kind": "episode",
+            "series": "Shameless (US)",
+            "season": 10,
+            "episode": 10,
+            "year": 2011,
+            "resolution": "720p",
+            "source": "Web",
+            "release_group": "TBS",
+        }
+        results = self.provider(site).search(video, [SRP, HRV, bos], {})
+        self.assertEqual([item["id"] for item in results], ["prijevodionline-s139890-bos"])
+        self.assertTrue({"series", "season", "episode", "year", "resolution"}.issubset(results[0]["matches"]))
+
+    def test_series_tmdb_fallback_and_imdb_conflict_guard(self):
+        bos = {"alpha3": "bos", "alpha2": "bs", "script": None, "hi": False, "forced": False}
+        shameless_season = {
+            "seasons": {"items": [{"id": 3269, "seriesId": 913, "seasonNumber": 10}], "total": 1}
+        }
+        shameless_row = {
+            "id": 139890,
+            "seriesId": 913,
+            "seasonId": 3269,
+            "username": "uploader",
+            "name": "10x10 720p",
+            "description": "",
+            "fileName": "10x10.zip",
+            "status": "approved",
+            "languageCode": "bs",
+            "hearingImpaired": False,
+            "machineTranslated": False,
+            "seriesTitle": "Completely Different Localized Title",
+            "seriesOriginalTitle": "Completely Different Localized Title",
+            "seasonNumber": 10,
+            "episodeNumber": 10,
+            "fileId": 157960,
+            "isPublished": True,
+            "behindTokens": False,
+            "price": None,
+            "isPurchased": False,
+            "isRevoked": False,
+        }
+
+        def make_site():
+            s = FakeSite()
+            s.on("GET", API + "/auth/me", ok(ANON_ME))
+            s.on("GET", API + "/search/results", ok({"results": {"items": [], "total": 0}}))
+            s.on(
+                "GET",
+                API + "/series",
+                lambda call: (
+                    ok(
+                        {
+                            "series": {
+                                "items": [
+                                    {
+                                        "id": 913,
+                                        "slug": "shameless-us",
+                                        "title": "Shameless",
+                                        "premiereDate": "2011-01-09",
+                                        "tmdbId": 34307,
+                                        "imdbId": "tt1586680",
+                                    }
+                                ],
+                                "total": 1,
+                            }
+                        }
+                    )
+                    if call["query"].get("tmdbId") == "34307"
+                    else ok({"series": {"items": [], "total": 0}})
+                ),
+            )
+            s.on("GET", API + "/series/913/seasons", ok(shameless_season))
+            s.on("GET", API + "/translations/series", ok({"translations": {"items": [shameless_row], "total": 1}}))
+            return s
+
+        site = make_site()
+        video = {
+            "kind": "episode",
+            "series": "Unlisted Alias",
+            "season": 10,
+            "episode": 10,
+            "year": 2011,
+            "series_tmdb_id": 34307,
+            "series_imdb_id": "tt1586680",
+        }
+        results = self.provider(site).search(video, [bos], {})
+        self.assertEqual([item["id"] for item in results], ["prijevodionline-s139890-bos"])
+        self.assertIn("series", results[0]["matches"])
+        self.assertIn("series_imdb_id", results[0]["matches"])
+
+        # IMDb mismatch on tmdbId fallback must be rejected.
+        bad_video = dict(video, series_imdb_id="tt9999999")
+        self.assertEqual(self.provider(make_site()).search(bad_video, [bos], {}), [])
+
     def test_movie_multi_cd_rows_are_skipped(self):
         data = movie_items()
         data["movieTranslations"]["items"][-1]["cdCount"] = 2
@@ -860,9 +1080,21 @@ class AnonymousDownloadTests(ProviderTestCase):
         self.assertEqual(base64.b64decode(result["archive_b64"]), GOT_ZIP)
         self.assertEqual(result["archive_sha256"], hashlib.sha256(GOT_ZIP).hexdigest())
         self.assertEqual(result["episode"], 2)
-        self.assertEqual(site.paths(), [("GET", API + "/translations/series/120299/download")])
+        self.assertEqual(
+            site.paths(),
+            [
+                ("POST", API + "/downloads/ticket"),
+                ("GET", API + "/translations/series/120299/download"),
+            ],
+        )
+        self.assertEqual(json.loads(site.calls[0]["body"]), {"section": "series", "translationIds": [120299]})
+        fp = site.calls[0]["headers"]["X-PO-Fingerprint"]
+        self.assertRegex(fp, r"^[0-9a-f]{64}$")
+        self.assertEqual(site.calls[1]["headers"]["X-PO-Fingerprint"], fp)
+        self.assertEqual(site.calls[1]["query"], {"ticket": "TICKET123"})
         self.assertNotIn("Cookie", site.calls[0]["headers"])
-        self.assertEqual(site.calls[0]["headers"]["Accept"], "*/*")
+        self.assertNotIn("Cookie", site.calls[1]["headers"])
+        self.assertEqual(site.calls[1]["headers"]["Accept"], "*/*")
 
     def test_anonymous_granted_series_download_is_direct_and_never_quotes(self):
         site = anonymous_site()
@@ -871,7 +1103,13 @@ class AnonymousDownloadTests(ProviderTestCase):
         site.reset()
         result = provider.download(results[0]["provider_payload"], HRV, {})
         self.assertIn("archive_b64", result)
-        self.assertEqual(site.paths(), [("GET", API + "/translations/series/120299/download")])
+        self.assertEqual(
+            site.paths(),
+            [
+                ("POST", API + "/downloads/ticket"),
+                ("GET", API + "/translations/series/120299/download"),
+            ],
+        )
         self.assertFalse([call for call in site.calls if "/purchases" in call["path"]])
 
     def test_anonymous_download_refused_raises_account_required_and_hides_until_ttl(self):
@@ -1087,6 +1325,7 @@ class PaidDownloadTests(ProviderTestCase):
         self.assertIn("Allow token-priced downloads", str(caught.exception))
         self.assertEqual(site.count("POST", API + "/purchases/intent"), 1)
         self.assertEqual(site.count("POST", API + "/purchases/confirm"), 0)
+        self.assertEqual(site.count("POST", API + "/downloads/ticket"), 0)
         self.assertEqual(site.count("GET", API + "/translations/series/120299/download"), 0)
         # The grant proved unreliable, so the row is now priced and hidden.
         with self.assertLogs("prijevodionline", "INFO") as logs:
@@ -1462,11 +1701,18 @@ class PaidDownloadTests(ProviderTestCase):
             [
                 ("POST", API + "/purchases/intent"),
                 ("POST", API + "/purchases/confirm"),
+                ("POST", API + "/downloads/ticket"),
                 ("GET", API + "/translations/series/120299/download"),
             ],
         )
         self.assertEqual(json.loads(site.calls[0]["body"]), {"translationId": 120299, "translationType": "series"})
         self.assertEqual(json.loads(site.calls[1]["body"]), {"token": "QUOTETOKEN"})
+        self.assertEqual(json.loads(site.calls[2]["body"]), {"section": "series", "translationIds": [120299]})
+        self.assertEqual(site.calls[3]["query"], {"ticket": "TICKET123"})
+        fp = site.calls[2]["headers"]["X-PO-Fingerprint"]
+        self.assertRegex(fp, r"^[0-9a-f]{64}$")
+        self.assertEqual(site.calls[1]["headers"]["X-PO-Fingerprint"], fp)
+        self.assertEqual(site.calls[3]["headers"]["X-PO-Fingerprint"], fp)
         self.assertIn("spent 1 token on series subtitle 120299", "\n".join(logs.output))
         # The snapshot and the season list are fetched fresh after a purchase.
         site.reset()
@@ -2188,7 +2434,7 @@ class SecretTests(ProviderTestCase):
         outputs, errors, providers, solver_payloads, calls = [], [], [], [], []
         try:
             # Degraded search: the login fails and the site echoes the username.
-            site, account = anonymous_site(), None
+            site = anonymous_site()
             PasswordSite(site, login=api_error(401, "Auth/InvalidCredentials", f"Unknown user {USER} {PASSWORD}"))
             provider = self.provider(site)
             outputs.append(provider.search(GOT_S01E02, [HRV], {"account_name": USER, "account_password": PASSWORD}))
@@ -2201,7 +2447,7 @@ class SecretTests(ProviderTestCase):
 
             # Account search, a paid download and a failed confirm.
             site = anonymous_site()
-            account = PasswordSite(site)
+            PasswordSite(site)
             site.on("POST", API + "/purchases/intent", quote_purchase(120299))
             site.on("POST", API + "/purchases/confirm", confirm_ok(120299), (500, {}, f"error for {USER}".encode()))
             site.on(
@@ -2346,7 +2592,7 @@ class ManifestTests(ProviderTestCase):
         for key in properties:
             self.assertFalse(key in ("timeout", "timeout_seconds", "worker_timeout") or key.endswith("_timeout_seconds"), key)
         self.assertEqual(manifest["supported_media"], ["episode", "movie"])
-        self.assertEqual(manifest["version"], "0.3.2")
+        self.assertEqual(manifest["version"], "0.3.5")
 
     def test_manifest_declares_no_account_requirement(self):
         # The Provider Hub derives its sign-up badge from the setting keys: a
@@ -2410,6 +2656,435 @@ class ManifestTests(ProviderTestCase):
             text = path.read_text("utf-8")
             self.assertIsNone(forbidden.search(text), path.name)
             walk(json.loads(text), path.name)
+
+
+class TicketAndHardeningTests(ProviderTestCase):
+    def test_tracking_ticket_invalid_raises_service_unavailable_without_poisoning(self):
+        site = anonymous_site()
+        site.on(
+            "GET",
+            API + "/translations/series/120299/download",
+            lambda _r: (
+                403,
+                {"content-type": "application/json"},
+                json.dumps(
+                    {
+                        "error": {
+                            "code": "Tracking/TicketInvalid",
+                            "message": "Download ticket refused: missing",
+                        }
+                    }
+                ).encode("utf-8"),
+            ),
+        )
+        provider = self.provider(site)
+        with self.assertRaises(self.mod.ServiceUnavailable):
+            provider.download(self.payload(access="granted"), HRV, {})
+        self.assertFalse(provider._anonymous_grant_refused.get("series"))
+
+    def test_download_ticket_movie_section_singular_urlencoding_and_unwrapped(self):
+        # Movie ticket must send section="movie" (singular) and URL-encode the
+        # ticket token onto GET /translations/movies/{id}/download?ticket=...
+        raw_ticket = "abc+def/ghi=123.sig_ok"
+        site = cookie_member_site()
+        site.on("POST", API + "/downloads/ticket", ticket_ok(ticket=raw_ticket, wrapped=False))
+        provider = self.provider(site)
+        config = {"session_cookie": COOKIE_HEADER}
+        result = provider.download(
+            self.payload(580, kind="movie", access="free", list_price=0), HRV, config
+        )
+        self.assertIn("archive_b64", result)
+        ticket_call = next(c for c in site.calls if c["path"] == API + "/downloads/ticket")
+        dl_call = next(c for c in site.calls if c["path"] == API + "/translations/movies/580/download")
+        self.assertEqual(json.loads(ticket_call["body"]), {"section": "movie", "translationIds": [580]})
+        self.assertEqual(dl_call["query"], {"ticket": raw_ticket})
+        self.assertIn("ticket=abc%2Bdef%2Fghi%3D123.sig_ok", dl_call["url"])
+        self.assertEqual(ticket_call["headers"]["X-PO-Fingerprint"], dl_call["headers"]["X-PO-Fingerprint"])
+
+    def test_download_fingerprint_is_stable_deterministic_and_non_rotating(self):
+        site_a = anonymous_site()
+        provider_a = self.provider(site_a)
+        provider_a.download(self.payload(access="free", list_price=0), HRV, {})
+        provider_a.download(self.payload(165016, access="free", list_price=0), SRP, {})
+
+        site_b = anonymous_site()
+        provider_b = self.provider(site_b)
+        provider_b.download(self.payload(access="free", list_price=0), HRV, {})
+
+        anon_fps = [
+            call["headers"]["X-PO-Fingerprint"]
+            for call in site_a.calls + site_b.calls
+            if call["path"] == API + "/downloads/ticket"
+        ]
+        self.assertEqual(len(anon_fps), 3)
+        self.assertEqual(len(set(anon_fps)), 1)
+        self.assertRegex(anon_fps[0], r"^[0-9a-f]{64}$")
+
+        # Member fingerprint is stable across calls and distinct from anonymous and another member.
+        site_m = cookie_member_site()
+        provider_m = self.provider(site_m)
+        provider_m.download(self.payload(access="free", list_price=0), HRV, {"session_cookie": COOKIE_HEADER})
+        provider_m.download(self.payload(165016, access="free", list_price=0), SRP, {"session_cookie": COOKIE_HEADER})
+        member_fps = [
+            call["headers"]["X-PO-Fingerprint"]
+            for call in site_m.calls
+            if call["path"] == API + "/downloads/ticket"
+        ]
+        self.assertEqual(len(set(member_fps)), 1)
+        self.assertNotEqual(member_fps[0], anon_fps[0])
+
+        other_member = member_me()
+        other_member["user"]["id"] = 9999
+        site_m2 = cookie_member_site(member=other_member)
+        self.provider(site_m2).download(self.payload(access="free", list_price=0), HRV, {"session_cookie": COOKIE_HEADER})
+        other_fp = next(c["headers"]["X-PO-Fingerprint"] for c in site_m2.calls if c["path"] == API + "/downloads/ticket")
+        self.assertNotEqual(other_fp, member_fps[0])
+
+    def test_visitor_cookie_is_kept_only_for_po_visitor_and_bound_to_download(self):
+        visitor_id = "5208541c-427f-4ed1-ac61-ed7036ba8996"
+        headers = [
+            (
+                "Set-Cookie",
+                f"po_visitor={visitor_id}; Max-Age=31536000; Domain=.prijevodi-online.org; Path=/; HttpOnly; Secure",
+            ),
+            ("Set-Cookie", "PHPSESSID=SHOULD_BE_DROPPED; Path=/; Secure"),
+            ("Set-Cookie", "po_visitor=EVIL; Domain=.evilprijevodi-online.org; Path=/; Secure"),
+        ]
+        site = anonymous_site()
+        site.on("POST", API + "/downloads/ticket", ticket_ok(headers=headers), ticket_ok(ticket="TICKET456"))
+        provider = self.provider(site)
+        provider.download(self.payload(access="free", list_price=0), HRV, {})
+        dl_call_1 = next(c for c in site.calls if c["path"] == API + "/translations/series/120299/download")
+        self.assertEqual(dl_call_1["headers"].get("Cookie"), f"po_visitor={visitor_id}")
+        self.assertEqual([c.name for c in provider._anonymous.jar], ["po_visitor"])
+
+        # Subsequent download reuses the same honest visitor cookie.
+        provider.download(self.payload(165016, access="free", list_price=0), SRP, {})
+        ticket_calls = [c for c in site.calls if c["path"] == API + "/downloads/ticket"]
+        self.assertEqual(ticket_calls[1]["headers"].get("Cookie"), f"po_visitor={visitor_id}")
+        # Visitor cookie is scrubbed from log/error text.
+        self.assertEqual(provider._scrub(f"leak {visitor_id} here"), "leak *** here")
+
+    def test_ticket_refusal_reasons_honored_without_bypass(self):
+        fixed_now = 1798462800.0  # 2026-12-28T13:00:00Z
+
+        # 1. cooldown -> APIThrottled with retryAfterSeconds (int, float ceiled, huge clamped, invalid fallback)
+        for raw_retry, expected_wait in (
+            (95, 95),
+            (4.2, 5),
+            ("4.2", 5),
+            (999999999, 86400),
+            (0, self.mod.DEFAULT_RETRY_AFTER_SECONDS),
+            (-3, self.mod.DEFAULT_RETRY_AFTER_SECONDS),
+            (True, self.mod.DEFAULT_RETRY_AFTER_SECONDS),
+            ("nan", self.mod.DEFAULT_RETRY_AFTER_SECONDS),
+            ("inf", self.mod.DEFAULT_RETRY_AFTER_SECONDS),
+            (None, self.mod.DEFAULT_RETRY_AFTER_SECONDS),
+        ):
+            site = anonymous_site()
+            site.on("POST", API + "/downloads/ticket", ticket_refused("cooldown", retryAfterSeconds=raw_retry))
+            provider = self.provider(site)
+            with self.assertRaises(self.mod.APIThrottled) as caught:
+                provider.download(self.payload(access="granted"), HRV, {})
+            self.assertEqual(caught.exception.retry_after, expected_wait, raw_retry)
+            self.assertEqual(site.count("GET", API + "/translations/series/120299/download"), 0)
+            self.assertFalse(provider._anonymous_grant_refused.get("series"))
+
+        # 2. daily_cap and movie_cap -> APIThrottled honoring resetsAt
+        for reason, signed_in, expect_signin_hint in (
+            ("daily_cap", False, True),
+            ("daily_cap", True, False),
+            ("movie_cap", True, False),
+        ):
+            site = anonymous_site()
+            site.on(
+                "POST",
+                API + "/downloads/ticket",
+                ticket_refused(reason, resetsAt="2026-12-28T15:00:00.000Z", signedIn=signed_in),
+            )
+            provider = self.provider(site)
+            provider._wall_time = lambda: fixed_now
+            with self.assertRaises(self.mod.APIThrottled) as caught:
+                provider.download(self.payload(access="granted"), HRV, {})
+            self.assertEqual(caught.exception.retry_after, 7200, reason)
+            self.assertEqual("Sign in with an account" in str(caught.exception), expect_signin_hint, (reason, signed_in))
+            self.assertEqual(site.count("GET", API + "/translations/series/120299/download"), 0)
+
+        # 3. captcha_required -> ServiceUnavailable immediately, zero bypass / zero FlareSolverr
+        site = anonymous_site()
+        site.on(
+            "POST",
+            API + "/downloads/ticket",
+            ticket_refused("captcha_required", provider="turnstile", siteKey="0x4AAAA"),
+        )
+        provider = self.provider(site)
+        with self.assertRaisesRegex(
+            self.mod.ServiceUnavailable, "Prijevodi-Online requested a CAPTCHA verification for this download"
+        ):
+            provider.download(self.payload(access="granted"), HRV, {"flaresolverr_url": "http://fs:8191/v1"})
+        self.assertEqual(site.count("POST", API + "/downloads/ticket"), 1)
+        self.assertEqual(site.count("GET", API + "/translations/series/120299/download"), 0)
+        self.assertFalse(provider._anonymous_grant_refused.get("series"))
+
+        # 4. blocked and temporarily_blocked -> ServiceUnavailable, scrubbed
+        site = anonymous_site()
+        site.on(
+            "POST",
+            API + "/downloads/ticket",
+            ticket_refused(
+                "temporarily_blocked",
+                cause="downloadRate",
+                endsAt="2026-12-28T16:00:00Z",
+                message=f"Rate block for {USER}",
+            ),
+        )
+        provider = self.provider(site)
+        with self.assertRaises(self.mod.ServiceUnavailable) as caught:
+            provider.download(
+                self.payload(access="free", list_price=0), HRV, {"account_name": USER}
+            )
+        self.assertIn("temporarily blocked", str(caught.exception))
+        self.assertIn("downloadRate", str(caught.exception))
+        self.assertIn("2026-12-28T16:00:00Z", str(caught.exception))
+        self.assertNotIn(USER, str(caught.exception))
+        self.assertEqual(site.count("GET", API + "/translations/series/120299/download"), 0)
+
+        site = anonymous_site()
+        site.on("POST", API + "/downloads/ticket", ticket_refused("blocked", cause="vpn", message="VPN not allowed"))
+        with self.assertRaisesRegex(self.mod.ServiceUnavailable, "blocked downloads.*vpn"):
+            self.provider(site).download(self.payload(access="free", list_price=0), HRV, {})
+
+        # Non-string endsAt must not be coerced into "(until 99999)".
+        site = anonymous_site()
+        site.on("POST", API + "/downloads/ticket", ticket_refused("temporarily_blocked", cause="other", endsAt=99999))
+        with self.assertRaises(self.mod.ServiceUnavailable) as caught:
+            self.provider(site).download(self.payload(access="free", list_price=0), HRV, {})
+        self.assertNotIn("until", str(caught.exception))
+        self.assertNotIn("99999", str(caught.exception))
+
+        # 5. consent_required -> ServiceUnavailable; bulk_not_allowed -> ValueError
+        site = anonymous_site()
+        site.on("POST", API + "/downloads/ticket", ticket_refused("consent_required"))
+        with self.assertRaisesRegex(self.mod.ServiceUnavailable, "consent"):
+            self.provider(site).download(self.payload(access="free", list_price=0), HRV, {})
+
+        site = anonymous_site()
+        site.on("POST", API + "/downloads/ticket", ticket_refused("bulk_not_allowed"))
+        with self.assertRaisesRegex(ValueError, "bulk"):
+            self.provider(site).download(self.payload(access="free", list_price=0), HRV, {})
+
+        # 6. Malformed ticket answers -> ServiceUnavailable without downloading
+        for bad in (
+            ok({"download": {"outcome": "ticket", "ticket": ""}}),
+            ok({"download": {"outcome": "ticket", "ticket": "bad token\n"}}),
+            ok({"download": {"outcome": "unknown_state"}}),
+            (200, {"content-type": "text/html"}, b"<!doctype html><html></html>"),
+            (302, {"location": "/login"}, b""),
+        ):
+            site = anonymous_site()
+            site.on("POST", API + "/downloads/ticket", bad)
+            with self.assertRaisesRegex(self.mod.ServiceUnavailable, "API changed"):
+                self.provider(site).download(self.payload(access="free", list_price=0), HRV, {})
+            self.assertEqual(site.count("GET", API + "/translations/series/120299/download"), 0)
+
+    def test_ticket_http_error_envelopes_route_cleanly(self):
+        # Anonymous 403 Tracking/Forbidden -> AccountRequired + learns refusal for granted
+        site = anonymous_site()
+        site.on("POST", API + "/downloads/ticket", api_error(403, "Tracking/Forbidden", "Downloading these subtitles is not allowed"))
+        provider = self.provider(site)
+        with self.assertRaises(self.mod.AccountRequired):
+            provider.download(self.payload(access="granted"), HRV, {})
+        self.assertTrue(provider._anonymous_grant_refused.get("series"))
+
+        # 403 Tracking/SiteBlocked -> ServiceUnavailable WITHOUT poisoning granted state
+        site = anonymous_site()
+        site.on("POST", API + "/downloads/ticket", api_error(403, "Tracking/SiteBlocked", "Blocked"))
+        provider = self.provider(site)
+        with self.assertRaisesRegex(self.mod.ServiceUnavailable, "blocked access"):
+            provider.download(self.payload(access="granted"), HRV, {})
+        self.assertFalse(provider._anonymous_grant_refused.get("series"))
+
+        # Member 401 Auth/Unauthorized on expired session renews once and succeeds
+        site = anonymous_site()
+        account = PasswordSite(site)
+        provider = self.provider(site)
+        config = {"account_name": USER, "account_password": PASSWORD}
+        provider.search(GOT_S01E02, [HRV], config)
+        account.expire()
+
+        def ticket_auth(call):
+            if any(f"PHPSESSID={v}" in call["headers"].get("Cookie", "") for v in account.valid):
+                return ticket_ok()
+            return api_error(401, "Auth/Unauthorized", "Not signed in")
+
+        site.on("POST", API + "/downloads/ticket", ticket_auth)
+        result = provider.download(self.payload(access="free", list_price=0), HRV, config)
+        self.assertIn("archive_b64", result)
+        self.assertEqual(account.logins, 2)
+
+        # Member 402 on owned -> PaidDownloadRefused; 400 InsufficientBalance -> InsufficientTokens
+        owned_list = with_variant(season_capture(), "translations", 0, isPurchased=True, isRevoked=False)
+        site = cookie_member_site(translations=owned_list)
+        site.on("POST", API + "/downloads/ticket", api_error(402, "Tokens/PurchaseRequired", "Buy first"))
+        with self.assertRaisesRegex(self.mod.PaidDownloadRefused, "listed this subtitle as bought.*nothing was spent"):
+            self.provider(site).download(self.payload(access="owned", parent_id=3391), HRV, {"session_cookie": COOKIE_HEADER})
+
+        site = cookie_member_site()
+        site.on("POST", API + "/downloads/ticket", api_error(400, "Tokens/InsufficientBalance", "Not enough"))
+        with self.assertRaisesRegex(self.mod.InsufficientTokens, "nothing was spent"):
+            self.provider(site).download(self.payload(access="free", list_price=0), HRV, {"session_cookie": COOKIE_HEADER})
+
+        # 404 Translation/NotFound, 451 Copyright, 404 Route not found, 400 VALIDATION_ERROR, 403 Purchase/MovieCap
+        cases = (
+            (api_error(404, "Translation/NotFound", "Gone"), ValueError, "removed"),
+            (api_error(451, "Copyright/InfringementNotice", "Blocked", data={"title": "Show"}), self.mod.DownloadBlocked, "copyright notice"),
+            (api_error(404, "NOT_FOUND", "Route not found"), self.mod.ServiceUnavailable, "API changed"),
+            (api_error(400, "VALIDATION_ERROR", "Bad body"), ValueError, "invalid"),
+            (api_error(403, "Purchase/Blocked", "Blocked"), self.mod.ServiceUnavailable, "blocked downloads"),
+            (api_error(403, "Purchase/MovieCap", "Cap", data={"resetsAt": "2026-12-28T15:00:00Z"}), self.mod.APIThrottled, "movie download limit"),
+        )
+        for answer, exc_type, pattern in cases:
+            site = anonymous_site()
+            site.on("POST", API + "/downloads/ticket", answer)
+            with self.assertRaisesRegex(exc_type, pattern):
+                self.provider(site).download(self.payload(access="free", list_price=0), HRV, {})
+
+    def test_ticket_never_called_for_unapproved_paid_and_records_unexpected_tokens_spent(self):
+        # Priced item with spending off MUST NOT touch /downloads/ticket.
+        site = cookie_member_site()
+        provider = self.provider(site)
+        with self.assertRaises(self.mod.PaidDownloadRefused):
+            provider.download(
+                self.payload(access="priced", list_price=1),
+                HRV,
+                {"session_cookie": COOKIE_HEADER, "allow_paid_downloads": False},
+            )
+        self.assertEqual(site.count("POST", API + "/downloads/ticket"), 0)
+
+        # Unexpected tokensSpent > 0 from /downloads/ticket records confirmed in ledger,
+        # triggers overcharge guard, and never claims "nothing was spent" on download failure.
+        site = cookie_member_site()
+        site.on("POST", API + "/downloads/ticket", ticket_ok(tokens_spent=1))
+        site.on("GET", API + "/translations/series/120299/download", (500, {}, b"boom"))
+        provider = self.provider(site)
+        config = {"session_cookie": COOKIE_HEADER, "allow_paid_downloads": True, "max_tokens_per_download": "2"}
+        with self.assertLogs("prijevodionline", "ERROR") as logs:
+            with self.assertRaises(self.mod.ServiceUnavailable) as caught:
+                provider.download(self.payload(access="free", list_price=0), HRV, config)
+        self.assertIn("spent 1 token via download ticket", "\n".join(logs.output))
+        self.assertIn("spent 1 token via download ticket", str(caught.exception))
+        self.assertNotIn("nothing was spent", str(caught.exception))
+        # Ledger marks the subtitle confirmed so a later priced retry never buys it twice.
+        site.on("POST", API + "/purchases/intent", quote_purchase(120299, cost=1))
+        with self.assertRaises(self.mod.PurchaseUncertain):
+            provider.download(self.payload(access="priced", list_price=1), HRV, config)
+        # Overcharge guard stops automatic purchases on another subtitle too.
+        site.on("POST", API + "/purchases/intent", quote_purchase(165016, cost=1))
+        with self.assertRaisesRegex(self.mod.PaidDownloadRefused, "charged more than its quote"):
+            provider.download(self.payload(165016, access="priced", list_price=1), SRP, config)
+
+        # Post-purchase double-charge: /purchases/confirm clears session.snapshot = None
+        # before /downloads/ticket runs; tokensSpent > 0 on that ticket MUST still trigger
+        # _record_ticket_spend and _overcharged.
+        site_post = cookie_member_site()
+        site_post.on("POST", API + "/purchases/intent", quote_purchase(120299, cost=1), quote_purchase(165016, cost=1))
+        site_post.on("POST", API + "/purchases/confirm", confirm_ok(120299, cost=1))
+        site_post.on("POST", API + "/downloads/ticket", ticket_ok(tokens_spent=1))
+        provider_post = self.provider(site_post)
+        with self.assertLogs("prijevodionline", "ERROR") as logs:
+            result = provider_post.download(self.payload(access="priced", list_price=1), HRV, config)
+        self.assertIn("archive_b64", result)
+        self.assertIn("spent 1 token via download ticket", "\n".join(logs.output))
+        self.assertTrue(provider_post._overcharged.get(("member", 4242)))
+        with self.assertRaisesRegex(self.mod.PaidDownloadRefused, "charged more than its quote"):
+            provider_post.download(self.payload(165016, access="priced", list_price=1), SRP, config)
+        self.assertEqual(site_post.count("POST", API + "/purchases/confirm"), 1)
+
+        # Also test confirmation envelope wrapper in classify_confirm_outcome.
+        wrapped_confirm = json.dumps(
+            {"confirmation": {"result": "purchased", "purchase": {"id": 888, "tokenCost": 2}}}
+        ).encode("utf-8")
+        self.assertEqual(self.mod.classify_confirm_outcome(200, wrapped_confirm), ("bought", {"id": 888, "tokenCost": 2}))
+
+    def test_ticketed_download_never_replays_single_use_ticket_on_transient_failure(self):
+        route = API + "/translations/series/120299/download"
+        consumed_err = api_error(403, "Tracking/TicketInvalid", "Download ticket refused: used")
+        for first_failure, expected_detail in (
+            ((502, {}, b"bad gateway"), "HTTP 502"),
+            (ConnectionResetError("connection reset"), "ConnectionResetError"),
+        ):
+            site = anonymous_site()
+            site.on("GET", route, first_failure, consumed_err)
+            provider = self.provider(site)
+            with self.assertRaises(self.mod.ServiceUnavailable) as caught:
+                provider.download(self.payload(access="free", list_price=0), HRV, {})
+            self.assertIn(expected_detail, str(caught.exception))
+            self.assertNotIn("download ticket", str(caught.exception))
+            self.assertEqual(site.count("POST", API + "/downloads/ticket"), 1)
+            self.assertEqual(site.count("GET", route), 1)
+            self.assertEqual(self.clock.sleeps, [])
+
+    def test_flaresolverr_scheme_and_cookie_domain_hardening(self):
+        provider = self.mod.PrijevodiOnlineProvider()
+        provider._call = type(
+            "Call",
+            (),
+            {"deadline": 100.0, "delay_seconds": 0.0, "flaresolverr_url": "file:///etc/passwd", "flaresolverr_timeout_ms": 5000},
+        )()
+        with self.assertRaises(self.mod.CloudflareBlockedError):
+            provider._flaresolverr_transport({"cmd": "request.get", "url": self.mod.AUTH_ME_URL, "maxTimeout": 5000})
+
+        jar = self.mod.CookieJar()
+        jar.set_cookie(self.mod._jar_cookie("sid", "abc123456789", domain="evilprijevodi-online.org"))
+        self.assertFalse(self.mod._has_session_cookie(jar))
+        jar.set_cookie(self.mod._jar_cookie("sid", "abc123456789", domain=".prijevodi-online.org"))
+        self.assertTrue(self.mod._has_session_cookie(jar))
+
+    def test_7z_and_forced_backslash_members_and_season_defer(self):
+        seven_z = b"7z\xbc\xaf\x27\x1c" + b"\x00" * 24
+        res_7z = self.mod._download_payload(seven_z, {"kind": "series", "season": 3, "episode": 4})
+        self.assertEqual(res_7z["season"], 3)
+        self.assertEqual(res_7z["episode"], 4)
+
+        with self.assertRaises(ValueError):
+            self.mod._download_payload(
+                _zip_body({"Show.S01E01.Forced.srt": "x"}),
+                {"kind": "series", "season": 1, "episode": 1},
+            )
+        clean = self.mod._download_payload(
+            _zip_body(
+                {
+                    "sub\\.hidden.srt": "hidden",
+                    "__MACOSX\\._Show.S01E01.srt": "mac",
+                    "Show.S01E01.Forced.srt": "forced",
+                    "Show.S01E01.srt": "real",
+                }
+            ),
+            {"kind": "movie"},
+        )
+        self.assertEqual(clean["member"], "Show.S01E01.srt")
+
+        ep_with_forced = self.mod._download_payload(
+            _zip_body(
+                {
+                    "Show.S01E01.Forced.srt": "forced",
+                    "Show.S01E01.srt": "real",
+                }
+            ),
+            {"kind": "series", "season": 1, "episode": 1},
+        )
+        self.assertEqual(ep_with_forced["member"], "Show.S01E01.srt")
+
+        with self.assertRaisesRegex(ValueError, "only forced"):
+            self.mod._download_payload(
+                _zip_body(
+                    {
+                        "Show.S01E01.srt": "wrong episode",
+                        "Show.S01E02.Forced.srt": "forced requested episode",
+                    }
+                ),
+                {"kind": "series", "season": 1, "episode": 2},
+            )
 
 
 if __name__ == "__main__":

@@ -17,7 +17,9 @@ SUBTITLES_URL = "https://hdbits.org/api/subtitles"
 DOWNLOAD_URL = "https://hdbits.org/getdox.php"
 USER_AGENT = "BazarrProviderHub"
 HTTP_TIMEOUT_SECONDS = 15
-ALLOWED_EXTENSIONS = (".ass", ".srt", ".ssa", ".sub", ".vtt", ".zip", ".rar")
+MAX_API_BYTES = 4 * 1024 * 1024
+MAX_DOWNLOAD_BYTES = 32 * 1024 * 1024
+ALLOWED_EXTENSIONS = (".ass", ".srt", ".ssa", ".sub", ".vtt", ".zip", ".rar", ".7z")
 SUBTITLE_EXTENSIONS = (".ass", ".srt", ".ssa", ".sub", ".vtt")
 BLOCKED_TOKENS = frozenset({"extra", "extras", "commentary", "lyrics"})
 IDENTITY_MATCHES = frozenset({"tvdb_id", "imdb_id", "series", "title", "year", "season", "episode"})
@@ -74,7 +76,6 @@ ALPHA2_TO_ALPHA3 = {
     "ba": "bak",
     "be": "bel",
     "bg": "bul",
-    "bh": "bih",
     "bi": "bis",
     "bm": "bam",
     "bn": "ben",
@@ -530,6 +531,8 @@ def parse_subtitles(rows, requested_alpha3, video, base_matches, episode=None, t
     requested = _requested_variant_map(requested_alpha3)
     wanted_season = _safe_nonnegative_int((video or {}).get("season"))
     for row in rows or []:
+        if not isinstance(row, dict):
+            continue
         filename = str(row.get("filename") or "")
         if not filename.lower().endswith(ALLOWED_EXTENSIONS):
             continue
@@ -555,7 +558,7 @@ def parse_subtitles(rows, requested_alpha3, video, base_matches, episode=None, t
                 wanted_episode = int(episode)
             except (TypeError, ValueError):
                 wanted_episode = None
-            archive = filename.lower().endswith((".zip", ".rar"))
+            archive = filename.lower().endswith((".zip", ".rar", ".7z"))
             if markers and not _spans_episode(name, wanted_season, wanted_episode, between=archive):
                 continue
             # An unnumbered row is only trusted when its torrent names the episode;
@@ -568,6 +571,8 @@ def parse_subtitles(rows, requested_alpha3, video, base_matches, episode=None, t
                 continue
         release_info = str(row.get("title") or filename)
         subtitle_id = row.get("id")
+        if subtitle_id is None or str(subtitle_id).strip() == "":
+            continue
         parsed.append(
             {
                 "subtitle_id": subtitle_id,
@@ -630,6 +635,34 @@ def _delay(config):
         delay_ms = 0
     if delay_ms > 0:
         time.sleep(min(delay_ms, 5000) / 1000.0)
+
+
+def _hdbits_url_ok(url):
+    try:
+        parsed = urllib.parse.urlsplit(str(url or ""))
+        port = parsed.port
+    except ValueError:
+        return False
+    host = (parsed.hostname or "").lower()
+    return (
+        parsed.scheme.lower() == "https"
+        and host in {"hdbits.org", "www.hdbits.org"}
+        and port in (None, 443)
+        and parsed.username is None
+        and parsed.password is None
+    )
+
+
+class _HDBitsRedirectGuard(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects away from HTTPS hdbits.org so passkeys never leak."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        if not _hdbits_url_ok(resolved):
+            if fp is not None:
+                fp.close()
+            raise ValueError("hdbits redirect target is outside hdbits.org")
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
 
 
 class HDBitsProvider:
@@ -770,6 +803,8 @@ class HDBitsProvider:
         }
 
     def _post_json(self, url, payload, timeout=HTTP_TIMEOUT_SECONDS):
+        if not _hdbits_url_ok(url):
+            raise ValueError("hdbits API URL must use https://hdbits.org")
         data = json.dumps(payload).encode("utf-8")
         request = urllib.request.Request(
             url,
@@ -780,17 +815,26 @@ class HDBitsProvider:
             },
             method="POST",
         )
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            body = response.read()
+        opener = urllib.request.build_opener(_HDBitsRedirectGuard())
+        with opener.open(request, timeout=timeout) as response:
+            body = response.read(MAX_API_BYTES + 1)
+        if len(body) > MAX_API_BYTES:
+            raise ValueError("hdbits API response exceeded size limit")
         try:
             return json.loads(body.decode("utf-8"))
         except json.JSONDecodeError as exc:
             raise ValueError("hdbits API did not return JSON") from exc
 
     def _http_get(self, url, timeout=HTTP_TIMEOUT_SECONDS):
+        if not _hdbits_url_ok(url):
+            raise ValueError("hdbits download URL must use https://hdbits.org")
         request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            return response.read()
+        opener = urllib.request.build_opener(_HDBitsRedirectGuard())
+        with opener.open(request, timeout=timeout) as response:
+            body = response.read(MAX_DOWNLOAD_BYTES + 1)
+        if len(body) > MAX_DOWNLOAD_BYTES:
+            raise ValueError("hdbits download exceeded size limit")
+        return body
 
 
 def download_payload(body, payload):
@@ -811,12 +855,17 @@ def download_payload(body, payload):
     return _content_payload(body, _format_from_filename(filename))
 
 
-def _is_archive_download(body, filename):
-    lowered = str(filename or "").lower()
+def _is_archive_download(body, filename=None):
+    del filename
+    if not body:
+        return False
     return (
-        lowered.endswith((".zip", ".rar"))
-        or zipfile.is_zipfile(io.BytesIO(body))
+        (
+            body.startswith((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08"))
+            and zipfile.is_zipfile(io.BytesIO(body))
+        )
         or _is_rar_archive(body)
+        or body.startswith(b"7z\xbc\xaf\x27\x1c")
     )
 
 
@@ -824,6 +873,11 @@ def select_subtitle_file(names, payload):
     candidates = [name for name in names if _subtitle_extension(name)]
     if not candidates:
         raise ValueError("hdbits archive contains no supported subtitle files")
+    _wanted_hi, wanted_forced, alpha3 = _wanted_variant(payload)
+    if not wanted_forced:
+        candidates = [name for name in candidates if not _member_variant(name, alpha3)[1]]
+        if not candidates:
+            raise ValueError("hdbits archive contains no non-forced subtitle files")
     try:
         season = int((payload or {}).get("season"))
     except (TypeError, ValueError):
@@ -970,6 +1024,26 @@ def _stated_season(parts):
     return None
 
 
+def _wanted_variant(payload):
+    payload = payload or {}
+    language = payload.get("language")
+    requested = language if isinstance(language, dict) else {}
+    flags = [
+        bool(payload.get(key) if requested.get(key) is None else requested.get(key))
+        for key in ("hi", "forced")
+    ]
+    return flags[0], flags[1], _language_details(language)[0]
+
+
+def _member_variant(name, alpha3):
+    # Packs may keep each variant in its own folder ("SDH/Show.S01E01.srt"),
+    # and not always the nearest one ("Forced/Season 1/Show.S01E01.srt").
+    parts = [part for part in re.split(r"[\\/]", name) if part]
+    folders = " ".join(parts[:-1])
+    hearing_impaired, forced = _subtitle_flags({"title": folders, "filename": parts[-1]}, alpha3)
+    return hearing_impaired or _has_trailing_cc_tag(parts[-1]), forced
+
+
 def _variant_ranker(payload):
     """Rank archive members by how well their HI and forced tags fit the request.
 
@@ -977,23 +1051,10 @@ def _variant_ranker(payload):
     and language, so an archive without variant tags still answers every
     request. The host language wins over the flags stored at search time.
     """
-    payload = payload or {}
-    language = payload.get("language")
-    requested = language if isinstance(language, dict) else {}
-    wanted = []
-    for key in ("hi", "forced"):
-        value = requested.get(key)
-        wanted.append(bool(payload.get(key) if value is None else value))
-    wanted_hi, wanted_forced = wanted
-    alpha3 = _language_details(language)[0]
+    wanted_hi, wanted_forced, alpha3 = _wanted_variant(payload)
 
     def rank(name):
-        # Packs may keep each variant in its own folder ("SDH/Show.S01E01.srt"),
-        # and not always the nearest one ("Forced/Season 1/Show.S01E01.srt").
-        parts = [part for part in re.split(r"[\\/]", name) if part]
-        folders = " ".join(parts[:-1])
-        hearing_impaired, forced = _subtitle_flags({"title": folders, "filename": parts[-1]}, alpha3)
-        hearing_impaired = hearing_impaired or _has_trailing_cc_tag(parts[-1])
+        hearing_impaired, forced = _member_variant(name, alpha3)
         # A forced file carries only part of the dialogue, so matching the
         # forced flag counts before matching the hearing-impaired one.
         return (forced == wanted_forced, hearing_impaired == wanted_hi)

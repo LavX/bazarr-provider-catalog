@@ -1,20 +1,28 @@
 """Whisper web-service provider for the Bazarr+ Provider Hub catalog."""
 
 import base64
+from collections import OrderedDict
 import hashlib
 import json
 import os
 import subprocess
-import time
+import threading
 import urllib.parse
 import urllib.request
 import uuid
 
 PROVIDER_ID = "whisperai"
 PCM_MIME_TYPE = "application/octet-stream"
-# Whisper /detect-language only inspects the start of the clip, so cap the
-# detection extraction instead of decoding/uploading the whole file.
-DETECT_SAMPLE_SECONDS = 30
+MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+# whisper-asr-webservice /detect-language uses only the first 30 s of audio, or
+# the first 30 s of speech when its VAD filter is on, so language detection
+# encodes a bounded window instead of the whole track.
+DEFAULT_DETECT_SECONDS = 300
+MIN_DETECT_SECONDS = 30
+DETECT_SAMPLE_SECONDS = DEFAULT_DETECT_SECONDS
+MAX_DETECTION_CACHE_ENTRIES = 2048
+_DETECTION_CACHE = OrderedDict()
+_DETECTION_CACHE_LOCK = threading.Lock()
 # Languages OpenAI Whisper can transcribe. The alpha-2 keys and English
 # labels are reproduced from the MIT-licensed whisper.tokenizer.LANGUAGES
 # mapping in openai/whisper (whisper/tokenizer.py): Whisper emits exactly
@@ -264,11 +272,53 @@ class WhisperAIError(RuntimeError):
     """Raised when WhisperAI cannot process a request."""
 
 
+def _validate_whisper_url(url, allowed_host=None, allowed_scheme=None):
+    text = str(url or "").strip()
+    try:
+        parsed = urllib.parse.urlsplit(text)
+        _ = parsed.port
+    except ValueError as exc:
+        raise ValueError("WhisperAI endpoint must be a valid http or https URL") from exc
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").lower()
+    if scheme not in {"http", "https"} or not host:
+        raise ValueError("WhisperAI endpoint must use http or https")
+    if allowed_host is not None and host != allowed_host:
+        raise ValueError("WhisperAI redirect changed host")
+    if allowed_scheme == "https" and scheme != "https":
+        raise ValueError("WhisperAI redirect downgraded https to http")
+    return text, scheme, host
+
+
+class _WhisperRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def __init__(self, allowed_host, allowed_scheme):
+        super().__init__()
+        self._allowed_host = allowed_host
+        self._allowed_scheme = allowed_scheme
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        try:
+            _validate_whisper_url(
+                resolved,
+                allowed_host=self._allowed_host,
+                allowed_scheme=self._allowed_scheme,
+            )
+        except ValueError:
+            fp.close()
+            raise
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
 class WhisperHttpClient:
     def __init__(self, config):
         config = _require_config(config)
-        self.base_url = str(config["endpoint"]).rstrip("/")
+        endpoint, scheme, host = _validate_whisper_url(config["endpoint"])
+        self.base_url = endpoint.rstrip("/")
         self.response_timeout = int(config["response_timeout_seconds"])
+        self._opener = urllib.request.build_opener(
+            _WhisperRedirectHandler(host, scheme)
+        )
 
     def post_multipart(self, endpoint, params, files, timeout):
         url = self.base_url + "/" + str(endpoint).lstrip("/")
@@ -285,11 +335,22 @@ class WhisperHttpClient:
             },
             method="POST",
         )
-        with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310
-            return response.read(), response.headers.get("Content-Type", "")
+        with self._opener.open(request, timeout=timeout) as response:
+            data = response.read(MAX_RESPONSE_BYTES + 1)
+            resp_type = response.headers.get("Content-Type", "")
+        if len(data) > MAX_RESPONSE_BYTES:
+            raise WhisperAIError("Whisper response exceeded size limit")
+        return data, resp_type
 
 
 def normalize_language(value):
+    if isinstance(value, dict):
+        value = (
+            value.get("alpha3")
+            or value.get("alpha2")
+            or value.get("ietf")
+            or value.get("basename")
+        )
     raw = str(value or "").strip().lower().replace("_", "-")
     if not raw:
         return None
@@ -433,14 +494,32 @@ class WhisperAIProvider:
         )
         return _download_response(body or b"")
 
+    @staticmethod
+    def _file_signature(path):
+        """Return (size, mtime_ns) of a local file, or None when it cannot be stat'd."""
+        try:
+            stat = os.stat(path)
+        except OSError:
+            return None
+        return (stat.st_size, stat.st_mtime_ns)
+
     def _detect_language(self, path, config):
+        # Read the signature before encoding so a file modified during detection
+        # is stored under the old signature and re-detected on the next pass.
+        signature = self._file_signature(path)
+        if signature is not None:
+            cached = _cache_get_detected(path, signature)
+            if cached is not None:
+                return cached
         audio = self.audio_runner(
             path,
             config["ffmpeg_path"],
             None,
             int(config["response_timeout_seconds"]),
-            max_duration_seconds=DETECT_SAMPLE_SECONDS,
+            max_duration_seconds=int(config["detect_seconds"]),
         )
+        if audio is None:
+            return None
         params = {"encode": "false"}
         if _as_bool(config.get("pass_video_name")):
             params["video_file"] = path
@@ -454,7 +533,29 @@ class WhisperAIProvider:
             payload = json.loads(body.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise WhisperAIError("Whisper language detection returned invalid JSON") from exc
-        return normalize_language(payload.get("language_code"))
+        if not isinstance(payload, dict):
+            raise WhisperAIError("Whisper language detection returned invalid JSON")
+        detected = normalize_language(payload.get("language_code"))
+        if detected is not None and signature is not None:
+            _cache_set_detected(path, signature, detected)
+        return detected
+
+
+def _cache_get_detected(path, signature):
+    with _DETECTION_CACHE_LOCK:
+        entry = _DETECTION_CACHE.get(path)
+        if entry is not None and entry[:2] == signature:
+            _DETECTION_CACHE.move_to_end(path)
+            return entry[2]
+    return None
+
+
+def _cache_set_detected(path, signature, language):
+    with _DETECTION_CACHE_LOCK:
+        _DETECTION_CACHE[path] = (signature[0], signature[1], language)
+        _DETECTION_CACHE.move_to_end(path)
+        while len(_DETECTION_CACHE) > MAX_DETECTION_CACHE_ENTRIES:
+            _DETECTION_CACHE.popitem(last=False)
 
 
 def _candidate(video, path, requested_language, plan):
@@ -502,9 +603,18 @@ def _audio_languages(video):
     raw_languages = (video or {}).get("audio_languages") or []
     result = []
     for raw in raw_languages:
-        normalized = normalize_language(raw)
+        if isinstance(raw, dict):
+            code = (
+                raw.get("alpha3")
+                or raw.get("alpha2")
+                or raw.get("ietf")
+                or raw.get("basename")
+            )
+        else:
+            code = raw
+        normalized = normalize_language(code)
         if normalized:
-            result.append((str(raw), normalized))
+            result.append((str(code), normalized))
     return result
 
 
@@ -527,12 +637,27 @@ def _require_config(config):
         raise ValueError("WhisperAI endpoint is required")
     if not str(config.get("ffmpeg_path") or "").strip():
         raise ValueError("WhisperAI ffmpeg_path is required")
-    config["endpoint"] = str(config["endpoint"]).strip().rstrip("/")
+    endpoint, _, _ = _validate_whisper_url(config["endpoint"])
+    config["endpoint"] = endpoint.rstrip("/")
     config["ffmpeg_path"] = str(config["ffmpeg_path"]).strip()
     config["response_timeout_seconds"] = _int_config(config, "response_timeout_seconds", 30)
     config["transcription_timeout_seconds"] = _int_config(config, "transcription_timeout_seconds", 600)
+    config["detect_seconds"] = _detect_seconds_config(config)
     config["pass_video_name"] = _as_bool(config.get("pass_video_name"))
     return config
+
+
+def _detect_seconds_config(config):
+    raw = (config or {}).get("detect_seconds")
+    if isinstance(raw, bool) or raw in (None, ""):
+        return DEFAULT_DETECT_SECONDS
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_DETECT_SECONDS
+    if value == 0:
+        return DEFAULT_DETECT_SECONDS
+    return max(MIN_DETECT_SECONDS, min(value, 86400))
 
 
 def _int_config(config, key, default):
@@ -601,7 +726,8 @@ def _audio_stream_index(path, ffmpeg_path, audio_stream_language, timeout_second
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise WhisperAIError("ffprobe returned invalid audio stream JSON") from exc
     requested = normalize_language(audio_stream_language)
-    for stream in payload.get("streams") or []:
+    streams = payload.get("streams") if isinstance(payload, dict) else None
+    for stream in streams or []:
         tags = stream.get("tags") if isinstance(stream, dict) else {}
         if normalize_language((tags or {}).get("language")) == requested:
             return int(stream["index"])

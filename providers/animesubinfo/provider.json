@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "945a6570b86406f04985f34dcd8a426e911fe5cd46ab23df9b72ba279c935b08",
+  "bundle_sha256": "ddd64c24d1dc295c1c7f7f5042e2cc6ebd2c224c6527b4eb6b6f9943254318aa",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -18,11 +18,11 @@
   "dependencies": {
     "requirements": []
   },
-  "description": "Scrapes AnimeSub.info for Polish anime movie and episode subtitles. Direct subtitle files and ZIP packages are supported.",
+  "description": "Uses the public AnimeSub.info HTTPS JSON API for Polish anime movie and episode subtitles. Direct subtitle files and ZIP packages are supported.",
   "entry_class": "AnimeSubInfoProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "8fade1a79302e9ec2faa9ca3a8a15140827b3a169e4b3525b7673ae3a73f47ae"
+    "provider.py": "4fddf96e9371096a4675bac36d1ebd02c33f4d1c66493c4d8779e73d1b958ab4"
   },
   "languages": [
     "pol"
@@ -44,5 +44,5 @@
     "movie",
     "episode"
   ],
-  "version": "0.1.5"
+  "version": "0.1.7"
 }

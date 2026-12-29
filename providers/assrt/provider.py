@@ -25,6 +25,7 @@ SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".vtt", ".sub")
 _TITLE_CACHE_TTL = 3600
 _MAX_ARCHIVE_CACHE_ENTRIES = 4
 _MAX_ARCHIVE_MEMBER_BYTES = 16 * 1024 * 1024
+_MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 _MAX_SELECTED_FILE_CACHE_ENTRIES = 64
 _ASSRT_SEARCH_UNAVAILABLE_STATUS = 30002
 
@@ -334,8 +335,9 @@ class AssrtProvider:
                     config=config,
                     subtitle_id=subtitle_id,
                 )
-            except Exception:
-                pass
+            except Exception as error:
+                if isinstance(error, urllib.error.HTTPError):
+                    error.close()
 
         self._throttle(quota)
         try:
@@ -439,10 +441,15 @@ class AssrtProvider:
                 member_name = _find_zip_member(archive, wanted_name, payload)
                 if member_name is None:
                     raise ValueError(f"{wanted_name or subtitle_id} not found in Assrt archive")
-                info = archive.getinfo(member_name)
-                if info.file_size > _MAX_ARCHIVE_MEMBER_BYTES:
-                    raise ValueError(f"assrt archive member exceeds size limit for {subtitle_id}")
-                member_bytes = archive.read(member_name)
+                chunks = []
+                total = 0
+                with archive.open(member_name, "r") as handle:
+                    while chunk := handle.read(min(65536, _MAX_ARCHIVE_MEMBER_BYTES - total + 1)):
+                        total += len(chunk)
+                        if total > _MAX_ARCHIVE_MEMBER_BYTES:
+                            raise ValueError(f"assrt archive member exceeds size limit for {subtitle_id}")
+                        chunks.append(chunk)
+                member_bytes = b"".join(chunks)
             if not member_bytes or not member_bytes.strip():
                 raise ValueError(f"assrt archive member is empty for {subtitle_id}")
             if _looks_like_html(member_bytes):
@@ -503,7 +510,10 @@ class AssrtProvider:
         )
         opener = urllib.request.build_opener(_AssrtRedirectHandler())
         with opener.open(request, timeout=timeout) as response:
-            return response.read()
+            body = response.read(_MAX_RESPONSE_BYTES + 1)
+        if len(body) > _MAX_RESPONSE_BYTES:
+            raise ValueError(f"assrt response exceeds {_MAX_RESPONSE_BYTES} bytes")
+        return body
 
     def _sleep(self, seconds):
         if seconds > 0:
@@ -639,13 +649,33 @@ def pack_season(name):
     return 1
 
 
+def _has_non_ascii_alpha(text):
+    folded = "".join(
+        char for char in unicodedata.normalize("NFKD", str(text or ""))
+        if not unicodedata.combining(char)
+    )
+    return any(char.isalpha() and not char.isascii() for char in folded)
+
+
 def _candidate_titles(video):
     video = video or {}
     if video.get("kind") == "episode":
-        raw_titles = [video.get("series")] + list(video.get("alternative_series") or [])
+        primary, alts = video.get("series"), video.get("alternative_series")
     else:
-        raw_titles = [video.get("title")] + list(video.get("alternative_titles") or [])
-    titles = list(dict.fromkeys(str(title).strip() for title in raw_titles if isinstance(title, str) and title.strip()))
+        primary, alts = video.get("title"), video.get("alternative_titles")
+    raw_titles = [primary]
+    if isinstance(alts, str):
+        raw_titles.append(alts)
+    elif isinstance(alts, (list, tuple)):
+        raw_titles.extend(alts)
+    deduped = {}
+    for raw in raw_titles:
+        if isinstance(raw, str) and (cleaned := raw.strip()):
+            deduped.setdefault("".join(_tokens(cleaned)) or cleaned.casefold(), cleaned)
+    titles = list(deduped.values())
+    if len(titles) > 2:
+        lead_non_ascii = _has_non_ascii_alpha(titles[0])
+        titles = [titles[0]] + sorted(titles[1:], key=lambda name: _has_non_ascii_alpha(name) == lead_non_ascii)
     return titles or [""]
 
 
@@ -682,6 +712,7 @@ def build_query(video):
 
 def _matches_any_title(names, video_name):
     candidate_tokens = set(_tokens(video_name))
+    compact_candidate = "".join(_tokens(video_name))
     stripped = _LEADING_CJK_RE.sub("", str(video_name or ""))
     stripped_tokens = set(_tokens(stripped)) if stripped and stripped != video_name else set()
     for name in names:
@@ -692,6 +723,10 @@ def _matches_any_title(names, video_name):
             return True
         if stripped_tokens and all(token in stripped_tokens for token in wanted_tokens):
             return True
+        if _has_non_ascii_alpha(name):
+            compact_wanted = "".join(wanted_tokens)
+            if len(compact_wanted) >= 2 and compact_wanted in compact_candidate:
+                return True
     return False
 
 
@@ -700,7 +735,7 @@ def derive_matches(video, video_name, title_only=False):
     candidate_tokens = set(_tokens(video_name))
     matches = []
     if video.get("kind") == "episode":
-        series_names = [video.get("series")] + list(video.get("alternative_series") or [])
+        series_names = [name for name in _candidate_titles(video) if name]
         if _matches_any_title(series_names, video_name):
             matches.append("series")
         season = _safe_int(video.get("season"))
@@ -721,7 +756,7 @@ def derive_matches(video, video_name, title_only=False):
             elif "series" in matches and "season" in matches and not _any_episode(video_name):
                 matches.append("episode")
     else:
-        titles = [video.get("title")] + list(video.get("alternative_titles") or [])
+        titles = [name for name in _candidate_titles(video) if name]
         if _matches_any_title(titles, video_name):
             matches.append("title")
         year = _safe_int(video.get("year"))

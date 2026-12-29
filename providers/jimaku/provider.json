@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "a7d80f02fc6017d5089cc6b237d049d16f04ac4c8fc1122e83929831c7688b10",
+  "bundle_sha256": "ff5205d3639862ba3af045e06524ca9263a96da85486a56fda75a239ef6e421c",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -85,7 +85,7 @@
   "entry_class": "JimakuProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "abf9de811bdbb28cfd98816ac2617a853363bb7bcb1e019360f575072c76c6c9"
+    "provider.py": "ae704168d4b9ab9ed3eac13de8d2fac88f1aaa695ed6551711938548ba520f10"
   },
   "languages": [
     "jpn"
@@ -109,5 +109,5 @@
     "movie",
     "episode"
   ],
-  "version": "0.1.5"
+  "version": "0.1.8"
 }

@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import html
+import io
 import json
 import os
 import re
@@ -11,6 +12,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 from functools import partial
 from html.parser import HTMLParser
 
@@ -21,10 +23,12 @@ PROVIDER_ID = "subtitulamostv"
 BASE_URL = "https://www.subtitulamos.tv"
 SEARCH_URL = f"{BASE_URL}/search/query"
 HTTP_TIMEOUT_SECONDS = 10
+MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 HTTP_MAX_ATTEMPTS = 3
 RETRY_BACKOFF_SECONDS = 0.5
 RETRY_BACKOFF_CAP_SECONDS = 8
 RETRY_STATUS_CODES = {429, 500, 502, 503, 504}
+_ARCHIVE_MAGICS = (b"Rar!\x1a\x07\x00", b"Rar!\x1a\x07\x01\x00", b"7z\xbc\xaf\x27\x1c")
 CONTENT_TYPES = {
     "srt": "application/x-subrip",
     "vtt": "text/vtt",
@@ -208,11 +212,34 @@ def _language_key(language):
     return None
 
 
+def _is_forced_language(language):
+    if isinstance(language, dict):
+        return bool(language.get("forced"))
+    return bool(getattr(language, "forced", False))
+
+
+def _sanitized_language_payload(language):
+    payload = dict(language) if isinstance(language, dict) else _language_payload(language)
+    payload["hi"] = False
+    payload["forced"] = False
+    return payload
+
+
 def _supported_requested_languages(languages):
     supported = []
+    seen = set()
     for language in languages or []:
-        if _language_key(language):
-            supported.append(dict(language) if isinstance(language, dict) else _language_payload(language))
+        if _is_forced_language(language):
+            continue
+        key = _language_key(language)
+        if not key:
+            continue
+        cleaned = _sanitized_language_payload(language)
+        dedup_key = (key, cleaned.get("alpha3"), cleaned.get("country_alpha2"))
+        if dedup_key in seen:
+            continue
+        seen.add(dedup_key)
+        supported.append(cleaned)
     return supported
 
 
@@ -237,10 +264,12 @@ def site_language_to_payload(label, requested_languages=None):
         if site_key == "Español (España)":
             accepted_keys.add("Español")
         for requested in requested_languages:
+            if _is_forced_language(requested):
+                continue
             if _language_key(requested) in accepted_keys:
-                return dict(requested)
+                return _sanitized_language_payload(requested)
         return None
-    return dict(base)
+    return {**base, "hi": False, "forced": False}
 
 
 class ChoiceParser(HTMLParser):
@@ -475,7 +504,35 @@ def _backoff_seconds(attempt):
     return min(delay, RETRY_BACKOFF_CAP_SECONDS)
 
 
-def _http_get(url, timeout=HTTP_TIMEOUT_SECONDS, referer=None, user_agent=None):
+def _require_subtitulamostv_url(url):
+    try:
+        parts = urllib.parse.urlsplit(str(url or ""))
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError("subtitulamostv URL must use https://subtitulamos.tv") from exc
+    host = (parts.hostname or "").lower()
+    if (
+        parts.scheme.lower() != "https"
+        or port not in (None, 443)
+        or parts.username is not None
+        or parts.password is not None
+        or not (host == "subtitulamos.tv" or host.endswith(".subtitulamos.tv"))
+    ):
+        raise ValueError("subtitulamostv URL must use https://subtitulamos.tv")
+    return str(url)
+
+
+class _SubtitulamosTVRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follow HTTPS redirects only within subtitulamos.tv."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        _require_subtitulamostv_url(resolved)
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
+def _http_get(url, timeout=HTTP_TIMEOUT_SECONDS, referer=None, user_agent=None, opener=None):
+    url = _require_subtitulamostv_url(url)
     headers = {
         "Accept": "text/html,application/json;q=0.9,*/*;q=0.8",
     }
@@ -483,17 +540,22 @@ def _http_get(url, timeout=HTTP_TIMEOUT_SECONDS, referer=None, user_agent=None):
         headers["User-Agent"] = user_agent
     if referer:
         headers["Referer"] = referer
-    request = urllib.request.Request(url, headers=headers)
+    active_opener = opener or urllib.request.build_opener(_SubtitulamosTVRedirectHandler())
     for attempt in range(1, HTTP_MAX_ATTEMPTS + 1):
+        request = urllib.request.Request(url, headers=dict(headers))
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
-                return response.read()
+            with active_opener.open(request, timeout=timeout) as response:
+                data = response.read(MAX_RESPONSE_BYTES + 1)
+            if len(data) > MAX_RESPONSE_BYTES:
+                raise ValueError("subtitulamostv response exceeded size limit")
+            return data
         except urllib.error.HTTPError as error:
             # Retry only transient server-side / rate-limit statuses; 4xx
             # (other than 429) propagate unchanged on the first occurrence.
             if error.code not in RETRY_STATUS_CODES or attempt >= HTTP_MAX_ATTEMPTS:
                 raise
             delay = _retry_after_seconds(error)
+            error.close()
             if delay is None:
                 delay = _backoff_seconds(attempt)
             time.sleep(delay)
@@ -505,12 +567,9 @@ def _http_get(url, timeout=HTTP_TIMEOUT_SECONDS, referer=None, user_agent=None):
 
 
 def _sleep(config):
-    try:
-        delay_ms = int((config or {}).get("request_delay_ms") or 0)
-    except (TypeError, ValueError):
-        delay_ms = 0
-    if delay_ms > 0:
-        time.sleep(delay_ms / 1000)
+    delay_ms = _safe_nonneg_int((config or {}).get("request_delay_ms"))
+    if delay_ms:
+        time.sleep(min(delay_ms, 5000) / 1000)
 
 
 def _format_from_url(url):
@@ -522,21 +581,48 @@ def _normalize_subtitle_bytes(body):
     return (body or b"").replace(b"\r\n", b"\n").replace(b"\r", b"\n")
 
 
-def _content_payload(body, subtitle_format):
-    body = _normalize_subtitle_bytes(body)
+def _safe_nonneg_int(value):
+    if isinstance(value, bool):
+        return None
     try:
-        body.decode("utf-8")
-        encoding = "utf-8"
-    except UnicodeDecodeError:
-        encoding = "latin-1"
-    return {
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed >= 0 else None
+
+
+def _content_payload(body, subtitle_format, video=None):
+    if not body:
+        raise ValueError("subtitulamostv download returned an empty body")
+    if body.startswith(_ARCHIVE_MAGICS) or zipfile.is_zipfile(io.BytesIO(body)):
+        archive = {
+            "archive_b64": base64.b64encode(body).decode("ascii"),
+            "archive_sha256": hashlib.sha256(body).hexdigest(),
+            "empty": False,
+        }
+        for key in ("season", "episode"):
+            num = _safe_nonneg_int((video or {}).get(key))
+            if num is not None:
+                archive[key] = num
+        return archive
+    snippet = body[:4096].lstrip().lower()
+    if snippet.startswith((b"<!doctype html", b"<html")) or b"<html" in snippet or b"<body" in snippet:
+        raise ValueError("subtitulamostv download returned an HTML page instead of a subtitle")
+    body = _normalize_subtitle_bytes(body)
+    payload = {
         "content_b64": base64.b64encode(body).decode("ascii"),
         "content_sha256": hashlib.sha256(body).hexdigest(),
         "content_type": CONTENT_TYPES.get(subtitle_format, "text/plain"),
         "format": subtitle_format,
-        "encoding": encoding,
         "empty": False,
     }
+    try:
+        body.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    else:
+        payload["encoding"] = "utf-8"
+    return payload
 
 
 class SubtitulamosTVProvider:
@@ -547,7 +633,8 @@ class SubtitulamosTVProvider:
             browser=("firefox", "chrome"),
             options=Options(latest_versions=True),
         ).text
-        self._http_get = partial(_http_get, user_agent=self._user_agent)
+        self._opener = urllib.request.build_opener(_SubtitulamosTVRedirectHandler())
+        self._http_get = partial(_http_get, user_agent=self._user_agent, opener=self._opener)
 
     def search(self, video, languages, config):
         requested_languages = _supported_requested_languages(languages)
@@ -582,12 +669,11 @@ class SubtitulamosTVProvider:
                 episode = _pick_choice(parse_choice_links(page_body, "episode-choices"), video.get("episode"))
                 if not episode:
                     continue
-                episode_url = urllib.parse.urljoin(BASE_URL, episode["href"])
-                if episode["href"] and not episode["selected"]:
-                    _sleep(config)
-                    page_body = self._http_get(episode_url, timeout=HTTP_TIMEOUT_SECONDS, referer=page_url)
-                    page_url = episode_url
-                elif episode_url:
+                if episode["href"]:
+                    episode_url = urllib.parse.urljoin(BASE_URL, episode["href"])
+                    if not episode["selected"]:
+                        _sleep(config)
+                        page_body = self._http_get(episode_url, timeout=HTTP_TIMEOUT_SECONDS, referer=page_url)
                     page_url = episode_url
 
                 rows = parse_episode_page(page_body, requested_languages, page_url)
@@ -642,4 +728,4 @@ class SubtitulamosTVProvider:
             timeout=HTTP_TIMEOUT_SECONDS,
             referer=payload.get("page_url"),
         )
-        return _content_payload(body, _format_from_url(download_url))
+        return _content_payload(body, _format_from_url(download_url), video=payload.get("video"))

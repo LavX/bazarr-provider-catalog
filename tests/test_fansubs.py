@@ -217,7 +217,7 @@ class FansubsProviderSearchTests(unittest.TestCase):
 
         self.assertEqual(len(results), 1)
         self.assertEqual(calls, ["Devil May Cry", "Devil May Cry"])
-        sleep.assert_called_once_with(5)
+        sleep.assert_called_once_with(2.0)
 
 
 class FansubsProviderDownloadTests(unittest.TestCase):
@@ -606,6 +606,83 @@ class FansubsProviderDownloadTests(unittest.TestCase):
                 {"alpha3": "rus", "alpha2": "ru"},
                 {},
             )
+
+    def test_parse_detail_page_supports_live_plain_td_layout_and_linear_time(self):
+        import time
+
+        live_html = """<html><head><title>Boruto: Naruto Next Generations</title></head><body>
+        <table class="title"><form method="post" action="base.php">
+        <input type="hidden" name="srt" value="11409">
+        <tr>
+        <td width="100"><input type="image" src="gif/dl.gif"></td>
+        <td><b>ТВ 1-9</b></td>
+        <td width="100" align="center"><a href="base.php?cntr=11409"><font color=#F4F4F4>ASS</font></a></td>
+        <td width="100" align="center">18.06.17</td>
+        <td width="150" align="center"></td>
+        </tr></form></table><table class="row1"><tr>
+        <td>Редактор: <a href="base.php?au=3233"><b>Achivary</b></a></td>
+        </tr></table></body></html>""".encode("cp1251")
+        parsed = self.mod.parse_detail_page(live_html, "5726")
+        self.assertEqual(len(parsed["subtitles"]), 1)
+        sub = parsed["subtitles"][0]
+        self.assertEqual(sub["subtitle_id"], "11409")
+        self.assertEqual(sub["title"], "ТВ 1-9")
+        self.assertEqual(sub["format"], "ass")
+        self.assertEqual(sub["date"], "18.06.17")
+        self.assertEqual(sub["author"], "Achivary")
+
+        adversarial = b'<form action="base.php">' * 2000
+        start = time.perf_counter()
+        self.assertEqual(self.mod.parse_detail_page(adversarial, "1")["subtitles"], [])
+        self.assertLess(time.perf_counter() - start, 0.2)
+
+    def test_7z_passthrough_url_guard_bounded_read_and_http_error_close(self):
+        import urllib.error
+
+        raw_7z = b"7z\xbc\xaf\x27\x1c" + b"\x00" * 12
+        provider = self._provider_with_download_body(raw_7z, {})
+        result = provider.download(
+            {"provider": "fansubs", "subtitle_id": "13605", "episode": 4},
+            {"alpha3": "rus"},
+            {},
+        )
+        self.assertEqual(base64.b64decode(result["archive_b64"]), raw_7z)
+        self.assertEqual(result["episode"], 4)
+
+        with self.assertRaises(ValueError):
+            provider._http_get("http://evil.example/base.php?id=1")
+        handler = self.mod._FansubsRedirectHandler()
+        req = self.mod.urllib.request.Request("http://fansubs.ru/base.php?id=1")
+        with self.assertRaises(ValueError):
+            handler.redirect_request(req, None, 302, "Found", {}, "http://evil.example/x")
+
+        class _BigResp:
+            headers = {}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, size=-1):
+                return b"x" * (size if size > 0 else 100)
+
+        provider._opener = mock.Mock(open=mock.Mock(return_value=_BigResp()))
+        with self.assertRaisesRegex(ValueError, "size limit"):
+            provider._http_get("http://fansubs.ru/base.php?id=1", max_bytes=32)
+
+        err = urllib.error.HTTPError("http://fansubs.ru/base.php?id=1505", 500, "err", {}, io.BytesIO(b""))
+        search_provider = self.mod.FansubsProvider()
+        search_provider._http_post = lambda url, data, timeout=15: (SEARCH_FIXTURE, {})
+        search_provider._http_get = lambda url, timeout=15: (_ for _ in ()).throw(err) if "1505" in url else DETAIL_FIXTURE
+        results = search_provider.search(
+            {"kind": "episode", "series": "Devil May Cry", "season": 1, "episode": 8},
+            [{"alpha3": "rus"}],
+            {},
+        )
+        self.assertEqual(len(results), 1)
+        self.assertTrue(err.fp.closed)
 
 
 if __name__ == "__main__":

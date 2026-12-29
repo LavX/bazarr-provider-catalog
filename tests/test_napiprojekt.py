@@ -769,6 +769,84 @@ class _FakeScraper:
         return self.responses.pop(0)
 
 
+class NapiProjektHardeningTests(unittest.TestCase):
+    def setUp(self):
+        self.mod = _load_provider_module()
+
+    def test_select_catalog_title_returns_none_for_unrelated_entries(self):
+        entries = self.mod.parse_catalog_search(SEARCH_HTML)
+        self.assertIsNone(
+            self.mod.select_catalog_title(
+                {"kind": "movie", "title": "Completely Unrelated Film", "year": 2001},
+                entries,
+            )
+        )
+
+    def test_catalog_search_skips_malformed_short_hashes_and_handles_multi_episode(self):
+        provider = self.mod.NapiProjektProvider()
+        bad_and_good = (
+            b'<table>'
+            b'<tr title="<b>Autor:</b> Jan"><td><a class="tableA" href="napiprojekt:short">dl</a></td><td></td></tr>'
+            b'<tr title="<b>Autor:</b> Jan"><td><a class="tableA" href="napiprojekt:zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz">dl</a></td><td></td></tr>'
+            b'<tr title="<b>Autor:</b> Jan"><td><a class="tableA" href="napiprojekt:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa">dl</a></td><td></td></tr>'
+            b'</table>'
+        )
+        provider._http_post = lambda *a, **kw: EPISODE_SEARCH_HTML
+        provider._http_get = lambda *a, **kw: bad_and_good
+        video = dict(ATTACK_VIDEO, episode=[1, 2], hashes={})
+        video.pop("series_imdb_id", None)
+        results = provider.search(video, [{"alpha3": "pol"}], {})
+        self.assertEqual([r["provider_payload"]["hash"] for r in results], ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"])
+        self.assertIn("-s02e01", self.mod.catalog_subtitles_url("slug", video))
+
+    def test_download_rejects_html_error_page_and_malformed_hash(self):
+        provider = self.mod.NapiProjektProvider()
+        provider._http_get = lambda *a, **kw: b"<!DOCTYPE html><html><body>Error 500</body></html>"
+        with self.assertRaisesRegex(ValueError, "HTML"):
+            provider.download({"hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, {"alpha3": "pol"}, {})
+        with self.assertRaisesRegex(ValueError, "32 character hex"):
+            provider.download({"hash": "short"}, {"alpha3": "pol"}, {})
+
+    def test_anubis_hardening_caps_difficulty_delay_and_rejects_cross_origin_metarefresh(self):
+        self.assertEqual(self.mod._solve_pow("seed", 40), (None, None))
+        self.assertEqual(self.mod._solve_pow("seed", 20, max_iterations=10), (None, None))
+        _, delay = self.mod._solve_preact("seed", 999999)
+        self.assertLessEqual(delay, self.mod.ANUBIS_MAX_DELAY_SECONDS)
+
+        cross_origin_html = (
+            '<html><head><meta http-equiv="refresh" '
+            'content="0; url=https://evil.example/.within.website/?redir=/"></head></html>'
+        )
+        self.assertEqual(
+            self.mod._anubis_challenge_url("https://www.napiprojekt.pl/ajax/search_catalog.php", cross_origin_html.encode(), 200),
+            "",
+        )
+        scraper = _FakeScraper(_FakeResponse(200, cross_origin_html.encode(), url="https://www.napiprojekt.pl/.within.website/"))
+        self.assertIsNone(
+            self.mod.solve_anubis_challenge(
+                scraper,
+                "https://www.napiprojekt.pl/.within.website/?redir=/",
+                "https://www.napiprojekt.pl/",
+            )
+        )
+
+    def test_flaresolverr_rejects_non_http_scheme_and_oversized_body(self):
+        with self.assertRaisesRegex(ValueError, "http or https"):
+            self.mod._flaresolverr_request(
+                "GET",
+                self.mod.CATALOG_BASE_URL,
+                config={"flaresolverr_url": "file:///etc/passwd"},
+            )
+        oversized = b"x" * (self.mod.MAX_FLARESOLVERR_BYTES + 10)
+        with patch.object(self.mod.urllib.request, "urlopen", lambda req, timeout: _FakeUrlOpenResponse(oversized)):
+            with self.assertRaisesRegex(self.mod.CloudflareBlockedError, "size limit"):
+                self.mod._flaresolverr_request(
+                    "GET",
+                    self.mod.CATALOG_BASE_URL,
+                    config={"flaresolverr_url": "http://127.0.0.1:8191/v1"},
+                )
+
+
 class _FakeUrlOpenResponse:
     def __init__(self, body):
         self.body = body
@@ -779,5 +857,7 @@ class _FakeUrlOpenResponse:
     def __exit__(self, exc_type, exc, tb):
         return False
 
-    def read(self):
-        return self.body
+    def read(self, size=-1):
+        if size is None or size < 0:
+            return self.body
+        return self.body[:size]

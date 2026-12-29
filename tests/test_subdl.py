@@ -27,13 +27,14 @@ def _load_provider_module():
 
 
 def _route_downloads_through_urlopen(testcase, module):
-    # Byte downloads use their own opener so redirects can be checked. These tests
-    # stub urllib.request.urlopen, so send that opener's requests there as well.
+    # Byte downloads and API calls use their own openers so redirects can be checked.
+    # Tests stub urllib.request.urlopen, so send those openers' requests there as well.
     opener = type("Opener", (), {})()
     opener.open = lambda request, timeout=None: module.urllib.request.urlopen(request, timeout=timeout)
-    patcher = patch.object(module, "_download_opener", lambda: opener)
-    patcher.start()
-    testcase.addCleanup(patcher.stop)
+    for attr in ("_download_opener", "_api_opener"):
+        patcher = patch.object(module, attr, lambda: opener)
+        patcher.start()
+        testcase.addCleanup(patcher.stop)
 
 
 def _subdl_response(*items):
@@ -980,8 +981,10 @@ class _FakeResponse:
     def __init__(self, body):
         self._body = body
 
-    def read(self):
-        return self._body
+    def read(self, size=-1):
+        if size is None or size < 0:
+            return self._body
+        return self._body[:size]
 
     def __enter__(self):
         return self
@@ -1324,12 +1327,13 @@ class SubDLSemanticHTTPErrorTests(unittest.TestCase):
 class SubDLAITranslationSearchTests(unittest.TestCase):
     def setUp(self):
         self.mod = _load_provider_module()
+        _route_downloads_through_urlopen(self, self.mod)
 
     def test_manifest_exposes_opt_in_settings_and_worker_timeout(self):
         manifest = json.loads((PROVIDER_DIR / "provider.json").read_text())
         schema = manifest["config_schema"]["properties"]
 
-        self.assertEqual(manifest["version"], "0.2.7")
+        self.assertEqual(manifest["version"], "0.2.10")
         self.assertIs(schema["ai_translate"]["default"], False)
         self.assertIn("SubDL publishes each translation as a regular subtitle", schema["ai_translate"]["title"])
         self.assertIs(schema["include_ai_translated"]["default"], False)
@@ -2158,6 +2162,7 @@ class _FakeTranslationHTTPResponse:
 class SubDLAITranslationDownloadTests(unittest.TestCase):
     def setUp(self):
         self.mod = _load_provider_module()
+        _route_downloads_through_urlopen(self, self.mod)
         self.provider = self.mod.SubDLProvider()
         self.api_key = "translation-test-secret"
         self.config = {"api_key": self.api_key, "ai_translate": True,
@@ -2778,6 +2783,7 @@ class SubDLAITranslationLifecycleTests(unittest.TestCase):
         self.assertEqual([item["id"] for item in results], ["Movie.fr.srt"])
     def setUp(self):
         self.mod = _load_provider_module()
+        _route_downloads_through_urlopen(self, self.mod)
         self.provider = self.mod.SubDLProvider()
         self.key = "lifecycle-secret-key"
         self.config = {"api_key": self.key, "ai_translate": True,
@@ -4094,6 +4100,709 @@ class SubDLAITranslationEnglishSourcePreferenceTests(unittest.TestCase):
 
         self.assertEqual([item["id"] for item in plain], ["ai:srcFA_PLAIN:NL:plain"])
         self.assertEqual([item["id"] for item in hi], ["ai:srcEN_HI:NL:hi"])
+
+
+class SubDLAlternativeTitleTests(unittest.TestCase):
+    def setUp(self):
+        self.mod = _load_provider_module()
+
+    @staticmethod
+    def _movie_item():
+        return {
+            "language": "EN",
+            "name": "infernal.affairs.2002.1080p.bluray.zip",
+            "url": "/subtitle/338564-1.zip",
+            "subtitlePage": "/en/subtitle/sd338564/infernal-affairs",
+            "release_name": "Infernal Affairs 2002 1080p BluRay",
+            "releases": ["Infernal.Affairs.2002.1080p.BluRay.x264"],
+            "author": "subdl-user",
+            "comment": "",
+            "hi": False,
+        }
+
+    def test_movie_falls_back_from_missing_ids_to_primary_and_alternative_titles(self):
+        provider = self.mod.SubDLProvider()
+        calls = []
+
+        def stub(params):
+            calls.append(dict(params))
+            if params.get("imdb_id") or params.get("tmdb_id"):
+                return {"status": False, "error": "can't find movie or tv"}
+            if params.get("film_name") == "Infernal Affairs":
+                return {
+                    "status": True,
+                    "results": [
+                        {
+                            "imdb_id": "tt0338564",
+                            "tmdb_id": 10775,
+                            "type": "movie",
+                            "name": "Infernal Affairs",
+                            "sd_id": 338564,
+                            "year": 2002,
+                        }
+                    ],
+                    "subtitles": [self._movie_item()],
+                }
+            return {"status": True, "results": [], "subtitles": []}
+
+        provider._http_get_json = stub
+        results = provider.search(
+            {
+                "kind": "movie",
+                "title": "无间道",
+                "alternative_titles": ["無間道", "Infernal Affairs", "Unused Alias"],
+                "year": 2002,
+                "imdb_id": "tt0338564",
+                "tmdb_id": "10775",
+            },
+            [{"alpha3": "eng"}],
+            {"api_key": "fake-key"},
+        )
+
+        self.assertEqual(len(calls), 4)
+        self.assertEqual(calls[0].get("imdb_id"), "tt0338564")
+        self.assertEqual(calls[1].get("tmdb_id"), "10775")
+        self.assertEqual(calls[2].get("film_name"), "无间道")
+        self.assertEqual(calls[3].get("film_name"), "Infernal Affairs")
+        self.assertEqual(len(results), 1)
+        self.assertIn("title", results[0]["matches"])
+        self.assertIn("year", results[0]["matches"])
+        self.assertNotIn("imdb_id", results[0]["matches"])
+        self.assertNotIn("tmdb_id", results[0]["matches"])
+
+    def test_no_extra_calls_when_primary_id_succeeds(self):
+        provider = self.mod.SubDLProvider()
+        calls = []
+        provider._http_get_json = lambda params: calls.append(dict(params)) or _subdl_response(self._movie_item())
+
+        results = provider.search(
+            {
+                "kind": "movie",
+                "title": "无间道",
+                "alternative_titles": ["Infernal Affairs"],
+                "year": 2002,
+                "imdb_id": "tt0338564",
+                "tmdb_id": "10775",
+            },
+            [{"alpha3": "eng"}],
+            {"api_key": "fake-key"},
+        )
+
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0].get("imdb_id"), "tt0338564")
+        self.assertEqual(len(results), 1)
+        self.assertTrue({"title", "imdb_id", "tmdb_id", "year"} <= set(results[0]["matches"]))
+
+    def test_episode_falls_back_to_alternative_series_when_primary_title_empty(self):
+        provider = self.mod.SubDLProvider()
+        calls = []
+        ep_item = {
+            "language": "EN",
+            "name": "infernal.affairs.s01e02.zip",
+            "url": "/subtitle/4401-2.zip",
+            "subtitlePage": "/en/subtitle/sd4401/infernal-affairs",
+            "release_name": "Infernal.Affairs.S01E02.1080p",
+            "season": 1,
+            "episode": 2,
+            "author": "subdl-user",
+            "hi": False,
+        }
+
+        def stub(params):
+            calls.append(dict(params))
+            if params.get("film_name") == "Infernal Affairs":
+                return _subdl_response(ep_item)
+            return _subdl_response()
+
+        provider._http_get_json = stub
+        results = provider.search(
+            {
+                "kind": "episode",
+                "series": "无间道",
+                "alternative_series": ["Infernal Affairs", "Unused 2", "Unused 3", "Unused 4"],
+                "year": 2016,
+                "season": 1,
+                "episode": 2,
+            },
+            [{"alpha3": "eng"}],
+            {"api_key": "fake-key"},
+        )
+
+        self.assertEqual([call.get("film_name") for call in calls], ["无间道", "Infernal Affairs"])
+        self.assertEqual(len(results), 1)
+        self.assertTrue({"series", "season", "episode"} <= set(results[0]["matches"]))
+
+    def test_title_fallback_rejects_conflicting_year_or_imdb_and_honors_policy(self):
+        provider = self.mod.SubDLProvider()
+        calls = []
+
+        def conflict_stub(params):
+            calls.append(dict(params))
+            if params.get("film_name") == "Infernal Affairs":
+                return {
+                    "status": True,
+                    "results": [{"sd_id": 99, "name": "Infernal Affairs", "year": 2020, "imdb_id": "tt9999999"}],
+                    "subtitles": [self._movie_item()],
+                }
+            return _subdl_response()
+
+        provider._http_get_json = conflict_stub
+        results = provider.search(
+            {
+                "kind": "movie",
+                "title": "无间道",
+                "alternative_titles": ["Infernal Affairs", "Alias 2", "Alias 3", "Alias 4", "Alias 5"],
+                "year": 2002,
+            },
+            [{"alpha3": "eng"}],
+            {"api_key": "fake-key"},
+        )
+
+        self.assertEqual(results, [])
+        self.assertEqual(len(calls), 1 + self.mod.MAX_TITLE_FALLBACK_QUERIES)
+
+        policy_calls = []
+
+        def disabled_stub(params):
+            policy_calls.append(dict(params))
+            return {
+                "status": True,
+                "subtitles": [],
+                "bazarr_policy": {"title_fallback_enabled": False},
+            }
+
+        provider._http_get_json = disabled_stub
+        provider.search(
+            {"kind": "movie", "title": "无间道", "alternative_titles": ["Infernal Affairs"], "year": 2002},
+            [{"alpha3": "eng"}],
+            {"api_key": "fake-key"},
+        )
+        self.assertEqual(len(policy_calls), 1)
+
+    def test_title_fallback_conflict_does_not_retain_ai_translation_sources(self):
+        provider = self.mod.SubDLProvider()
+
+        def stub(params):
+            if params.get("film_name") == "Infernal Affairs":
+                return {
+                    "status": True,
+                    "results": [{"sd_id": 99, "name": "Infernal Affairs", "year": 2020, "imdb_id": "tt9999999"}],
+                    "subtitles": [self._movie_item()],
+                    "translation": {
+                        "entitled": True,
+                        "missing_languages": ["FR"],
+                        "sources": [{"n_id": 999, "language": "EN", "hi": False}],
+                    },
+                }
+            return _subdl_response()
+
+        provider._http_get_json = stub
+        results = provider.search(
+            {
+                "kind": "movie",
+                "title": "无间道",
+                "alternative_titles": ["Infernal Affairs"],
+                "year": 2002,
+            },
+            [{"alpha3": "fra"}],
+            {"api_key": "fake-key", "ai_translate": True},
+        )
+
+        self.assertEqual(results, [])
+
+
+class SubDLProtocolAndProRegressionTests(unittest.TestCase):
+    def setUp(self):
+        self.mod = _load_provider_module()
+        _route_downloads_through_urlopen(self, self.mod)
+
+    def _assert_valid_candidate(self, candidate, secret=None):
+        self.assertIsInstance(candidate, dict)
+        self.assertEqual(candidate.get("provider"), "subdl")
+        candidate_id = candidate.get("id")
+        self.assertIsInstance(candidate_id, str)
+        self.assertTrue(candidate_id.strip(), f"candidate.id must be non-empty: {candidate!r}")
+        language = candidate.get("language")
+        self.assertIsInstance(language, dict)
+        alpha3 = language.get("alpha3")
+        self.assertIsInstance(alpha3, str)
+        self.assertEqual(len(alpha3), 3)
+        self.assertIsInstance(language.get("hi"), bool)
+        self.assertIsInstance(language.get("forced"), bool)
+        payload = candidate.get("provider_payload")
+        self.assertIsInstance(payload, dict)
+        if payload.get("kind") != "ai_translation":
+            download_url = payload.get("download_url")
+            self.assertIsInstance(download_url, str)
+            self.assertTrue(download_url.strip())
+        if secret is not None:
+            self.assertNotIn(secret, repr(candidate))
+
+    def test_sparse_unpack_child_falls_back_to_parent_id_and_url(self):
+        provider = self.mod.SubDLProvider()
+        pack = {
+            "language": "EN",
+            "name": "show.s01.zip",
+            "url": "/subtitle/show-s01.zip",
+            "season": 1,
+            "full_season": True,
+            "hi": False,
+            "unpack_files": [
+                {
+                    "file_n_id": None,
+                    "name": "",
+                    "url": "",
+                    "season": 1,
+                    "episode": 3,
+                    "language": "EN",
+                    "hi": False,
+                }
+            ],
+        }
+        provider._http_get_json = lambda params: _subdl_response(pack)
+
+        results = provider.search(
+            {"kind": "episode", "series": "Show", "season": 1, "episode": 3},
+            [{"alpha3": "eng"}],
+            {"api_key": "test-key"},
+        )
+
+        self.assertEqual(len(results), 1)
+        self._assert_valid_candidate(results[0], secret="test-key")
+        self.assertEqual(results[0]["id"], "show.s01.zip#child-0")
+        self.assertEqual(results[0]["provider_payload"]["subtitle_id"], "show.s01.zip#child-0")
+        self.assertEqual(results[0]["provider_payload"]["download_url"], "/subtitle/show-s01.zip")
+        self.assertEqual(results[0]["provider_payload"]["archive_download_url"], "/subtitle/show-s01.zip")
+
+    def test_multiple_sparse_unpack_children_get_distinct_deterministic_ids(self):
+        provider = self.mod.SubDLProvider()
+        pack = {
+            "language": "EN",
+            "name": "show.s01.zip",
+            "url": "/subtitle/show-s01.zip",
+            "season": 1,
+            "full_season": True,
+            "hi": False,
+            "unpack_files": [
+                {"season": 1, "episode": 2, "language": "EN", "hi": False},
+                {"season": 1, "episode": 3, "language": "EN", "hi": False},
+                {"file_n_id": "   ", "name": "   ", "url": None, "season": 1, "episode": 3, "language": "EN", "hi": False},
+            ],
+        }
+        provider._http_get_json = lambda params: _subdl_response(pack)
+
+        results = provider.search(
+            {"kind": "episode", "series": "Show", "season": 1, "episode": 3},
+            [{"alpha3": "eng"}],
+            {"api_key": "test-key"},
+        )
+
+        self.assertEqual(len(results), 2)
+        for candidate in results:
+            self._assert_valid_candidate(candidate, secret="test-key")
+        self.assertEqual([item["id"] for item in results], ["show.s01.zip#child-1", "show.s01.zip#child-2"])
+
+        id_plain = self.mod._result_id(pack, {"season": 1, "episode": 3, "language": "EN", "hi": False})
+        id_hi = self.mod._result_id(pack, {"season": 1, "episode": 3, "language": "EN", "hi": True})
+        id_rel = self.mod._result_id(pack, {"season": 1, "episode": 3, "language": "EN", "release_name": "Show.S01E03.WEB"})
+        self.assertTrue(id_plain.startswith("show.s01.zip#child-"))
+        self.assertEqual(len({id_plain, id_hi, id_rel}), 3)
+
+    def test_unpack_child_with_api_key_only_url_falls_back_without_leaking_key(self):
+        provider = self.mod.SubDLProvider()
+        secret = "sentinel-unpack-api-key-999"
+        pack = {
+            "language": "EN",
+            "name": "",
+            "url": f"/subtitle/pack-signed.zip?api_key={secret}",
+            "season": 1,
+            "full_season": True,
+            "hi": False,
+            "unpack_files": [
+                {
+                    "file_n_id": "",
+                    "name": "  ",
+                    "url": f"?api_key={secret}",
+                    "season": 1,
+                    "episode": 4,
+                    "language": "EN",
+                    "hi": False,
+                }
+            ],
+        }
+        provider._http_get_json = lambda params: _subdl_response(pack)
+
+        results = provider.search(
+            {"kind": "episode", "series": "Show", "season": 1, "episode": 4},
+            [{"alpha3": "eng"}],
+            {"api_key": secret},
+        )
+
+        self.assertEqual(len(results), 1)
+        self._assert_valid_candidate(results[0], secret=secret)
+        self.assertEqual(results[0]["id"], "/subtitle/pack-signed.zip#child-0")
+        self.assertEqual(results[0]["filename"], "subdl-subtitle")
+        self.assertEqual(results[0]["provider_payload"]["download_url"], "/subtitle/pack-signed.zip")
+        self.assertIs(results[0]["provider_payload"]["download_url_signed"], True)
+
+    def test_unusable_items_are_skipped_cleanly_without_empty_ids(self):
+        provider = self.mod.SubDLProvider()
+        secret = "sentinel-skip-key"
+        valid_movie = {
+            "language": "EN",
+            "name": "valid.movie.2024.zip",
+            "url": "/subtitle/valid-2024.zip",
+            "hi": False,
+        }
+        malformed_rows = [
+            {"language": "EN", "name": "", "url": "", "hi": False},
+            {"language": "EN", "name": "", "url": f"?api_key={secret}", "hi": False},
+            {"language": "EN", "name": "", "url": "?lang=en", "hi": False},
+            {"language": "EN", "name": "no-url.zip", "url": "", "hi": False},
+            {"language": "EN", "name": valid_movie["name"], "url": "", "hi": False},
+            {"language": "EN", "name": "foreign.zip", "url": "https://attacker.example/evil.zip", "hi": False},
+            valid_movie,
+        ]
+        provider._http_get_json = lambda params: _subdl_response(*malformed_rows)
+
+        results = provider.search(
+            {"kind": "movie", "title": "Valid Movie", "year": 2024, "imdb_id": "tt1234567"},
+            [{"alpha3": "eng"}],
+            {"api_key": secret},
+        )
+
+        self.assertEqual(len(results), 1)
+        self._assert_valid_candidate(results[0], secret=secret)
+        self.assertEqual(results[0]["id"], "valid.movie.2024.zip")
+
+        with self.assertLogs("subdl", level="DEBUG") as logs:
+            skipped = self.mod._candidate_from_item(
+                {"kind": "movie", "title": "Valid Movie"},
+                [{"alpha3": "eng"}],
+                {"language": "EN", "name": "no-url.zip", "url": "", "hi": False},
+            )
+        self.assertIsNone(skipped)
+        self.assertTrue(any("without usable id or download_url" in line for line in logs.output))
+
+    def test_pack_without_parent_id_still_emits_valid_unpack_child(self):
+        provider = self.mod.SubDLProvider()
+        pack = {
+            "language": "EN",
+            "name": "",
+            "url": "",
+            "season": 1,
+            "full_season": True,
+            "hi": False,
+            "unpack_files": [
+                {
+                    "file_n_id": "ep-3-valid",
+                    "name": "Show.S01E03.srt",
+                    "season": 1,
+                    "episode": 3,
+                    "language": "EN",
+                    "hi": False,
+                    "url": "/subtitle/ep-3-valid.srt",
+                }
+            ],
+        }
+        provider._http_get_json = lambda params: _subdl_response(pack)
+
+        results = provider.search(
+            {"kind": "episode", "series": "Show", "season": 1, "episode": 3},
+            [{"alpha3": "eng"}],
+            {"api_key": "test-key"},
+        )
+
+        self.assertEqual(len(results), 1)
+        self._assert_valid_candidate(results[0], secret="test-key")
+        self.assertEqual(results[0]["id"], "ep-3-valid")
+        self.assertEqual(results[0]["provider_payload"]["download_url"], "/subtitle/ep-3-valid.srt")
+
+    def test_search_translation_reads_quota_remaining_and_quota_limit(self):
+        provider = self.mod.SubDLProvider()
+        response = _subdl_response()
+        response["translation"] = {
+            "entitled": True,
+            "missing_languages": ["FR"],
+            "quota_remaining": 42,
+            "quota_limit": 100,
+            "quota_reset_at": "2026-10-01T00:00:00Z",
+            "sources": [{"n_id": 771, "language": "EN", "hi": False}],
+        }
+        provider._http_get_json = lambda params: response
+
+        results = provider.search(
+            {"kind": "movie", "title": "Movie", "imdb_id": "tt1234567"},
+            [{"alpha3": "fra"}],
+            {"api_key": "test-key", "ai_translate": True},
+        )
+
+        self.assertEqual(len(results), 1)
+        self._assert_valid_candidate(results[0], secret="test-key")
+        self.assertEqual(
+            provider.drain_events(),
+            [{
+                "type": "translation_quota",
+                "entitled": True,
+                "exhausted": False,
+                "remaining": 42,
+                "limit": 100,
+                "reset_at": "2026-10-01T00:00:00Z",
+            }],
+        )
+
+    def test_search_translation_preserves_zero_quota_remaining(self):
+        for translation in (
+            {
+                "entitled": True,
+                "missing_languages": ["FR"],
+                "quota_remaining": 0,
+                "quota_limit": 50,
+                "sources": [{"n_id": 771, "language": "EN", "hi": False}],
+            },
+            {
+                "entitled": True,
+                "missing_languages": ["FR"],
+                "quota_remaining": 0,
+                "remaining": 10,
+                "quota_limit": 0,
+                "limit": 50,
+                "sources": [{"n_id": 771, "language": "EN", "hi": False}],
+            },
+        ):
+            with self.subTest(translation=translation):
+                provider = self.mod.SubDLProvider()
+                response = _subdl_response()
+                response["translation"] = translation
+                provider._http_get_json = lambda params, resp=response: resp
+
+                results = provider.search(
+                    {"kind": "movie", "title": "Movie", "imdb_id": "tt1234567"},
+                    [{"alpha3": "fra"}],
+                    {"api_key": "test-key", "ai_translate": True},
+                )
+
+                self.assertEqual(results, [])
+                event = provider.drain_events()[0]
+                self.assertEqual(event["remaining"], 0)
+                self.assertIs(event["exhausted"], True)
+                self.assertEqual(event["limit"], translation["quota_limit"])
+
+    def test_search_translation_falls_back_to_remaining_and_rejects_bool_quota_remaining(self):
+        provider = self.mod.SubDLProvider()
+        response = _subdl_response()
+        response["translation"] = {
+            "entitled": True,
+            "missing_languages": ["FR"],
+            "quota_remaining": None,
+            "remaining": 7,
+            "limit": 20,
+            "sources": [{"n_id": 771, "language": "EN", "hi": False}],
+        }
+        provider._http_get_json = lambda params: response
+
+        results = provider.search(
+            {"kind": "movie", "title": "Movie", "imdb_id": "tt1234567"},
+            [{"alpha3": "fra"}],
+            {"api_key": "test-key", "ai_translate": True},
+        )
+        self.assertEqual(len(results), 1)
+        self.assertEqual(provider.drain_events()[0]["remaining"], 7)
+
+        response["translation"] = {
+            "entitled": True,
+            "missing_languages": ["FR"],
+            "quota_remaining": True,
+            "sources": [{"n_id": 771, "language": "EN", "hi": False}],
+        }
+        provider.search(
+            {"kind": "movie", "title": "Movie", "imdb_id": "tt1234567"},
+            [{"alpha3": "fra"}],
+            {"api_key": "test-key", "ai_translate": True},
+        )
+        self.assertIsNone(provider.drain_events()[0]["remaining"])
+
+    def test_submission_response_accepts_quota_remaining_zero_and_preserves_reset_at(self):
+        provider = self.mod.SubDLProvider()
+        search_response = _subdl_response()
+        search_response["translation"] = {
+            "entitled": True,
+            "missing_languages": ["FR"],
+            "quota_remaining": 1,
+            "quota_limit": 50,
+            "quota_reset_at": "2026-10-01T00:00:00Z",
+            "sources": [{"n_id": 771, "language": "EN", "hi": False}],
+        }
+        provider._http_get_json = lambda params: search_response
+        candidates = provider.search(
+            {"kind": "movie", "title": "Movie", "imdb_id": "tt1234567"},
+            [{"alpha3": "fra"}],
+            {"api_key": "test-key", "ai_translate": True},
+        )
+        self.assertEqual(provider.drain_events()[0]["remaining"], 1)
+
+        responses = [
+            _FakeTranslationHTTPResponse(json.dumps({
+                "request_id": "job-zero",
+                "quota_remaining": 0,
+                "job": {"status": "published", "download_ready": True},
+            }).encode("utf-8")),
+            _FakeTranslationHTTPResponse(b"1\n00:00:01,000 --> 00:00:02,000\nBonjour\n"),
+        ]
+        with patch.object(self.mod.urllib.request, "urlopen", side_effect=lambda req, timeout=None: responses.pop(0)):
+            downloaded = provider.download(
+                candidates[0]["provider_payload"],
+                {"alpha3": "fra"},
+                {"api_key": "test-key", "ai_translate": True},
+            )
+
+        self.assertIsNotNone(downloaded)
+        self.assertEqual(
+            provider.drain_events(),
+            [{
+                "type": "translation_quota",
+                "entitled": True,
+                "exhausted": True,
+                "remaining": 0,
+                "limit": 50,
+                "reset_at": "2026-10-01T00:00:00Z",
+            }],
+        )
+
+    def test_download_routes_rar4_rar5_and_7z_under_zip_filename_to_archive_b64(self):
+        from sdk import cli as sdk_cli
+
+        cases = [
+            ("rar4-movie", b"Rar!\x1a\x07\x00" + b"\x01\x02\x03rar4-payload", "rar", {"kind": "movie"}),
+            (
+                "rar5-episode",
+                b"Rar!\x1a\x07\x01\x00" + b"\x01\x02\x03rar5-payload",
+                "rar",
+                {"kind": "episode", "season": 1, "episode": 3, "is_pack": True},
+            ),
+            (
+                "7z-episode",
+                b"7z\xbc\xaf\x27\x1c" + b"\x00\x047z-payload",
+                "7z",
+                {"kind": "episode", "season": 2, "episode": 5, "is_pack": True},
+            ),
+        ]
+        for label, raw_body, expected_type, extra in cases:
+            with self.subTest(label=label):
+                provider = self.mod.SubDLProvider()
+                provider._http_get_bytes = lambda url, timeout=30, api_key=None, body=raw_body: body
+                payload = {
+                    "provider": "subdl",
+                    "schema": 1,
+                    "download_url": "/subtitle/legacy-upload.zip",
+                    "format": "zip",
+                    **extra,
+                }
+                result = provider.download(payload, {"alpha3": "eng"}, {"api_key": "test-key"})
+
+                self.assertEqual(base64.b64decode(result["archive_b64"]), raw_body)
+                self.assertEqual(result["archive_sha256"], hashlib.sha256(raw_body).hexdigest())
+                self.assertEqual(result["archive_type"], expected_type)
+                self.assertNotIn("content_b64", result)
+                self.assertNotIn("member", result)
+                if extra.get("kind") == "episode":
+                    self.assertEqual(result["season"], extra["season"])
+                    self.assertEqual(result["episode"], extra["episode"])
+                else:
+                    self.assertNotIn("season", result)
+                    self.assertNotIn("episode", result)
+                sdk_cli._validate_archive_download("subdl", result)
+
+    def test_download_valid_zip_reports_archive_type_and_plain_srt_under_zip_url_uses_srt(self):
+        provider = self.mod.SubDLProvider()
+        archive = _zip_bytes({"Movie.2024.srt": b"1\n00:00:01,000 --> 00:00:02,000\nHi\n"})
+        provider._http_get_bytes = lambda url, timeout=30, api_key=None: archive
+        zip_result = provider.download(
+            {"provider": "subdl", "schema": 1, "download_url": "/subtitle/movie.zip", "format": "zip"},
+            {"alpha3": "eng"},
+            {"api_key": "test-key"},
+        )
+        self.assertEqual(zip_result["archive_type"], "zip")
+        self.assertEqual(zip_result["member"], "Movie.2024.srt")
+
+        raw_srt = b"1\n00:00:01,000 --> 00:00:02,000\nPlain subtitle\n"
+        provider._http_get_bytes = lambda url, timeout=30, api_key=None: raw_srt
+        srt_result = provider.download(
+            {
+                "provider": "subdl",
+                "schema": 1,
+                "subtitle_id": "movie.zip",
+                "download_url": "/subtitle/movie.zip",
+                "format": "zip",
+            },
+            {"alpha3": "eng"},
+            {"api_key": "test-key"},
+        )
+        self.assertEqual(base64.b64decode(srt_result["content_b64"]), raw_srt)
+        self.assertEqual(srt_result["format"], "srt")
+
+
+class SubDLHardeningTests(unittest.TestCase):
+    def setUp(self):
+        self.mod = _load_provider_module()
+
+    def test_language_matches_checks_country_alpha2_for_por_and_zho(self):
+        self.assertFalse(
+            self.mod._language_matches([{"alpha3": "por"}], "por", country_alpha2="BR")
+        )
+        self.assertTrue(
+            self.mod._language_matches([{"alpha3": "por", "country_alpha2": "BR"}], "por", country_alpha2="BR")
+        )
+        self.assertTrue(
+            self.mod._language_matches([{"alpha3": "por", "country_alpha2": "PT"}], "por")
+        )
+        self.assertFalse(
+            self.mod._language_matches([{"alpha3": "por", "country_alpha2": "PT"}], "por", country_alpha2="BR")
+        )
+        self.assertFalse(
+            self.mod._language_matches([{"alpha3": "zho"}], "zho", country_alpha2="TW")
+        )
+        self.assertTrue(
+            self.mod._language_matches([{"alpha3": "zho", "country_alpha2": "CN"}], "zho")
+        )
+        self.assertFalse(
+            self.mod._language_matches([{"alpha3": "zho", "country_alpha2": "CN"}], "zho", country_alpha2="TW")
+        )
+        self.assertTrue(
+            self.mod._language_matches([{"alpha3": "zho", "script": "Hans"}], "zho")
+        )
+        self.assertTrue(
+            self.mod._language_matches([{"alpha3": "zho", "script": "Hant"}], "zho", country_alpha2="TW")
+        )
+        self.assertFalse(
+            self.mod._language_matches([{"alpha3": "zho", "script": "Hant"}], "zho")
+        )
+        self.assertTrue(
+            self.mod._language_matches([{"alpha3": "eng", "country_alpha2": "US"}], "eng")
+        )
+
+    def test_api_redirect_handler_blocks_off_host_redirects(self):
+        handler = self.mod._ApiRedirectHandler()
+        req = self.mod.urllib.request.Request("https://api.subdl.com/api/v1/subtitles?api_key=secret")
+        self.assertIsNone(handler.redirect_request(req, None, 302, "Found", {}, "https://evil.example/leak"))
+        self.assertIsNone(handler.redirect_request(req, None, 302, "Found", {}, "http://api.subdl.com/api/v1/subtitles"))
+        ok = handler.redirect_request(req, None, 302, "Found", {}, "https://api.subdl.com/api/v2/subtitles")
+        self.assertIsNotNone(ok)
+
+    def test_zip_excludes_macosx_hidden_forced_and_handles_multi_episode_list(self):
+        archive = _zip_bytes({
+            "__MACOSX/._Movie.srt": b"mac",
+            "dir\\.hidden.srt": b"hid",
+            "Movie.Forced.srt": b"forced",
+            "Movie.srt": b"main",
+        })
+        self.assertEqual(self.mod._select_zip_member(archive, {"kind": "movie"}), "Movie.srt")
+        reqs = self.mod.build_search_requests(
+            {"kind": "episode", "series": "Show", "series_imdb_id": "tt0944947", "season": 1, "episode": [3, 4]},
+            [{"alpha3": "eng"}],
+            "key",
+        )
+        self.assertEqual(reqs[0][1]["episode_number"], 3)
 
 
 if __name__ == "__main__":

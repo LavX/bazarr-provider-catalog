@@ -20,6 +20,8 @@ PROVIDER_ID = "titulky"
 BASE_URL = "https://premium.titulky.com"
 DOWNLOAD_URL = f"{BASE_URL}/download.php?id="
 HTTP_TIMEOUT_SECONDS = 30
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024
+MAX_ERROR_BYTES = 64 * 1024
 # Transport-level retry for transient network blips (connection reset, DNS,
 # timeout, 5xx, 429). Mirrors upstream subliminal's RetryingSession: a single
 # blip should not abort a search/download. Non-transient failures (4xx other
@@ -100,8 +102,14 @@ class TitulkyProvider:
         url = payload.get("download_url") or payload.get("url")
         if not url:
             raise ValueError("titulky download requires download_url")
+        url = _check_titulky_url(url)
+        referer = payload.get("page_link") or BASE_URL
+        try:
+            referer = _check_titulky_url(referer)
+        except ValueError:
+            referer = BASE_URL
         _sleep(config)
-        response = self._http_get(url, headers={"Referer": payload.get("page_link") or BASE_URL})
+        response = self._http_get(url, headers={"Referer": referer})
         if response.status_code == 429:
             raise RuntimeError("Too many requests")
         _raise_for_status(response, url)
@@ -159,45 +167,43 @@ class TitulkyProvider:
         _raise_for_status(response, url)
         return response
 
-    def _http_get(self, url, headers=None, timeout=HTTP_TIMEOUT_SECONDS, allow_redirects=False):
-        opener = urllib.request.build_opener() if allow_redirects else urllib.request.build_opener(_NoRedirectHandler)
-        request = urllib.request.Request(url, headers=self._headers(headers))
+    def _send_request(self, opener, request, safe_url, timeout):
         try:
             response = _open_with_retry(opener, request, timeout)
         except urllib.error.HTTPError as error:
-            result = _http_error_response(error, url)
+            result = _http_error_response(error, safe_url)
             self._store_cookies(result.headers)
             return result
         with response:
-            result = HttpResponse(response.getcode(), response.read(), response.headers, response.geturl())
+            body = response.read(MAX_RESPONSE_BYTES + 1)
+            if len(body) > MAX_RESPONSE_BYTES:
+                raise ValueError("titulky response exceeded size limit")
+            result = HttpResponse(response.getcode(), body, response.headers, response.geturl())
             self._store_cookies(result.headers)
             return result
+
+    def _http_get(self, url, headers=None, timeout=HTTP_TIMEOUT_SECONDS, allow_redirects=False):
+        safe_url = _check_titulky_url(url)
+        handler = _TitulkyRedirectHandler() if allow_redirects else _NoRedirectHandler()
+        request = urllib.request.Request(safe_url, headers=self._headers(headers, target_url=safe_url))
+        return self._send_request(urllib.request.build_opener(handler), request, safe_url, timeout)
 
     def _http_post(self, url, data=None, headers=None, timeout=HTTP_TIMEOUT_SECONDS):
+        safe_url = _check_titulky_url(url)
         encoded = urllib.parse.urlencode(data or {}).encode("utf-8")
-        merged_headers = {"Content-Type": "application/x-www-form-urlencoded"}
-        merged_headers.update(headers or {})
-        request = urllib.request.Request(url, data=encoded, headers=self._headers(merged_headers))
-        opener = urllib.request.build_opener(_NoRedirectHandler)
-        try:
-            response = _open_with_retry(opener, request, timeout)
-        except urllib.error.HTTPError as error:
-            result = _http_error_response(error, url)
-            self._store_cookies(result.headers)
-            return result
-        with response:
-            result = HttpResponse(response.getcode(), response.read(), response.headers, response.geturl())
-            self._store_cookies(result.headers)
-            return result
+        merged_headers = {"Content-Type": "application/x-www-form-urlencoded", **(headers or {})}
+        request = urllib.request.Request(safe_url, data=encoded, headers=self._headers(merged_headers, target_url=safe_url))
+        return self._send_request(urllib.request.build_opener(_NoRedirectHandler()), request, safe_url, timeout)
 
-    def _headers(self, extra=None):
+    def _headers(self, extra=None, target_url=BASE_URL):
         headers = {
             "User-Agent": self._user_agent,
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             "Accept-Language": "sk,cs,en;q=0.7",
             "Connection": "keep-alive",
         }
-        if self._cookies:
+        host = (urllib.parse.urlsplit(str(target_url or "")).hostname or "").lower()
+        if self._cookies and host == "premium.titulky.com":
             headers["Cookie"] = "; ".join(f"{key}={value}" for key, value in sorted(self._cookies.items()))
         headers.update(extra or {})
         return headers
@@ -209,6 +215,36 @@ class TitulkyProvider:
                 continue
             name, cookie_value = cookie.split("=", 1)
             self._cookies[name.strip()] = cookie_value.strip()
+
+
+def _check_titulky_url(url):
+    text = str(url or "").strip()
+    parts = urllib.parse.urlsplit(text)
+    host, _, port = parts.netloc.lower().partition(":")
+    if (
+        parts.scheme.lower() != "https"
+        or port not in ("", "443")
+        or not (host == "titulky.com" or host.endswith(".titulky.com"))
+        or not all(ch.isalnum() or ch in ".-" for ch in host)
+    ):
+        raise ValueError("titulky URL must use https://premium.titulky.com")
+    return text
+
+
+class _TitulkyRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        try:
+            dest = _check_titulky_url(urllib.parse.urljoin(req.full_url, str(newurl or "")))
+        except ValueError:
+            if fp is not None:
+                fp.close()
+            raise
+        redirected = super().redirect_request(req, fp, code, msg, headers, dest)
+        if redirected is not None and (urllib.parse.urlsplit(dest).hostname or "").lower() != "premium.titulky.com":
+            for hdr in list(redirected.headers):
+                if hdr.lower() in {"cookie", "authorization"}:
+                    redirected.remove_header(hdr)
+        return redirected
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -368,27 +404,23 @@ def build_download_payload(body, payload=None):
 
 
 def _is_archive_body(body):
-    return _is_rar_archive(body) or zipfile.is_zipfile(io.BytesIO(body or b""))
+    if not body:
+        return False
+    return body.startswith((b"Rar!\x1a\x07\x00", b"Rar!\x1a\x07\x01\x00", b"7z\xbc\xaf\x27\x1c")) or zipfile.is_zipfile(io.BytesIO(body))
 
 
 def _select_release_member(body, payload):
-    # Pin the zip member matching the scored release_info, reproducing the old
-    # select_subtitle_file() intent: choose the filename whose tokens overlap the
-    # provider's release_info and avoid forced tracks. Listing only, no extraction or
-    # decoding: the host reads the named member and runs chardet. Returns None for rar
-    # (not stdlib-listable), a single member (nothing to disambiguate), the requested
-    # episode being absent, or no unique overlap winner, so the caller falls back to
-    # host-side episode selection.
+    # Pin the zip member matching the scored release_info, excluding forced tracks.
     payload = payload or {}
-    if _is_rar_archive(body) or not zipfile.is_zipfile(io.BytesIO(body)):
+    if not body or body.startswith((b"Rar!\x1a\x07\x00", b"Rar!\x1a\x07\x01\x00", b"7z\xbc\xaf\x27\x1c")):
         return None
-    with zipfile.ZipFile(io.BytesIO(body)) as archive:
+    buf = io.BytesIO(body)
+    if not zipfile.is_zipfile(buf):
+        return None
+    with zipfile.ZipFile(buf) as archive:
         members = [
-            name
-            for name in archive.namelist()
-            if not name.endswith("/")
-            and _subtitle_extension(name)
-            and not name.rsplit("/", 1)[-1].startswith(".")
+            entry for entry in archive.namelist()
+            if not entry.endswith("/") and _subtitle_extension(entry) and not entry.rsplit("/", 1)[-1].startswith(".")
         ]
     if len(members) < 2:
         return None  # a lone member: the host's episode pick already lands here
@@ -405,10 +437,17 @@ def _select_release_member(body, payload):
             # Episode markers present but none matches the requested one: pinning a member
             # from another episode would hard-fail the host download, so defer.
             return None
+    # Titulky does not serve forced requests; exclude forced sidecars before scoring.
+    non_forced = [name for name in pool if "forced" not in _tokens(name.rsplit("/", 1)[-1].rsplit(".", 1)[0])]
+    if not non_forced:
+        return None
+    if len(non_forced) == 1 and len(non_forced) < len(pool):
+        return non_forced[0]
+    pool = non_forced
     if len(pool) < 2:
         return None  # a single candidate: host episode selection already lands here
-    # Score by release_info token overlap and avoid forced tracks, then pin only a unique
-    # winner with a positive score. Ties or no overlap mean defer to the host.
+    # Score by release_info token overlap, then pin only a unique winner with a positive
+    # score. Ties or no overlap mean defer to the host.
     release_tokens = set(_tokens(payload.get("release_info")))
     if not release_tokens:
         return None  # nothing to disambiguate on; let the host pick by episode
@@ -425,14 +464,8 @@ def _select_release_member(body, payload):
 
 
 def _member_release_score(name, release_tokens):
-    # Mirror the old select_subtitle_file scoring: overlap count between the release_info
-    # tokens and the member filename tokens, with a heavy penalty for forced tracks so a
-    # forced sidecar never outranks the main subtitle.
-    name_tokens = set(_tokens(name))
-    score = len(release_tokens.intersection(name_tokens))
-    if "forced" in name_tokens:
-        score -= 5
-    return score
+    # Overlap count between release_info tokens and member filename tokens.
+    return len(release_tokens.intersection(set(_tokens(name))))
 
 
 def _member_matches_episode(name, season, episode):
@@ -661,16 +694,19 @@ def _looks_like_html(body):
 
 
 def _open_with_retry(opener, request, timeout):
-    # Bounded transport retry around the raw urllib call only. Transient blips
-    # (connection reset/DNS/refused, timeouts, 5xx, 429) get up to
-    # RETRY_MAX_ATTEMPTS tries with exponential backoff; the final failure is
-    # re-raised so the caller's existing error handling runs unchanged. Anything
-    # non-transient (4xx other than 429, parse/auth errors) propagates on the
-    # first occurrence because it is never matched here.
+    # Bounded transport retry around the raw urllib call. Build a fresh Request
+    # per attempt so HTTPS-proxy mutations on one try cannot corrupt retries.
+    req_url = request.full_url
+    req_data = request.data
+    req_headers = dict(request.header_items())
+    req_method = request.get_method()
     last_error = None
     for attempt in range(1, RETRY_MAX_ATTEMPTS + 1):
+        fresh = urllib.request.Request(
+            req_url, data=req_data, headers=dict(req_headers), method=req_method
+        )
         try:
-            return opener.open(request, timeout=timeout)
+            return opener.open(fresh, timeout=timeout)
         except urllib.error.HTTPError as error:
             if not _is_retryable_status(error.code) or attempt >= RETRY_MAX_ATTEMPTS:
                 raise
@@ -714,7 +750,7 @@ def _sleep_backoff(attempt, override=None):
 def _http_error_response(error, url):
     headers = error.headers if getattr(error, "headers", None) else {}
     try:
-        body = error.read()
+        body = error.read(MAX_ERROR_BYTES)
     finally:
         error.close()
     return HttpResponse(error.code, body, headers, url)
@@ -730,7 +766,7 @@ def _sort_results(results):
 
 
 def _sleep(config):
-    delay_ms = (config or {}).get("request_delay_ms", 0) or 0
+    delay_ms = _safe_int((config or {}).get("request_delay_ms")) or 0
     if delay_ms > 0:
         time.sleep(min(delay_ms, 5000) / 1000.0)
 

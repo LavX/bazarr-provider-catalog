@@ -49,8 +49,10 @@ class FakeUrlopenResponse:
     def __exit__(self, exc_type, exc, tb):
         return False
 
-    def read(self):
-        return self.body
+    def read(self, size=-1):
+        if size is None or size < 0:
+            return self.body
+        return self.body[:size]
 
 
 class TestLanguageMap(unittest.TestCase):
@@ -1394,6 +1396,59 @@ class TestSubSceneProvider(unittest.TestCase):
         # No worker-side extraction or encoding guessing.
         self.assertNotIn("content_b64", result)
         self.assertNotIn("encoding", result)
+
+
+class TestSubSceneHardening(unittest.TestCase):
+    def test_detail_parser_resets_in_language_cell_and_subtitle_parser_detects_hi(self):
+        html_doc = """
+        <table><tbody>
+          <tr>
+            <td class="a1"><a href="/subtitle/1"><span class="l r">English</span><span class="new">Rel.1</span></a></td>
+            <td class="a3"><a href="/subtitle/999"><span>ShouldNotOverwrite</span></a></td>
+            <td class="a40">Yes</td>
+          </tr>
+        </tbody></table>
+        """
+        parser = SubsceneDetailParser()
+        parser.feed(html_doc)
+        self.assertEqual(len(parser.subtitles), 1)
+        self.assertEqual(parser.subtitles[0]["url"], "/subtitle/1")
+        self.assertEqual(parser.subtitles[0]["release"], "Rel.1")
+        self.assertTrue(parser.subtitles[0]["hi"])
+
+        sub_parser = SubsceneSubtitleParser()
+        sub_parser.feed('<div class="subtle">Hearing Impaired: <span>Yes</span></div>')
+        self.assertTrue(sub_parser.hearing_impaired)
+
+    def test_multi_episode_list_score_and_rar_archive_season_episode(self):
+        score = subscene_module._calculate_score(
+            {"kind": "episode", "series": "Show", "season": "1", "episode": [2, 3]},
+            {"release": "Show.S01E02.1080p"},
+        )
+        self.assertEqual(score, 90)
+        rar_body = b"Rar!\x1a\x07\x00" + b"\x00" * 16
+        with patch("provider._http_get", return_value=rar_body):
+            res = subscene_module._download_subtitle(
+                "/download/1",
+                delay_ms="0",
+                video={"kind": "episode", "season": "2", "episode": ["5", "6"]},
+            )
+        self.assertEqual(res["season"], 2)
+        self.assertEqual(res["episode"], 5)
+
+    def test_zip_excludes_forced_and_origin_flaresolverr_guards(self):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("Movie.Forced.srt", "forced")
+            zf.writestr("Movie.srt", "main")
+        self.assertEqual(subscene_module._zip_subtitle_members(buf.getvalue()), ["Movie.srt"])
+        with self.assertRaises(ValueError):
+            subscene_module._require_subscene_url("https://evil.example/subtitle/1")
+        with self.assertRaises(subscene_module.CloudflareBlockedError):
+            subscene_module._flaresolverr_get(
+                "https://sub-scene.com/search?query=x",
+                config={"flaresolverr_url": "file:///etc/passwd"},
+            )
 
 
 if __name__ == "__main__":

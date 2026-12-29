@@ -14,7 +14,7 @@
 
 - Supports movie and episode searches.
 - Keeps OpenSubtitles moviehash search with the legacy no-hash retry when a hash query returns no results.
-- Preserves title feature fallback for searches without IMDb IDs.
+- Supports `tmdb_id` and `parent_tmdb_id` lookups when IMDb IDs are absent or return no results, and falls back across bounded primary and `alternative_titles` / `alternative_series` `/features` lookups when needed.
 - Preserves OpenSubtitles.com language aliases for Portuguese, Brazilian Portuguese, Chinese, Mexican Spanish, and Montenegrin.
 - Preserves forced subtitle filtering by treating `foreign_parts_only` without hearing-impaired as the real forced result.
 - Preserves hearing-impaired search, trusted uploader metadata, download counts, ratings, FPS, uploader, upload date, hash match, and page URL in result payloads.

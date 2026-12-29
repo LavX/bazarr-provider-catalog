@@ -21,12 +21,14 @@ from ua_generator.options import Options
 PROVIDER_ID = "tvsubtitles"
 BASE_URL = "https://www.tvsubtitles.net"
 HTTP_TIMEOUT_SECONDS = 10
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 HTTP_MAX_ATTEMPTS = 3
 RETRY_BACKOFF_SECONDS = 0.5
 RETRY_BACKOFF_CAP_SECONDS = 8.0
 RETRY_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 SHOW_INDEX_CACHE_TTL_SECONDS = 3600
-SUPPORTED_EXTENSIONS = (".srt", ".sub", ".ass", ".ssa")
+SUPPORTED_EXTENSIONS = (".srt", ".sub", ".ass", ".ssa", ".vtt")
+_ARCHIVE_MAGICS = (b"Rar!\x1a\x07\x00", b"Rar!\x1a\x07\x01\x00", b"7z\xbc\xaf\x27\x1c")
 
 LANGUAGES = {
     "ara": {"alpha2": "ar"},
@@ -104,7 +106,7 @@ _EPISODE_PAGE_RE = re.compile(rb"episode-(?P<id>\d+)\.html", re.I)
 _FLAG_RE = re.compile(rb"flags/(?P<flag>[a-z]{2})\.(?:gif|png)", re.I)
 _H5_RE = re.compile(rb"<h5\b[^>]*>(?P<body>.*?)</h5>", re.I | re.S)
 _SCRIPT_VAR_RE = re.compile(rb"var\s+s(?P<num>\d+)\s*=\s*['\"](?P<value>[^'\"]+)['\"]", re.I)
-_TAG_RE = re.compile(rb"<[^>]+>")
+_TAG_RE = re.compile(rb"<[^<>]+>")
 _WS_BYTES_RE = re.compile(rb"\s+")
 _WS_RE = re.compile(r"\s+")
 _NON_ALNUM_RE = re.compile(r"[\W_]+", re.UNICODE)
@@ -286,28 +288,160 @@ def parse_episode_subtitles(body, series, season, episode, year=None):
     return rows
 
 
+def _is_archive_body(body):
+    return bool(body) and (body.startswith(_ARCHIVE_MAGICS) or zipfile.is_zipfile(io.BytesIO(body)))
+
+
+_MEMBER_EPISODE_RE = re.compile(
+    r"(?<![a-z0-9])(?:s(?P<s>\d{1,2})[\s._-]{0,3}e(?P<e>\d{1,3})|(?P<xs>\d{1,2})x(?P<xe>\d{1,3}))(?!\d)",
+    re.I,
+)
+
+
+def _is_forced_subtitle_member(name):
+    stem_path = str(name or "").replace("\\", "/").rsplit(".", 1)[0]
+    return any(
+        token in {"forced", "forcedsub", "forcedsubs"}
+        for token in _NON_ALNUM_RE.split(stem_path.lower())
+    )
+
+
+def _extract_episode_tags(text):
+    tags = []
+    for match in _MEMBER_EPISODE_RE.finditer(text):
+        if match.group("s") is not None:
+            tags.append((int(match.group("s")), int(match.group("e"))))
+        else:
+            tags.append((int(match.group("xs")), int(match.group("xe"))))
+    return tags
+
+
+def _member_episode_tags(name):
+    clean = str(name or "").replace("\\", "/")
+    base = clean.rsplit("/", 1)[-1]
+    return _extract_episode_tags(base) or _extract_episode_tags(clean)
+
+
+def _member_matches_episode(name, season, episode):
+    tags = _member_episode_tags(name)
+    if not tags:
+        return False
+    if season is not None:
+        return any(tag_s == season and tag_e == episode for tag_s, tag_e in tags)
+    return any(tag_e == episode for _tag_s, tag_e in tags)
+
+
+def _partition_zip_subtitles(raw_names):
+    idx_stems = {
+        n.replace("\\", "/").lower()[:-4]
+        for n in raw_names
+        if n.replace("\\", "/").lower().endswith(".idx")
+    }
+    subtitles = []
+    excluded_forced = []
+    for name in raw_names:
+        norm = name.replace("\\", "/")
+        if (
+            not _subtitle_extension(name)
+            or norm.endswith("/")
+            or "__MACOSX" in norm.split("/")
+            or norm.rsplit("/", 1)[-1].startswith(".")
+            or (norm.lower().endswith(".sub") and norm.lower()[:-4] in idx_stems)
+        ):
+            continue
+        if _is_forced_subtitle_member(name):
+            excluded_forced.append(name)
+        else:
+            subtitles.append(name)
+    return subtitles, excluded_forced
+
+
+def _select_zip_member(subtitles, excluded_forced, meta):
+    if "episode" in meta:
+        wanted_season = meta.get("season")
+        wanted_episode = meta["episode"]
+        matched = [
+            n for n in subtitles if _member_matches_episode(n, wanted_season, wanted_episode)
+        ]
+        if len(matched) == 1:
+            return matched[0]
+        if len(matched) > 1:
+            return None
+        if any(_member_matches_episode(n, wanted_season, wanted_episode) for n in excluded_forced):
+            raise ValueError(
+                "tvsubtitles archive contains only forced subtitles for the requested episode"
+            )
+        if any(_member_episode_tags(n) for n in subtitles):
+            raise ValueError("tvsubtitles archive does not match requested episode")
+    return subtitles[0] if len(subtitles) == 1 else None
+
+
 def extract_download(body, payload=None):
-    del payload
+    payload = payload or {}
     if not body:
         raise ValueError("tvsubtitles download returned an empty body")
+    season = _safe_int(payload.get("season"))
+    episode = _safe_int(payload.get("episode"))
+    meta = {}
+    if season is not None and season >= 0:
+        meta["season"] = season
+    if episode is not None and episode >= 0:
+        meta["episode"] = episode
+    if body.startswith(_ARCHIVE_MAGICS):
+        return {
+            "archive_b64": base64.b64encode(body).decode("ascii"),
+            "archive_sha256": hashlib.sha256(body).hexdigest(),
+            **meta,
+        }
     stream = io.BytesIO(body)
     if not zipfile.is_zipfile(stream):
-        raise ValueError("tvsubtitles download did not return a zip archive")
-    # List the zip cheaply with stdlib zipfile to pick the single member, then hand the
-    # raw archive bytes back to the host (Provider Hub v1.1+), which extracts the member
-    # and detects encoding via Subtitle.normalize().
+        raise ValueError("tvsubtitles download did not return an archive")
     with zipfile.ZipFile(stream) as archive:
-        names = archive.namelist()
-    if len(names) != 1:
-        raise ValueError("tvsubtitles archive contains more than one file")
-    member = names[0]
-    if not _subtitle_extension(member):
+        raw_names = archive.namelist()
+    subtitles, excluded_forced = _partition_zip_subtitles(raw_names)
+    if not subtitles:
         raise ValueError("tvsubtitles archive contains no supported subtitle file")
-    return {
+    out = {
         "archive_b64": base64.b64encode(body).decode("ascii"),
         "archive_sha256": hashlib.sha256(body).hexdigest(),
-        "member": member,
     }
+    member = _select_zip_member(subtitles, excluded_forced, meta)
+    if member is not None:
+        out["member"] = member
+        return out
+    out.update(meta)
+    return out
+
+
+_ALLOWED_TVSUBTITLES_NETLOCS = frozenset(
+    {
+        "tvsubtitles.net",
+        "www.tvsubtitles.net",
+        "tvsubtitles.net:443",
+        "www.tvsubtitles.net:443",
+    }
+)
+
+
+def _is_tvsubtitles_url(url):
+    parsed = urllib.parse.urlsplit(url)
+    return parsed.scheme == "https" and parsed.netloc.lower() in _ALLOWED_TVSUBTITLES_NETLOCS
+
+
+def _require_tvsubtitles_url(url):
+    candidate = str(url or "").strip()
+    if not _is_tvsubtitles_url(candidate):
+        raise ValueError("tvsubtitles URL must use https://www.tvsubtitles.net")
+    return candidate
+
+
+class _TvSubtitlesRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        next_url = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        if not _is_tvsubtitles_url(next_url):
+            fp.close()
+            raise ValueError("tvsubtitles redirect must stay on https://www.tvsubtitles.net")
+        return super().redirect_request(req, fp, code, msg, headers, next_url)
 
 
 class TvSubtitlesProvider:
@@ -320,12 +454,14 @@ class TvSubtitlesProvider:
             options=Options(latest_versions=True),
         ).text
         self._opener = urllib.request.build_opener(
-            urllib.request.HTTPCookieProcessor(self._cookie_jar)
+            urllib.request.HTTPCookieProcessor(self._cookie_jar),
+            _TvSubtitlesRedirectHandler(),
         )
         self._show_index_body = None
         self._show_index_cached_at = 0.0
 
     def _http_request(self, url, data=None, timeout=HTTP_TIMEOUT_SECONDS, referer=None):
+        safe_url = _require_tvsubtitles_url(url)
         headers = {
             "User-Agent": self._user_agent,
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -333,7 +469,7 @@ class TvSubtitlesProvider:
             "Referer": referer or f"{BASE_URL}/",
             "X-Requested-With": "XMLHttpRequest",
         }
-        request = urllib.request.Request(url, data=data, headers=headers)
+        request = urllib.request.Request(safe_url, data=data, headers=headers)
         return _urlopen_with_retry(request, timeout, opener=self._opener)
 
     def _http_get(self, url, timeout=HTTP_TIMEOUT_SECONDS, referer=None):
@@ -410,7 +546,7 @@ class TvSubtitlesProvider:
             raise ValueError("tvsubtitles download requires subtitle_id")
         url = f"{BASE_URL}/download-{urllib.parse.quote(str(subtitle_id), safe='')}.html"
         body = self._http_get(url)
-        if b"</script>" in body:
+        if not _is_archive_body(body) and b"</script>" in body:
             direct_path = _script_download_path(body)
             if not direct_path:
                 raise ValueError("tvsubtitles download script did not expose a file path")
@@ -653,6 +789,8 @@ def _coerce_text(value):
 
 
 def _safe_int(value):
+    if isinstance(value, bool):
+        return None
     try:
         return int(value)
     except (TypeError, ValueError):
@@ -668,32 +806,35 @@ def _decode(value):
 
 
 def _urlopen_with_retry(request, timeout, opener=None):
-    # Bounded retry around urllib transport. The provider opener retains its
-    # cookie handler, while callers without one keep the default urlopen path.
-    # Only transient transport
-    # failures are retried: connection errors / DNS / reset (URLError), socket
-    # timeouts, and HTTP 5xx / 429. Every other failure (4xx other than 429,
-    # parse errors, etc.) propagates unchanged on the first occurrence. The body
-    # read happens inside the try so a reset mid-read is also retried; the
-    # return type and behavior of the original urlopen call are preserved.
-    last_error = None
+    # Bounded retry around urllib transport. Build a fresh Request on each attempt so
+    # proxy handlers cannot mutate selector/tunnel state across retries (HTTP 400).
+    orig_url = request.full_url
+    orig_data = request.data
+    orig_headers = dict(request.header_items())
+    orig_method = request.get_method()
     open_request = opener.open if opener is not None else urllib.request.urlopen
     for attempt in range(1, HTTP_MAX_ATTEMPTS + 1):
+        attempt_request = urllib.request.Request(
+            orig_url,
+            data=orig_data,
+            headers=dict(orig_headers),
+            method=orig_method,
+        )
         try:
-            with open_request(request, timeout=timeout) as response:
-                return response.read()
+            with open_request(attempt_request, timeout=timeout) as response:
+                data = response.read(MAX_RESPONSE_BYTES + 1)
+            if len(data) > MAX_RESPONSE_BYTES:
+                raise ValueError("tvsubtitles response exceeded size limit")
+            return data
         except urllib.error.HTTPError as error:
-            if error.code not in RETRY_STATUS_CODES:
+            if error.code not in RETRY_STATUS_CODES or attempt >= HTTP_MAX_ATTEMPTS:
                 raise
-            last_error = error
             retry_after = _retry_after_seconds(error) if error.code == 429 else None
-        except (urllib.error.URLError, socket.timeout, TimeoutError) as error:
-            # HTTPError is a subclass of URLError and is handled above, so this
-            # branch only sees genuine transport failures.
-            last_error = error
+            error.close()
+        except (urllib.error.URLError, socket.timeout, TimeoutError):
+            if attempt >= HTTP_MAX_ATTEMPTS:
+                raise
             retry_after = None
-        if attempt >= HTTP_MAX_ATTEMPTS:
-            raise last_error
         time.sleep(_retry_delay_seconds(attempt, retry_after))
 
 
@@ -719,6 +860,6 @@ def _retry_after_seconds(error):
 
 
 def _sleep(config):
-    delay_ms = (config or {}).get("request_delay_ms", 0) or 0
+    delay_ms = _safe_int((config or {}).get("request_delay_ms", 0)) or 0
     if delay_ms > 0:
         time.sleep(min(delay_ms, 5000) / 1000.0)

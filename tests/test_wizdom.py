@@ -657,3 +657,72 @@ class WizdomProviderTests(unittest.TestCase):
                 "https://wizdom.xyz/api/releases/tt1",
                 timeout=5,
             )
+
+    def test_anubis_hardening_rar_7z_redirect_guard_flaresolverr_and_read_cap(self):
+        from unittest.mock import patch
+
+        # Metarefresh off-origin redirect is blocked.
+        evil_meta = '<meta http-equiv="refresh" content="0; url=https://evil.example/.within.website/pass">'
+        session = FakeSession([FakeResponse("https://wizdom.xyz/.within.website/", text=evil_meta)])
+        with self.assertRaisesRegex(self.mod.ServiceUnavailable, "origin"):
+            self.mod.solve_anubis_challenge(
+                session,
+                "https://wizdom.xyz/.within.website/?redir=/api/releases/tt1",
+                "https://wizdom.xyz/api/releases/tt1",
+                timeout=5,
+            )
+
+        # PoW difficulty and iteration caps raise ServiceUnavailable.
+        with self.assertRaisesRegex(self.mod.ServiceUnavailable, "difficulty"):
+            self.mod._solve_pow("seed", 99)
+        with self.assertRaisesRegex(self.mod.ServiceUnavailable, "iteration"):
+            self.mod._solve_pow("seed", 6, max_iterations=1)
+
+        # RAR and 7z pass through as archive_b64.
+        for raw in (b"Rar!\x1a\x07\x00" + b"\x00" * 16, b"7z\xbc\xaf\x27\x1c" + b"\x00" * 16):
+            res = self.mod.extract_download(raw, {"episode": 2})
+            self.assertEqual(base64.b64decode(res["archive_b64"]), raw)
+            self.assertEqual(res["episode"], 2)
+
+        # URL allowlist and off-host redirect guard on _http_get.
+        provider = self.mod.WizdomProvider()
+        with self.assertRaises(ValueError):
+            provider._http_get("https://evil.example/api/releases/tt1")
+        redir_sess = FakeSession(
+            [FakeResponse("https://wizdom.xyz/api/releases/tt1", status_code=302, headers={"Location": "https://evil.example/x"})]
+        )
+        provider._session = redir_sess
+        with self.assertRaises(ValueError):
+            provider._http_get("https://wizdom.xyz/api/releases/tt1")
+
+        # FlareSolverr rejects file://, closes HTTPError, rejects non-dict JSON.
+        with self.assertRaises(self.mod.ServiceUnavailable):
+            provider._post_flaresolverr("file:///etc/passwd", {}, 5)
+
+        closed = []
+
+        class FakeFP(io.BytesIO):
+            def close(self):
+                closed.append(True)
+                super().close()
+
+        err = urllib.error.HTTPError("http://127.0.0.1:8191/v1", 500, "err", {}, FakeFP(b""))
+
+        class ErrOpener:
+            def open(self, req, timeout=5):
+                del req, timeout
+                raise err
+
+        with patch.object(self.mod.urllib.request, "build_opener", return_value=ErrOpener()):
+            with self.assertRaises(self.mod.ServiceUnavailable):
+                provider._post_flaresolverr("http://127.0.0.1:8191/v1", {}, 5)
+        self.assertTrue(closed)
+
+        class ListOpener:
+            def open(self, req, timeout=5):
+                del req, timeout
+                return io.BytesIO(b"[]")
+
+        with patch.object(self.mod.urllib.request, "build_opener", return_value=ListOpener()):
+            with self.assertRaises(self.mod.ServiceUnavailable):
+                provider._post_flaresolverr("http://127.0.0.1:8191/v1", {}, 5)

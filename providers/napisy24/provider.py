@@ -6,12 +6,14 @@ import html
 import io
 import os
 import re
+import stat
 import struct
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+import zlib
 
 PROVIDER_ID = "napisy24"
 API_URL = "https://napisy24.pl/run/CheckSubAgent.php"
@@ -19,9 +21,15 @@ DEFAULT_USERNAME = "subliminal"
 DEFAULT_PASSWORD = "lanimilbus"
 USER_AGENT = "BazarrProviderHub/1.0"
 HTTP_TIMEOUT_SECONDS = 10
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024
+MAX_MEMBER_BYTES = 16 * 1024 * 1024
+MAX_ARCHIVE_TOTAL_BYTES = 64 * 1024 * 1024
+MAX_ARCHIVE_MEMBERS = 5000
 SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".sub", ".vtt", ".txt")
 LANGUAGE = {"alpha3": "pol", "alpha2": "pl", "hi": False, "forced": False}
 _NON_ALNUM_RE = re.compile(r"[\W_]+")
+_FORCED_SUB_RE = re.compile(r"(?:^|/)forced(?:subs?)?(?=/|$)|[._\-\s\[(]forced(?:subs?)?(?:$|[._\-\s\])])", re.I)
+_ALLOWED_NETLOCS = ("napisy24.pl", "www.napisy24.pl", "napisy24.pl:443", "www.napisy24.pl:443")
 _OPENSUBTITLES_HASH_READ_SIZE = 64 * 1024
 
 
@@ -32,7 +40,20 @@ class HttpResponse:
         self.headers = dict(headers or {})
 
 
+class _Napisy24RedirectGuard(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        u = urllib.parse.urlsplit(target)
+        if u.scheme.lower() != "https" or u.netloc.lower() not in _ALLOWED_NETLOCS:
+            if fp is not None:
+                fp.close()
+            raise ValueError("napisy24 redirect left https://napisy24.pl")
+        return super().redirect_request(req, fp, code, msg, headers, target)
+
+
 class Napisy24Provider:
+    def __init__(self):
+        self._opener = urllib.request.build_opener(_Napisy24RedirectGuard())
     def search(self, video, languages, config):
         video = dict(video or {})
         if not _language_requested(languages):
@@ -93,13 +114,23 @@ class Napisy24Provider:
         return extract_download(archive_body, payload.get("filename") or "")
 
     def _http_post(self, url, data, headers=None, timeout=HTTP_TIMEOUT_SECONDS):
+        u = urllib.parse.urlsplit(str(url or ""))
+        if u.scheme.lower() != "https" or u.netloc.lower() not in _ALLOWED_NETLOCS:
+            raise ValueError("napisy24 URL must target https://napisy24.pl")
         body = urllib.parse.urlencode(data or {}).encode("utf-8")
         request = urllib.request.Request(url, data=body, headers=dict(headers or {}), method="POST")
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
-                return HttpResponse(response.status, response.read(), dict(response.headers.items()))
+            with self._opener.open(request, timeout=timeout) as response:
+                raw = response.read(MAX_RESPONSE_BYTES + 1)
+                if len(raw) > MAX_RESPONSE_BYTES:
+                    raise ValueError("napisy24 response exceeded size limit")
+                return HttpResponse(response.status, raw, dict(response.headers.items()))
         except urllib.error.HTTPError as error:
-            return HttpResponse(error.code, error.read(), dict(error.headers.items()))
+            try:
+                err_raw = error.read(1024 * 1024)
+                return HttpResponse(error.code, err_raw, dict(error.headers.items()))
+            finally:
+                error.close()
 
 
 def parse_response(body):
@@ -120,11 +151,38 @@ def parse_response(body):
 def extract_download(archive_body, filename=""):
     if not archive_body:
         return _content_payload(b"", _format_from_filename(filename), empty=True)
+    if archive_body.startswith((b"Rar!\x1a\x07\x00", b"Rar!\x1a\x07\x01\x00", b"7z\xbc\xaf\x27\x1c")):
+        return {
+            "archive_b64": base64.b64encode(archive_body).decode("ascii"),
+            "archive_sha256": hashlib.sha256(archive_body).hexdigest(),
+        }
     stream = io.BytesIO(archive_body)
     if zipfile.is_zipfile(stream):
         with zipfile.ZipFile(stream) as archive:
+            infos = archive.infolist()
+            if len(infos) > MAX_ARCHIVE_MEMBERS:
+                raise ValueError("napisy24 archive contains too many members")
+            total_uncompressed = 0
+            for info in infos:
+                if stat.S_ISLNK(info.external_attr >> 16):
+                    raise ValueError("napisy24 archive contains a symbolic link")
+                if info.file_size > MAX_MEMBER_BYTES:
+                    raise ValueError("napisy24 archive member exceeds size limit")
+                total_uncompressed += info.file_size
+                if total_uncompressed > MAX_ARCHIVE_TOTAL_BYTES:
+                    raise ValueError("napisy24 archive exceeds uncompressed size limit")
+                norm_path = info.filename.replace("\\", "/")
+                if norm_path.startswith("/") or ".." in norm_path.split("/") or "\x00" in norm_path or (len(norm_path) >= 2 and norm_path[0].isalpha() and norm_path[1] == ":"):
+                    raise ValueError("napisy24 archive contains unsafe member path")
             selected = _first_subtitle_file(archive.namelist())
-            return _content_payload(archive.read(selected), _subtitle_extension(selected) or "srt")
+            try:
+                with archive.open(selected, "r") as handle:
+                    extracted = handle.read(MAX_MEMBER_BYTES + 1)
+            except (zipfile.BadZipFile, zlib.error, RuntimeError, OSError) as exc:
+                raise ValueError("napisy24 archive member could not be extracted") from exc
+            if len(extracted) > MAX_MEMBER_BYTES:
+                raise ValueError("napisy24 archive member exceeds size limit")
+            return _content_payload(extracted, _subtitle_extension(selected) or "srt")
     return _content_payload(archive_body, _format_from_filename(filename))
 
 
@@ -300,16 +358,21 @@ def _raise_for_status(response, context):
 
 
 def _first_subtitle_file(names):
-    subtitle_names = [name for name in names if _subtitle_extension(name) and not os.path.basename(name).startswith(".")]
-    if subtitle_names:
-        priority = {"srt": 0, "ass": 1, "ssa": 2, "vtt": 3, "sub": 4, "txt": 5}
-        return sorted(
-            subtitle_names,
-            key=lambda name: (priority.get(_subtitle_extension(name), 99), name.lower()),
-        )[0]
-    if names:
-        return names[0]
-    raise ValueError("napisy24 archive contains no files")
+    priority = {"srt": 0, "ass": 1, "ssa": 2, "vtt": 3, "sub": 4, "txt": 5}
+    usable = []
+    for raw in names or []:
+        path = str(raw or "").replace("\\", "/")
+        if not path or path.endswith("/") or not _subtitle_extension(path):
+            continue
+        segs = [s for s in path.split("/") if s]
+        if any(s == "__MACOSX" or s.startswith(".") for s in segs):
+            continue
+        if _FORCED_SUB_RE.search(path.rsplit(".", 1)[0]):
+            continue
+        usable.append(raw)
+    if usable:
+        return min(usable, key=lambda n: (priority.get(_subtitle_extension(n), 99), n.lower()))
+    raise ValueError("napisy24 archive contains no subtitle files")
 
 
 def _content_payload(content, subtitle_format, empty=False):

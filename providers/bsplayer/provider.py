@@ -4,11 +4,13 @@ import base64
 import gzip
 import hashlib
 import html
+import io
 import os
 import re
 import socket
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 
@@ -17,6 +19,8 @@ SOAP_NAMESPACE = "http://api.bsplayer-subtitles.com/v1.php"
 USER_AGENT = "BSPlayer/2.x (1022.12360)"
 DOWNLOAD_USER_AGENT = "Mozilla/4.0 (compatible; Synapse)"
 DEFAULT_TIMEOUT_SECONDS = 12
+MAX_HTTP_BYTES = 16 * 1024 * 1024
+MAX_DECOMPRESSED_BYTES = 16 * 1024 * 1024
 RETRY_MAX_ATTEMPTS = 3
 RETRY_BACKOFF_SECONDS = 0.5
 RETRY_BACKOFF_CAP_SECONDS = 8
@@ -193,7 +197,41 @@ def _backoff_seconds(attempt):
     return min(delay, RETRY_BACKOFF_CAP_SECONDS)
 
 
-def _urlopen_read(request, timeout):
+def _require_bsplayer_url(url, allowed_hosts=None):
+    try:
+        parts = urllib.parse.urlsplit(str(url or ""))
+        _ = parts.port
+    except ValueError as exc:
+        raise ValueError("BSPlayer URL is invalid") from exc
+    host = (parts.hostname or "").lower()
+    if (
+        parts.scheme.lower() not in {"http", "https"}
+        or not host
+        or parts.username is not None
+        or parts.password is not None
+    ):
+        raise ValueError("BSPlayer URL must use http or https without credentials")
+    if allowed_hosts is not None:
+        if host not in allowed_hosts:
+            raise ValueError("BSPlayer URL host is not allowed")
+    elif not (host == "bsplayer-subtitles.com" or host.endswith(".bsplayer-subtitles.com")):
+        raise ValueError("BSPlayer URL must use bsplayer-subtitles.com")
+    return str(url)
+
+
+class _BSPlayerRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follow http/https redirects only within allowed BSPlayer hosts."""
+
+    def __init__(self, allowed_hosts=None):
+        self._allowed_hosts = allowed_hosts
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        _require_bsplayer_url(resolved, allowed_hosts=self._allowed_hosts)
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
+def _urlopen_read(request, timeout, allowed_hosts=None, max_bytes=MAX_HTTP_BYTES):
     """Open ``request`` and read the body, retrying transient transport errors.
 
     Wraps urllib with a bounded retry loop (RETRY_MAX_ATTEMPTS total). Only
@@ -201,17 +239,24 @@ def _urlopen_read(request, timeout):
     occurrence exactly as before. The final transient failure is re-raised
     unchanged so callers keep their existing error handling.
     """
+    _require_bsplayer_url(request.full_url, allowed_hosts=allowed_hosts)
+    opener = urllib.request.build_opener(_BSPlayerRedirectHandler(allowed_hosts=allowed_hosts))
     last_exc = None
     for attempt in range(1, RETRY_MAX_ATTEMPTS + 1):
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310
-                return response.read()
+            with opener.open(request, timeout=timeout) as response:
+                data = response.read(max_bytes + 1)
+            if len(data) > max_bytes:
+                raise ValueError("BSPlayer response exceeded size limit")
+            return data
         except Exception as exc:  # noqa: BLE001 - re-raised below if not retryable
             status = _retry_status_for_error(exc)
             if status is None or attempt >= RETRY_MAX_ATTEMPTS:
                 raise
             last_exc = exc
             retry_after = _retry_after_seconds(exc) if status == 429 else None
+            if isinstance(exc, urllib.error.HTTPError):
+                exc.close()
             delay = retry_after if retry_after is not None else _backoff_seconds(attempt)
             if delay > 0:
                 time.sleep(delay)
@@ -226,6 +271,11 @@ class BSPlayerServiceError(RuntimeError):
 class BSPlayerApiClient:
     def __init__(self, api_url=None, timeout=DEFAULT_TIMEOUT_SECONDS):
         self.api_url = _normalize_api_url(api_url) if api_url else None
+        self._custom_api_host = (
+            (urllib.parse.urlsplit(self.api_url).hostname or "").lower()
+            if self.api_url
+            else None
+        )
         self.timeout = int(timeout or DEFAULT_TIMEOUT_SECONDS)
 
     def request(self, func_name, params):
@@ -235,6 +285,8 @@ class BSPlayerApiClient:
                 body = self._post(url, func_name, params)
             except OSError as exc:
                 errors.append(str(exc))
+                if isinstance(exc, urllib.error.HTTPError):
+                    exc.close()
                 continue
             self.api_url = url
             return body
@@ -242,8 +294,9 @@ class BSPlayerApiClient:
         raise BSPlayerServiceError(message)
 
     def get_bytes(self, url):
+        url = _require_bsplayer_url(url)
         request = urllib.request.Request(
-            str(url),
+            url,
             headers={"User-Agent": DOWNLOAD_USER_AGENT},
         )
         return _urlopen_read(request, timeout=max(self.timeout, 30))
@@ -256,6 +309,13 @@ class BSPlayerApiClient:
             yield f"http://{domain}.api.bsplayer-subtitles.com/v1.php"
 
     def _post(self, url, func_name, params):
+        allowed_hosts = None
+        if self._custom_api_host and not (
+            self._custom_api_host == "bsplayer-subtitles.com"
+            or self._custom_api_host.endswith(".bsplayer-subtitles.com")
+        ):
+            allowed_hosts = {self._custom_api_host}
+        url = _require_bsplayer_url(url, allowed_hosts=allowed_hosts)
         body = _soap_envelope(func_name, params).encode("utf-8")
         request = urllib.request.Request(
             url,
@@ -267,7 +327,7 @@ class BSPlayerApiClient:
                 "SOAPAction": f'"{SOAP_NAMESPACE}#{func_name}"',
             },
         )
-        return _urlopen_read(request, timeout=self.timeout)
+        return _urlopen_read(request, timeout=self.timeout, allowed_hosts=allowed_hosts)
 
 
 def _normalize_api_url(api_url):
@@ -275,9 +335,19 @@ def _normalize_api_url(api_url):
     if not value:
         return None
     if not value.startswith(("http://", "https://")):
+        if "://" in value:
+            raise ValueError("BSPlayer api_url must use http or https")
         value = "http://" + value
     if not value.endswith("/v1.php"):
         value = value.rstrip("/") + "/v1.php"
+    parts = urllib.parse.urlsplit(value)
+    if (
+        parts.scheme.lower() not in {"http", "https"}
+        or not parts.hostname
+        or parts.username is not None
+        or parts.password is not None
+    ):
+        raise ValueError("BSPlayer api_url must be a valid http or https URL")
     return value
 
 
@@ -375,7 +445,12 @@ def parse_search_response(body):
 def bsplayer_language_code(language):
     payload = _language_payload(language)
     alpha3 = str(payload.get("alpha3") or "").lower()
-    country = str(payload.get("country") or payload.get("region") or "").upper()
+    country = str(
+        payload.get("country_alpha2")
+        or payload.get("country")
+        or payload.get("region")
+        or ""
+    ).upper()
     alpha2 = str(payload.get("alpha2") or "").lower()
     if alpha3 == "por" and (country == "BR" or alpha2 in {"pb", "pt-br", "pt_br"}):
         return "pob"
@@ -392,6 +467,8 @@ def _language_payload(language):
         alpha3 = _alpha2_to_alpha3(str(payload["alpha2"]).lower())
     payload["alpha3"] = alpha3
     payload.setdefault("alpha2", ALPHA3_TO_ALPHA2.get(alpha3))
+    if not payload.get("country_alpha2") and payload.get("country"):
+        payload["country_alpha2"] = str(payload.pop("country")).upper()
     payload.setdefault("hi", False)
     payload.setdefault("forced", False)
     return payload
@@ -458,7 +535,11 @@ def _download_response(content, fmt):
 
 def _decode_download(body):
     if body.startswith(b"\x1f\x8b"):
-        return gzip.decompress(body)
+        with gzip.GzipFile(fileobj=io.BytesIO(body)) as stream:
+            unpacked = stream.read(MAX_DECOMPRESSED_BYTES + 1)
+        if len(unpacked) > MAX_DECOMPRESSED_BYTES:
+            raise ValueError("BSPlayer decompressed subtitle exceeded size limit")
+        return unpacked
     return body
 
 
@@ -528,7 +609,7 @@ class BSPlayerProvider:
         return [
             _candidate(item, video, _language_for_result(item["language_code"], languages))
             for item in items
-            if item["language_code"] in requested
+            if str(item["language_code"]).lower() in requested
         ]
 
     def download(self, provider_payload, language, config):
@@ -566,7 +647,7 @@ def _language_for_result(language_code, requested_languages):
     alpha3 = BSPLAYER_TO_ALPHA3.get(target, target)
     payload = {"alpha3": alpha3, "alpha2": ALPHA3_TO_ALPHA2.get(alpha3), "hi": False, "forced": False}
     if target == "pob":
-        payload["country"] = "BR"
+        payload["country_alpha2"] = "BR"
     return payload
 
 

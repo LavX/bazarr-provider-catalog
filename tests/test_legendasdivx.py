@@ -887,8 +887,9 @@ class LegendasDivxReviewRegressionTests(unittest.TestCase):
             def __init__(self, payload):
                 self._payload = payload
 
-            def read(self):
-                return json.dumps(self._payload).encode("utf-8")
+            def read(self, size=-1):
+                data = json.dumps(self._payload).encode("utf-8")
+                return data if size is None or size < 0 else data[:size]
 
             def __enter__(self):
                 return self
@@ -915,14 +916,18 @@ class LegendasDivxReviewRegressionTests(unittest.TestCase):
                 }
             )
 
-        original = self.mod.urllib.request.urlopen
-        self.mod.urllib.request.urlopen = fake_urlopen
+        class _FakeOpener:
+            def open(self, request, timeout=None):
+                return fake_urlopen(request, timeout=timeout)
+
+        original = self.mod.urllib.request.build_opener
+        self.mod.urllib.request.build_opener = lambda *handlers: _FakeOpener()
         try:
             provider._ensure_authenticated(
                 dict(CREDENTIALS, flaresolverr_url="http://127.0.0.1:8191/v1")
             )
         finally:
-            self.mod.urllib.request.urlopen = original
+            self.mod.urllib.request.build_opener = original
 
         self.assertTrue(provider._authenticated)
         self.assertEqual(len(sent), 1)
@@ -940,13 +945,14 @@ class LegendasDivxReviewRegressionTests(unittest.TestCase):
         sent = []
 
         class _Solved:
-            def read(self):
-                return json.dumps(
+            def read(self, size=-1):
+                data = json.dumps(
                     {
                         "status": "ok",
                         "solution": {"status": 200, "response": "1\n00:00:01,000 --> 00:00:02,000\nOla\n"},
                     }
                 ).encode("utf-8")
+                return data if size is None or size < 0 else data[:size]
 
             def __enter__(self):
                 return self
@@ -954,13 +960,14 @@ class LegendasDivxReviewRegressionTests(unittest.TestCase):
             def __exit__(self, *exc):
                 return False
 
-        def fake_urlopen(request, timeout=None):
-            del timeout
-            sent.append(json.loads(request.data.decode("utf-8")))
-            return _Solved()
+        class _FakeOpener:
+            def open(self, request, timeout=None):
+                del timeout
+                sent.append(json.loads(request.data.decode("utf-8")))
+                return _Solved()
 
-        original = self.mod.urllib.request.urlopen
-        self.mod.urllib.request.urlopen = fake_urlopen
+        original = self.mod.urllib.request.build_opener
+        self.mod.urllib.request.build_opener = lambda *handlers: _FakeOpener()
         try:
             payload = provider.download(
                 {"page_link": self.PAGE_LINK, "filename": "x.srt"},
@@ -968,7 +975,7 @@ class LegendasDivxReviewRegressionTests(unittest.TestCase):
                 dict(CREDENTIALS, flaresolverr_url="http://127.0.0.1:8191/v1"),
             )
         finally:
-            self.mod.urllib.request.urlopen = original
+            self.mod.urllib.request.build_opener = original
 
         self.assertEqual(sent[0]["cmd"], "request.get")
         self.assertNotIn("postData", sent[0])
@@ -999,8 +1006,9 @@ class LegendasDivxSecondReviewRegressionTests(unittest.TestCase):
             def __init__(self, payload):
                 self._payload = payload
 
-            def read(self):
-                return json.dumps(self._payload).encode("utf-8")
+            def read(self, size=-1):
+                data = json.dumps(self._payload).encode("utf-8")
+                return data if size is None or size < 0 else data[:size]
 
             def __enter__(self):
                 return self
@@ -1008,13 +1016,14 @@ class LegendasDivxSecondReviewRegressionTests(unittest.TestCase):
             def __exit__(self, *exc):
                 return False
 
-        def fake_urlopen(request, timeout=None):
-            del timeout
-            if sent is not None:
-                sent.append(json.loads(request.data.decode("utf-8")))
-            return _Solved({"status": "ok", "solution": solution})
+        class _FakeOpener:
+            def open(self, request, timeout=None):
+                del timeout
+                if sent is not None:
+                    sent.append(json.loads(request.data.decode("utf-8")))
+                return _Solved({"status": "ok", "solution": solution})
 
-        return fake_urlopen
+        return lambda *handlers: _FakeOpener()
 
     # --- a login page returned by FlareSolverr is still a login redirect
 
@@ -1023,8 +1032,8 @@ class LegendasDivxSecondReviewRegressionTests(unittest.TestCase):
             503, b"<html><title>Just a moment...</title></html>", headers={"Server": "cloudflare"}
         )
         provider = self._provider({("GET", self.PAGE_LINK): challenge})
-        original = self.mod.urllib.request.urlopen
-        self.mod.urllib.request.urlopen = self._stub_flaresolverr(
+        original = self.mod.urllib.request.build_opener
+        self.mod.urllib.request.build_opener = self._stub_flaresolverr(
             {
                 "status": 200,
                 "url": self.LOGIN_URL,
@@ -1036,7 +1045,7 @@ class LegendasDivxSecondReviewRegressionTests(unittest.TestCase):
                 "GET", self.PAGE_LINK, None, {"flaresolverr_url": self.FLARESOLVERR}
             )
         finally:
-            self.mod.urllib.request.urlopen = original
+            self.mod.urllib.request.build_opener = original
         self.assertIn(response.status, self.mod.REDIRECT_STATUS_CODES)
 
     def test_a_search_solved_into_the_login_page_is_an_authentication_failure(self):
@@ -1054,8 +1063,8 @@ class LegendasDivxSecondReviewRegressionTests(unittest.TestCase):
         for url in self.mod.build_search_urls(VIDEO_DUNE, "por"):
             routes[("GET", url)] = challenge
         provider = self._provider(routes)
-        original = self.mod.urllib.request.urlopen
-        self.mod.urllib.request.urlopen = self._stub_flaresolverr(
+        original = self.mod.urllib.request.build_opener
+        self.mod.urllib.request.build_opener = self._stub_flaresolverr(
             {"status": 200, "url": self.LOGIN_URL, "response": LOGIN_HTML.decode("utf-8")}
         )
         try:
@@ -1064,7 +1073,7 @@ class LegendasDivxSecondReviewRegressionTests(unittest.TestCase):
                     VIDEO_DUNE, [POR], dict(CREDENTIALS, flaresolverr_url=self.FLARESOLVERR)
                 )
         finally:
-            self.mod.urllib.request.urlopen = original
+            self.mod.urllib.request.build_opener = original
 
     # --- the stdlib fallback has to send the cookies FlareSolverr solved
 
@@ -1404,3 +1413,105 @@ class ReviewFindingsOnTheMergedHead(unittest.TestCase):
         )
         self.assertEqual(decision, "pin")
         self.assertEqual(member, "Show.1x02.srt")
+
+
+class LegendasDivxHardeningTests(unittest.TestCase):
+    def setUp(self):
+        self.mod = _load_provider_module()
+
+    def test_regexes_run_linearly_on_adversarial_inputs(self):
+        import time
+
+        start = time.monotonic()
+        self.mod._attrs("a" * 20000 + "='unclosed")
+        self.mod._EXTRA_EPISODE_RE.findall(" " * 20000)
+        self.mod._EXTRA_EPISODE_RE.findall("0" * 20000 + "x")
+        self.assertLess(time.monotonic() - start, 0.5)
+
+    def test_url_and_redirect_guards_reject_untrusted_targets(self):
+        provider = self.mod.LegendasDivxProvider()
+        for bad in ("file:///etc/passwd", "http://www.legendasdivx.pt/x", "https://evil.example/x"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    provider.download({"page_link": bad}, POR, dict(CREDENTIALS))
+        with self.assertRaises(ValueError):
+            provider._captcha_response("key", "https://www.legendasdivx.pt/login", {"captcha_solver_url": "file:///etc/passwd"})
+        with self.assertRaises(ValueError):
+            provider._flaresolverr_request("GET", "https://www.legendasdivx.pt/", None, {"flaresolverr_url": "file:///etc/passwd"})
+        solver_guard = self.mod._SameOriginRedirect(("https", "solver.local", None))
+        req = self.mod.urllib.request.Request("https://solver.local/solve", headers={"Authorization": "Bearer secret"})
+        with self.assertRaises(ValueError):
+            solver_guard.redirect_request(req, None, 302, "Found", {}, "https://evil.example/steal")
+        site_guard = self.mod._SiteRedirect()
+        site_req = self.mod.urllib.request.Request("https://www.legendasdivx.pt/index.php")
+        with self.assertRaises(ValueError):
+            site_guard.redirect_request(site_req, None, 302, "Found", {}, "https://evil.example/x")
+
+    def test_raw_request_closes_http_error_and_caps_response_size(self):
+        provider = self.mod.LegendasDivxProvider()
+        provider._scraper = None
+        provider._scraper_initialized = True
+        closed = []
+
+        class _TrackedError(self.mod.urllib.error.HTTPError):
+            def close(self):
+                closed.append(True)
+                super().close()
+
+        class _ErrOpener:
+            def open(self, req, timeout=None):
+                del req, timeout
+                raise _TrackedError(
+                    "https://www.legendasdivx.pt/x", 404, "Not Found", {}, io.BytesIO(b"missing")
+                )
+
+        provider._get_opener = lambda allow_redirects: _ErrOpener()
+        resp = provider._raw_request("GET", "https://www.legendasdivx.pt/x", None, {}, 5, False, {})
+        self.assertEqual(resp.status, 404)
+        self.assertTrue(closed)
+
+        class _BigResponse:
+            status = 200
+            headers = {}
+            url = "https://www.legendasdivx.pt/x"
+            def read(self, size=-1):
+                return b"x" * (self.mod_limit + 1)
+            def __enter__(self):
+                return self
+            def __exit__(self, *exc):
+                return False
+
+        _BigResponse.mod_limit = self.mod.MAX_DOWNLOAD_BYTES
+
+        class _BigOpener:
+            def open(self, req, timeout=None):
+                del req, timeout
+                return _BigResponse()
+
+        provider._get_opener = lambda allow_redirects: _BigOpener()
+        with self.assertRaisesRegex(ValueError, "size limit"):
+            provider._raw_request("GET", "https://www.legendasdivx.pt/x", None, {}, 5, False, {})
+
+    def test_seven_zip_magic_and_forced_hidden_member_filtering(self):
+        body = b"7z\xbc\xaf\x27\x1c" + b"\x00" * 16
+        payload = self.mod._download_payload(body, {"season": 1, "episode": 2})
+        self.assertIn("archive_b64", payload)
+        self.assertTrue(payload["select_member"])
+        self.assertEqual(payload["season"], 1)
+        self.assertEqual(payload["episode"], 2)
+
+        members = [
+            "__MACOSX/Show.S01E02.srt",
+            "subs\\.hidden.S01E02.srt",
+            "Show.S01E02.forced.srt",
+            "Show.S01E02.forced.pt.srt",
+            "Show.S01E02.pt.srt",
+        ]
+        member, decision = self.mod.pick_archive_member(members, {"season": 1, "episode": 2})
+        self.assertEqual((member, decision), ("Show.S01E02.pt.srt", "pin"))
+        self.assertEqual(
+            self.mod.pick_archive_member(["Show.S01E02.forced.srt", "__MACOSX/Show.S01E02.srt"], {"season": 1, "episode": 2}),
+            (None, "reject"),
+        )
+        self.assertEqual(self.mod._requested_languages([{"alpha3": "por", "forced": True}]), [])
+        self.assertEqual(self.mod._requested_languages([{"alpha3": "por", "hi": True}]), [])

@@ -343,6 +343,33 @@ class MoviesubtitlesProviderTests(unittest.TestCase):
         self.assertIs(raised.exception, error)
         self.assertEqual(len(calls), 1)
 
+    def test_direct_download_sniffs_format_even_with_zip_candidate_filename(self):
+        srt = b"1\n00:00:01,000 --> 00:00:02,000\nHello world\n"
+        result = self.mod.extract_download(srt, {"filename": "moviesubtitles.dune.en.zip"})
+        self.assertEqual(result["format"], "srt")
+        self.assertEqual(base64.b64decode(result["content_b64"]), srt)
+
+        vtt = b"WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHello\n"
+        vtt_res = self.mod.extract_download(vtt, {"filename": "moviesubtitles.dune.en.zip"})
+        self.assertEqual(vtt_res["format"], "vtt")
+
+    def test_excludes_forced_members_and_coerces_string_delay(self):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("Movie.Forced.srt", "forced")
+            zf.writestr("Movie.srt", "main")
+        result = self.mod.extract_download(buf.getvalue(), {"filename": "movie.zip"})
+        self.assertEqual(result["member"], "Movie.srt")
+
+        only_forced = io.BytesIO()
+        with zipfile.ZipFile(only_forced, "w") as zf:
+            zf.writestr("Movie.Forced.srt", "forced")
+        with self.assertRaises(ValueError):
+            self.mod.extract_download(only_forced.getvalue(), {"filename": "movie.zip"})
+
+        # String request_delay_ms must not raise TypeError
+        self.mod._sleep({"request_delay_ms": "0"})
+
 
 if __name__ == "__main__":
     unittest.main()

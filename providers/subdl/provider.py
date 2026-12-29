@@ -47,6 +47,9 @@ TRANSLATION_FILE_MAX_BYTES = 16 * 1024 * 1024
 ACCOUNT_STATUS_TTL_SECONDS = 15 * 60
 ACCOUNT_STATUS_TIMEOUT_SECONDS = 10
 ACCOUNT_STATUS_MAX_BYTES = 64 * 1024
+MAX_API_BYTES = 8 * 1024 * 1024
+MAX_DOWNLOAD_BYTES = 32 * 1024 * 1024
+API_HOST = "api.subdl.com"
 USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 BazarrProviderHub"
@@ -54,7 +57,9 @@ USER_AGENT = (
 HTTP_TIMEOUT_SECONDS = 30
 SUBS_PER_PAGE = 30
 SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".vtt", ".sub")
-ARCHIVE_EXTENSIONS = (".zip",)
+ARCHIVE_EXTENSIONS = (".zip", ".rar", ".7z")
+RAR_SIGNATURES = (b"Rar!\x1a\x07\x00", b"Rar!\x1a\x07\x01\x00")
+SEVEN_ZIP_SIGNATURE = b"7z\xbc\xaf\x27\x1c"
 
 # Transport-level retry for transient network failures. Upstream subliminal wraps its
 # session in a RetryingSession/ProviderRetryMixin with ~3 tries and backoff; mirror that
@@ -217,7 +222,7 @@ def _backoff_seconds(attempt):
     return min(delay, RETRY_BACKOFF_CAP_SECONDS)
 
 
-def _urlopen_with_retry(request, timeout, opener=None):
+def _urlopen_with_retry(request, timeout, opener=None, max_bytes=None):
     # Wrap only the raw urllib call in a bounded retry loop. Transient failures
     # (connection reset/refused/DNS via URLError, socket timeouts, and 5xx/429) are
     # retried up to HTTP_MAX_ATTEMPTS times with exponential backoff. Any other error,
@@ -225,16 +230,24 @@ def _urlopen_with_retry(request, timeout, opener=None):
     # error handling. The successful response is read and returned as bytes so the caller
     # keeps its existing return type and post-processing.
     last_exc = None
-    open_url = urllib.request.urlopen if opener is None else opener.open
+    active_opener = _api_opener() if opener is None else opener
+    limit = MAX_API_BYTES if max_bytes is None else max_bytes
     for attempt in range(1, HTTP_MAX_ATTEMPTS + 1):
         try:
-            with open_url(request, timeout=timeout) as response:
-                return response.read()
+            with active_opener.open(request, timeout=timeout) as response:
+                try:
+                    body = response.read(limit + 1)
+                except TypeError:
+                    body = response.read()
+                if len(body) > limit:
+                    raise ValueError("SubDL response exceeded maximum size")
+                return body
         except urllib.error.HTTPError as exc:
             if attempt >= HTTP_MAX_ATTEMPTS or not _is_transient_http_error(exc):
                 raise
             last_exc = exc
             delay = _retry_after_seconds(exc) if exc.code == 429 else None
+            exc.close()
             if delay is None:
                 delay = _backoff_seconds(attempt)
         except (urllib.error.URLError, socket.timeout, TimeoutError) as exc:
@@ -374,7 +387,13 @@ _LANG_FORCED_RE = re.compile(
 
 
 def _coerce_int(value):
-    if value is None or value == "":
+    if value is None or value == "" or isinstance(value, bool):
+        return None
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            parsed = _coerce_int(item)
+            if parsed is not None:
+                return parsed
         return None
     try:
         return int(value)
@@ -417,10 +436,10 @@ def _language_dict(language):
 def _subdl_code(language):
     payload = _language_dict(language)
     alpha3 = payload.get("alpha3")
-    country = payload.get("country_alpha2") or payload.get("country")
+    country = _clean_text(payload.get("country_alpha2") or payload.get("country")).upper() or None
     script = payload.get("script")
     if alpha3 == "zho" and (
-        str(country or "").upper() == "TW"
+        country == "TW"
         or str(script or "").lower() in {"hant", "traditional"}
     ):
         return "ZH_BG"
@@ -455,16 +474,99 @@ def _language_for_code(code, hi=False, forced=False):
     return language
 
 
-def _language_matches(requested_languages, alpha3, hi=False, forced=False):
+def _language_matches(requested_languages, alpha3, hi=False, forced=False, country_alpha2=None, script=None):
+    cand_code = _subdl_code({"alpha3": alpha3, "country_alpha2": country_alpha2, "script": script})
+    cand_country = _clean_text(country_alpha2).upper()
+    cand_script = _clean_text(script).casefold()
     for requested in requested_languages or []:
         payload = _language_dict(requested)
         if payload.get("alpha3") != alpha3:
             continue
+        if cand_code is not None:
+            if _subdl_code(payload) != cand_code:
+                continue
+        else:
+            req_country = _clean_text(payload.get("country_alpha2") or payload.get("country")).upper()
+            req_script = _clean_text(payload.get("script")).casefold()
+            if req_country != cand_country or (cand_script and req_script != cand_script):
+                continue
         if bool(payload.get("hi", False)) != bool(hi):
             continue
         if bool(payload.get("forced", False)) != bool(forced):
             continue
         return True
+    return False
+
+
+MAX_TITLE_FALLBACK_QUERIES = 3
+
+
+def _fallback_film_names(video, skip_name=""):
+    video = video or {}
+    if video.get("kind") == "episode":
+        primary = _clean_text(video.get("series"))
+        extras = video.get("alternative_series")
+    else:
+        primary = _clean_text(video.get("title"))
+        extras = video.get("alternative_titles")
+
+    skip_key = _clean_text(skip_name).casefold()
+    seen = {skip_key} if skip_key else set()
+    names = []
+    if primary and primary.casefold() not in seen:
+        seen.add(primary.casefold())
+        names.append(primary)
+    if isinstance(extras, (list, tuple, set)):
+        alt_pool = []
+        for raw in extras:
+            text = _clean_text(raw)
+            key = text.casefold()
+            if text and key not in seen:
+                seen.add(key)
+                alt_pool.append(text)
+        alt_pool.sort(key=lambda item: not any(ch.isascii() and ch.isalpha() for ch in item))
+        names.extend(alt_pool)
+    return names[:MAX_TITLE_FALLBACK_QUERIES]
+
+
+def _normalize_imdb_digits(value):
+    text = _clean_text(value).lower()
+    if text.startswith("tt"):
+        text = text[2:]
+    text = text.lstrip("0")
+    return text if text.isdigit() else None
+
+
+def _response_year_from_result(entry):
+    year = _coerce_int(entry.get("year"))
+    if year is not None:
+        return year
+    release_date = _clean_text(entry.get("release_date"))
+    if len(release_date) >= 4 and release_date[:4].isdigit():
+        return int(release_date[:4])
+    return None
+
+
+def _film_name_response_conflicts(data, video):
+    if not isinstance(data, dict):
+        return False
+    meta_rows = [row for row in (data.get("results") or []) if isinstance(row, dict)]
+    if not meta_rows:
+        return False
+    video = video or {}
+    expected_imdb = _normalize_imdb_digits(
+        video.get("series_imdb_id") if video.get("kind") == "episode" else video.get("imdb_id")
+    )
+    if expected_imdb:
+        returned_imdbs = [_normalize_imdb_digits(row.get("imdb_id")) for row in meta_rows]
+        if all(returned_imdbs) and expected_imdb not in returned_imdbs:
+            return True
+    if video.get("kind") == "movie":
+        expected_year = _coerce_int(video.get("year"))
+        if expected_year is not None:
+            returned_years = [_response_year_from_result(row) for row in meta_rows]
+            if all(year is not None for year in returned_years) and expected_year not in returned_years:
+                return True
     return False
 
 
@@ -485,7 +587,8 @@ def _base_params(video, languages, api_key):
         "unpack": 1,
     }
     if kind == "episode":
-        title = _clean_text(video.get("series"))
+        candidates = _fallback_film_names(video)
+        title = candidates[0] if candidates else ""
         imdb_id = _clean_text(video.get("series_imdb_id"))
         series_tmdb_id = _clean_tmdb_id(video.get("series_tmdb_id"))
         params["type"] = "tv"
@@ -498,7 +601,8 @@ def _base_params(video, languages, api_key):
         elif title:
             params["film_name"] = title
     elif kind == "movie":
-        title = _clean_text(video.get("title"))
+        candidates = _fallback_film_names(video)
+        title = candidates[0] if candidates else ""
         imdb_id = _clean_text(video.get("imdb_id"))
         params["type"] = "movie"
         if imdb_id:
@@ -599,13 +703,35 @@ def _only_hidden_ai_rows(item):
     return bool(children) and all(_is_ai_translated(None, child) for child in children)
 
 
+def _has_usable_download_url(item):
+    if _usable_download_url(_without_api_key(item.get("url"))[0]):
+        return True
+    children = item.get("unpack_files")
+    if isinstance(children, list):
+        return any(
+            isinstance(child, dict)
+            and _usable_download_url(_without_api_key(child.get("url"))[0])
+            for child in children
+        )
+    return False
+
+
 def _merge_items(target, seen, data, include_ai_translated=True):
     for item in _response_items(data):
-        # A hidden AI row is dropped before deduplication, so it can never take
-        # the name of a visible human row and remove it from the results.
+        # A hidden AI row or a row without a usable SubDL download URL is dropped
+        # before deduplication so it can never shadow a valid row with the same name.
         if not include_ai_translated and _only_hidden_ai_rows(item):
             continue
-        item_id = _clean_text(item.get("name")) or _clean_text(item.get("url"))
+        if not _has_usable_download_url(item):
+            continue
+        item_id = _result_id(item)
+        if not item_id:
+            children = [child for child in item.get("unpack_files") or [] if isinstance(child, dict)]
+            for child_index, child in enumerate(children):
+                child_id = _result_id(item, child, child_index=child_index)
+                if child_id:
+                    item_id = f"unpack:{child_id}"
+                    break
         if not item_id or item_id in seen:
             continue
         seen.add(item_id)
@@ -623,15 +749,19 @@ def _movie_tmdb_fallback_params(video, primary_params):
     return params
 
 
-def _series_name_fallback_params(video, primary_params):
-    title = _clean_text((video or {}).get("series"))
-    if not title:
+def _film_name_fallback_params(title, primary_params):
+    cleaned = _clean_text(title)
+    if not cleaned:
         return None
     params = dict(primary_params)
     params.pop("tmdb_id", None)
     params.pop("imdb_id", None)
-    params["film_name"] = title
+    params["film_name"] = cleaned
     return params
+
+
+def _series_name_fallback_params(video, primary_params):
+    return _film_name_fallback_params((video or {}).get("series"), primary_params)
 
 
 def _item_language_code(item, child=None):
@@ -779,17 +909,21 @@ def _child_matches_video(child, video, parent_season=None):
     return False
 
 
-def _children_for_item(item, video):
+def _indexed_children_for_item(item, video):
     children = item.get("unpack_files")
     if not isinstance(children, list):
         return []
     parent_season = _coerce_int(item.get("season"))
     return [
-        child
-        for child in children
+        (index, child)
+        for index, child in enumerate(children)
         if isinstance(child, dict)
         and _child_matches_video(child, video, parent_season=parent_season)
     ]
+
+
+def _children_for_item(item, video):
+    return [child for _, child in _indexed_children_for_item(item, video)]
 
 
 def _release_names(item, child=None):
@@ -858,10 +992,22 @@ def _matches_for_item(video, item, child, is_pack, matched_id=None):
                 matches.add("year")
     elif kind == "movie":
         matches.add("title")
-        if video.get("imdb_id"):
-            matches.add("imdb_id")
-        if video.get("tmdb_id"):
-            matches.add("tmdb_id")
+        if matched_id is None:
+            matched_id = bool(
+                _clean_text(video.get("imdb_id"))
+                or _clean_tmdb_id(video.get("tmdb_id")) is not None
+            )
+        if matched_id:
+            if video.get("imdb_id"):
+                matches.add("imdb_id")
+            if video.get("tmdb_id"):
+                matches.add("tmdb_id")
+            if video.get("year"):
+                matches.add("year")
+        else:
+            video_year = _coerce_int(video.get("year"))
+            if video_year is not None and str(video_year) in _release_info(item, child):
+                matches.add("year")
     return sorted(matches)
 
 
@@ -943,6 +1089,31 @@ def _download_opener():
     return urllib.request.build_opener(_DownloadRedirectHandler())
 
 
+class _ApiRedirectHandler(urllib.request.HTTPRedirectHandler):
+    max_redirections = MAX_DOWNLOAD_REDIRECTS
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        try:
+            parts = urllib.parse.urlsplit(resolved)
+            port = parts.port
+        except ValueError:
+            return None
+        if (
+            parts.scheme.lower() != "https"
+            or (parts.hostname or "").casefold() != API_HOST
+            or port not in (None, 443)
+            or parts.username is not None
+            or parts.password is not None
+        ):
+            return None
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
+def _api_opener():
+    return urllib.request.build_opener(_ApiRedirectHandler())
+
+
 def _is_signed_download_origin(url):
     parts = urllib.parse.urlsplit(url)
     try:
@@ -967,26 +1138,92 @@ def _with_api_key(url, api_key):
     return urllib.parse.urlunsplit(parts._replace(query=urllib.parse.urlencode(query)))
 
 
-def _result_id(item, child=None):
-    if child:
-        value = _clean_text(child.get("file_n_id")) or _clean_text(child.get("name")) or _clean_text(child.get("url"))
-    else:
-        value = _clean_text(item.get("name")) or _clean_text(item.get("url"))
-    return _without_api_key(value)[0]
+def _clean_id_value(value):
+    if value is None or isinstance(value, bool):
+        return ""
+    return _without_api_key(_clean_text(value))[0]
+
+
+def _usable_download_url(url):
+    cleaned = _clean_text(url)
+    if not cleaned:
+        return False
+    resolved = _download_request_url(_absolute_download_url(cleaned))
+    if resolved is None:
+        return False
+    parts = urllib.parse.urlsplit(resolved)
+    return bool(parts.path and parts.path != "/")
+
+
+def _child_disambiguator(child, child_index=None):
+    if type(child_index) is int and child_index >= 0:
+        return f"child-{child_index}"
+    release_name = _clean_id_value((child or {}).get("release_name"))
+    if release_name:
+        digest = hashlib.sha256(release_name.encode("utf-8")).hexdigest()[:12]
+        return f"child-{digest}"
+    signature = {
+        "season": _coerce_int((child or {}).get("season")),
+        "episode": _coerce_int((child or {}).get("episode")),
+        "language": _clean_text((child or {}).get("language")).upper(),
+        "hi": (child or {}).get("hi") if isinstance((child or {}).get("hi"), bool) else None,
+        "format": _clean_text((child or {}).get("format")).lower(),
+    }
+    encoded = json.dumps(signature, sort_keys=True, ensure_ascii=True).encode("utf-8")
+    return "child-" + hashlib.sha256(encoded).hexdigest()[:12]
+
+
+def _parent_result_id(item):
+    item_url = _clean_id_value(item.get("url"))
+    if not _usable_download_url(item_url):
+        item_url = ""
+    return (
+        _clean_id_value(item.get("name"))
+        or item_url
+        or _clean_id_value(item.get("subtitlePage"))
+        or _clean_id_value(item.get("sd_id"))
+        or _clean_id_value(item.get("n_id"))
+    )
+
+
+def _result_id(item, child=None, child_index=None):
+    item = item if isinstance(item, dict) else {}
+    if isinstance(child, dict) and child:
+        child_url = _clean_id_value(child.get("url"))
+        if not _usable_download_url(child_url):
+            child_url = ""
+        child_value = (
+            _clean_id_value(child.get("file_n_id"))
+            or _clean_id_value(child.get("name"))
+            or child_url
+        )
+        if child_value:
+            return child_value
+        parent_value = _parent_result_id(item)
+        if parent_value:
+            return f"{parent_value}#{_child_disambiguator(child, child_index=child_index)}"
+        return ""
+    return _parent_result_id(item)
 
 
 def _result_filename(item, child=None):
-    if child and child.get("name"):
-        return _clean_text(child.get("name"))
-    return _clean_text(item.get("name")) or "subdl-subtitle"
+    child_name = _clean_id_value((child or {}).get("name"))
+    if child_name:
+        return child_name
+    return _clean_id_value(item.get("name")) or "subdl-subtitle"
 
 
-def _payload_for_item(video, item, child, is_pack):
-    download_url, download_signed = _without_api_key(
-        _clean_text((child or {}).get("url")) or _clean_text(item.get("url"))
-    )
-    archive_download_url = _without_api_key(item.get("url"))[0] if child else ""
-    subtitle_id = _result_id(item, child)
+def _payload_for_item(video, item, child, is_pack, child_index=None, forced=False):
+    child_url, child_signed = _without_api_key((child or {}).get("url"))
+    item_url, item_signed = _without_api_key(item.get("url"))
+    if _usable_download_url(child_url):
+        download_url, download_signed = child_url, child_signed
+    elif _usable_download_url(item_url):
+        download_url, download_signed = item_url, item_signed
+    else:
+        download_url, download_signed = "", False
+    archive_download_url = item_url if child and _usable_download_url(item_url) else ""
+    subtitle_id = _result_id(item, child, child_index=child_index)
     payload = {
         "provider": PROVIDER_ID,
         "schema": 1,
@@ -1000,6 +1237,7 @@ def _payload_for_item(video, item, child, is_pack):
         "episode": _coerce_int((video or {}).get("episode")),
         "absolute_episode": _coerce_int((video or {}).get("absolute_episode")),
         "is_pack": bool(is_pack),
+        "forced": bool(forced),
     }
     if archive_download_url:
         payload["archive_download_url"] = archive_download_url
@@ -1008,24 +1246,38 @@ def _payload_for_item(video, item, child, is_pack):
     return payload
 
 
-def _candidate_from_item(video, requested_languages, item, child=None, matched_id=None):
+def _candidate_from_item(video, requested_languages, item, child=None, matched_id=None, child_index=None):
     code = _item_language_code(item, child)
     forced = is_forced(item, child)
     hi = is_hearing_impaired(item, child)
     language = _language_for_code(code, hi=hi, forced=forced)
     if not language:
         return None
-    if not _language_matches(requested_languages, language["alpha3"], hi=hi, forced=forced):
+    if not _language_matches(
+        requested_languages,
+        language["alpha3"],
+        hi=hi,
+        forced=forced,
+        country_alpha2=language.get("country_alpha2"),
+        script=language.get("script"),
+    ):
         return None
 
     is_pack = _is_pack(item)
     matches = _matches_for_item(video, item, child, is_pack, matched_id=matched_id)
-    payload = _payload_for_item(video, item, child, is_pack)
+    payload = _payload_for_item(video, item, child, is_pack, child_index=child_index, forced=forced)
+    subtitle_id = _clean_text(payload.get("subtitle_id"))
+    download_url = _clean_text(payload.get("download_url"))
+    if not subtitle_id or not download_url:
+        logging.getLogger("subdl").debug(
+            "SubDL skipping subtitle row without usable id or download_url"
+        )
+        return None
     release_info = _release_info(item, child)
     score = min(100, 40 + len(matches) * 12)
     return {
         "provider": PROVIDER_ID,
-        "id": payload["subtitle_id"],
+        "id": subtitle_id,
         "language": language,
         "release_info": release_info,
         "filename": _result_filename(item, child),
@@ -1058,6 +1310,26 @@ def _quota_count(value):
     return None
 
 
+def _translation_remaining(data):
+    if not isinstance(data, dict):
+        return None
+    for key in ("quota_remaining", "remaining"):
+        value = _quota_count(data.get(key))
+        if value is not None:
+            return value
+    return None
+
+
+def _translation_limit(data):
+    if not isinstance(data, dict):
+        return None
+    for key in ("quota_limit", "limit"):
+        value = _quota_count(data.get(key))
+        if value is not None:
+            return value
+    return None
+
+
 def _account_translation_status(data, api_key=""):
     if not isinstance(data, dict):
         return None
@@ -1069,8 +1341,8 @@ def _account_translation_status(data, api_key=""):
         return None
     quota = pro.get("translationQuota")
     quota = quota if isinstance(quota, dict) else {}
-    remaining = _quota_count(quota.get("remaining"))
-    limit = _quota_count(quota.get("limit"))
+    remaining = _translation_remaining(quota)
+    limit = _translation_limit(quota)
     reset_at = quota.get("periodEnd")
     if not isinstance(reset_at, str) or (api_key and api_key in reset_at):
         reset_at = None
@@ -1242,7 +1514,7 @@ def _build_ai_candidates(video, requested_languages, translation, existing_candi
         if _valid_translation_source(source)
         and _clean_text(source.get("language")).upper() in _SUBDL_TO_LANGUAGE
     ]
-    if not missing or not sources or _quota_count(translation.get("remaining")) == 0:
+    if not missing or not sources or _translation_remaining(translation) == 0:
         return []
     missing_codes = {_clean_text(code).upper() for code in missing if _clean_text(code)}
     results = []
@@ -1329,24 +1601,60 @@ def _filename_episode_matches(name, payload):
     return 0
 
 
+def _detect_archive_type(body):
+    if not body:
+        return None
+    if zipfile.is_zipfile(io.BytesIO(body)):
+        return "zip"
+    if body.startswith(RAR_SIGNATURES):
+        return "rar"
+    if body.startswith(SEVEN_ZIP_SIGNATURE):
+        return "7z"
+    return None
+
+
+def _member_is_forced(name):
+    stem = os.path.splitext(str(name or "").replace("\\", "/").rsplit("/", 1)[-1])[0]
+    if _FORCED_MARKER_RE.search(stem):
+        return True
+    return any(match.group(1).lower() in _ISO3_CODES for match in _LANG_FORCED_RE.finditer(stem))
+
+
 def _select_zip_member(data, payload):
     # List the zip with stdlib zipfile and pick the member the provider wants, but do not
     # extract or decode it. The host (Provider Hub v1.1+) reads the named member and runs
     # chardet via Subtitle.normalize(). Return None to let the host pick by episode.
-    with zipfile.ZipFile(io.BytesIO(data)) as archive:
-        names = [
-            name for name in archive.namelist()
-            if not name.endswith("/") and name.lower().endswith(SUBTITLE_EXTENSIONS)
-        ]
-        if not names:
-            return None
-        if (payload or {}).get("is_pack") and (payload or {}).get("kind") == "episode":
-            names.sort(key=lambda name: (_filename_episode_matches(name, payload), name), reverse=True)
-            if _filename_episode_matches(names[0], payload) > 0:
-                return names[0]
-            return None
-        names.sort()
-        return names[0]
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            subtitles = []
+            for name in archive.namelist():
+                norm = str(name or "").replace("\\", "/")
+                parts = norm.split("/")
+                base = parts[-1]
+                if (
+                    norm.endswith("/")
+                    or not base
+                    or base.startswith(".")
+                    or any(part.lower() == "__macosx" for part in parts)
+                ):
+                    continue
+                if base.lower().endswith(SUBTITLE_EXTENSIONS):
+                    subtitles.append(name)
+    except (zipfile.BadZipFile, OSError):
+        return None
+    if not subtitles:
+        return None
+    want_forced = bool((payload or {}).get("forced"))
+    names = subtitles if want_forced else [name for name in subtitles if not _member_is_forced(name)]
+    if not names:
+        raise ValueError("SubDL archive contains only forced subtitle files")
+    if (payload or {}).get("is_pack") and (payload or {}).get("kind") == "episode":
+        names.sort(key=lambda name: (_filename_episode_matches(name, payload), name), reverse=True)
+        if _filename_episode_matches(names[0], payload) > 0:
+            return names[0]
+        return None
+    names.sort()
+    return names[0]
 
 
 def _content_type(format_name):
@@ -1568,6 +1876,8 @@ class SubDLProvider:
 
     def _set_translation_event(self, translation, api_key="", entitled=None, exhausted=None):
         translation = translation if isinstance(translation, dict) else {}
+        remaining = _translation_remaining(translation)
+        limit = _translation_limit(translation)
         if type(entitled) is not bool:
             entitled_value = translation.get("entitled")
             entitled = entitled_value if type(entitled_value) is bool else None
@@ -1575,7 +1885,7 @@ class SubDLProvider:
             sources = translation.get("sources")
             if self._quota_blocked(api_key):
                 exhausted = True
-            elif _quota_count(translation.get("remaining")) == 0:
+            elif remaining == 0:
                 exhausted = True
             elif isinstance(sources, list):
                 exhausted = not sources
@@ -1590,8 +1900,8 @@ class SubDLProvider:
             "type": "translation_quota",
             "entitled": entitled,
             "exhausted": exhausted,
-            "remaining": _quota_count(translation.get("remaining")),
-            "limit": _quota_count(translation.get("limit")),
+            "remaining": remaining,
+            "limit": limit,
             "reset_at": reset_at,
         }
         self._quota_status = event
@@ -1601,10 +1911,18 @@ class SubDLProvider:
     def _record_successful_submission(self, response, api_key):
         if response.get("reused") is True or _translation_job(response).get("reused") is True:
             return
-        reported_remaining = _quota_count(response.get("remaining"))
+        reported_remaining = _translation_remaining(response)
         if reported_remaining is not None:
             status = dict(self._quota_status or {})
             status.update(response)
+            status["remaining"] = reported_remaining
+            status.pop("quota_remaining", None)
+            reported_limit = _translation_limit(response)
+            if reported_limit is not None:
+                status["limit"] = reported_limit
+                status.pop("quota_limit", None)
+            if "quota_reset_at" not in status and status.get("reset_at") is not None:
+                status["quota_reset_at"] = status["reset_at"]
             self._set_translation_event(status, api_key=api_key, exhausted=reported_remaining == 0)
             return
         if self._quota_status is None:
@@ -1796,7 +2114,7 @@ class SubDLProvider:
         except urllib.error.HTTPError as exc:
             _raise_semantic_http_error(exc, api_key=api_key)
             try:
-                body = exc.read().decode("utf-8", errors="replace")
+                body = exc.read(_MAX_ERROR_BODY_BYTES).decode("utf-8", errors="replace")
             finally:
                 exc.close()
             raise RuntimeError(f"SubDL API error {exc.code}: {body}") from exc
@@ -1811,7 +2129,7 @@ class SubDLProvider:
             headers["x-api-key"] = clean_key
         request = urllib.request.Request(url, headers=headers)
         try:
-            return _urlopen_with_retry(request, timeout, opener=_download_opener())
+            return _urlopen_with_retry(request, timeout, opener=_download_opener(), max_bytes=MAX_DOWNLOAD_BYTES)
         except urllib.error.HTTPError as exc:
             _raise_semantic_http_error(exc, api_key=clean_key or None)
             if 300 <= exc.code < 400:
@@ -1819,6 +2137,7 @@ class SubDLProvider:
                     raise ServiceUnavailable(f"SubDL download redirect failed: HTTP {exc.code}") from exc
                 finally:
                     exc.close()
+            exc.close()
             raise
 
     def _http_get_account_json(self, api_key):
@@ -1840,7 +2159,7 @@ class SubDLProvider:
         def fetch():
             try:
                 try:
-                    with urllib.request.urlopen(
+                    with _api_opener().open(
                         request, timeout=ACCOUNT_STATUS_TIMEOUT_SECONDS,
                     ) as response:
                         body = _read_response_until_deadline(
@@ -1934,16 +2253,20 @@ class SubDLProvider:
             method=method,
         )
         try:
-            with urllib.request.urlopen(request, timeout=min(HTTP_TIMEOUT_SECONDS, remaining)) as response:
+            with _api_opener().open(request, timeout=min(HTTP_TIMEOUT_SECONDS, remaining)) as response:
                 body = _read_response_until_deadline(response, deadline, max_bytes=max_body)
                 status = response.getcode() if hasattr(response, "getcode") else getattr(response, "status", 200)
                 return status, body, getattr(response, "headers", {}), None
         except urllib.error.HTTPError as exc:
+            code = exc.code
+            resp_headers = getattr(exc, "headers", {})
             try:
                 body = _read_response_until_deadline(exc, deadline, max_bytes=max_body)
             except Exception:
                 body = b""
-            return exc.code, body, getattr(exc, "headers", {}), exc
+            finally:
+                exc.close()
+            return code, body, resp_headers, exc
         except Exception as exc:
             return None, b"", {}, exc
 
@@ -1990,7 +2313,7 @@ class SubDLProvider:
             if remaining <= 0:
                 return None
             try:
-                with urllib.request.urlopen(request, timeout=min(HTTP_TIMEOUT_SECONDS, remaining)) as response:
+                with _api_opener().open(request, timeout=min(HTTP_TIMEOUT_SECONDS, remaining)) as response:
                     body = _read_response_until_deadline(
                         response, deadline, max_bytes=TRANSLATION_FILE_MAX_BYTES,
                     )
@@ -2272,7 +2595,9 @@ class SubDLProvider:
         if not runtime_policy["enabled"]:
             return []
 
-        if not all_items and video.get("kind") == "movie" and primary_data is not None and _is_empty_response(primary_data):
+        primary_empty = primary_data is not None and _is_empty_response(primary_data)
+        id_not_found = bool(matched_id and primary_empty)
+        if not all_items and video.get("kind") == "movie" and primary_empty:
             fallback = _movie_tmdb_fallback_params(video, primary_params)
             if fallback:
                 if not runtime_policy["unpack_enabled"]:
@@ -2286,7 +2611,10 @@ class SubDLProvider:
                         translation_data = fallback_data.get("translation")
                 if not runtime_policy["enabled"]:
                     return []
+                id_not_found = _is_empty_response(fallback_data)
                 _merge_items(all_items, seen, fallback_data, include_ai_translated)
+                if all_items:
+                    matched_id = True
 
         if (
             anime_mode
@@ -2305,15 +2633,25 @@ class SubDLProvider:
                     return []
                 _merge_items(all_items, seen, fallback_data, include_ai_translated)
 
-        if (
-            runtime_policy["title_fallback_enabled"]
-            and not all_items
-            and video.get("kind") == "episode"
-            and primary_params.get("tmdb_id") is not None
-            and not primary_params.get("imdb_id")
-        ):
-            fallback = _series_name_fallback_params(video, primary_params)
-            if fallback:
+        if runtime_policy["title_fallback_enabled"] and not all_items:
+            fallback_titles = []
+            if primary_params.get("film_name"):
+                fallback_titles = _fallback_film_names(
+                    video, skip_name=primary_params.get("film_name")
+                )
+            elif (
+                video.get("kind") == "episode"
+                and primary_params.get("tmdb_id") is not None
+                and not primary_params.get("imdb_id")
+            ):
+                fallback_titles = _fallback_film_names(video)
+            elif id_not_found:
+                fallback_titles = _fallback_film_names(video)
+
+            for fallback_title in fallback_titles:
+                fallback = _film_name_fallback_params(fallback_title, primary_params)
+                if not fallback:
+                    continue
                 page = 1
                 while True:
                     call_params = dict(fallback)
@@ -2329,27 +2667,35 @@ class SubDLProvider:
                         account_status_advertised = (
                             account_status_advertised or _advertises_ai_translation(fallback_data)
                         )
-                        if ai_translate_enabled and not translation_data and isinstance(fallback_data, dict):
-                            if "translation" in fallback_data:
-                                translation_data = fallback_data.get("translation")
                     if not runtime_policy["enabled"]:
                         return []
+                    if _film_name_response_conflicts(fallback_data, video):
+                        break
+                    if (
+                        page == 1
+                        and ai_translate_enabled
+                        and not translation_data
+                        and isinstance(fallback_data, dict)
+                        and "translation" in fallback_data
+                    ):
+                        translation_data = fallback_data.get("translation")
                     _merge_items(all_items, seen, fallback_data, include_ai_translated)
                     if page >= runtime_policy["max_pages"] or len(page_items) < SUBS_PER_PAGE:
                         break
                     page += 1
                 if all_items:
                     matched_id = False
+                    break
 
         candidates = []
         suppressors = []
 
-        def append_candidate(item, child=None):
+        def append_candidate(item, child=None, child_index=None):
             marked_ai = _is_ai_translated(item, child)
             if marked_ai and not include_ai_translated:
                 return
             candidate = _candidate_from_item(
-                video, requested_languages, item, child, matched_id=matched_id,
+                video, requested_languages, item, child, matched_id=matched_id, child_index=child_index,
             )
             if candidate is None:
                 return
@@ -2371,10 +2717,10 @@ class SubDLProvider:
                 if is_pack:
                     if not _pack_contains_episode(item, video):
                         continue
-                    children = _children_for_item(item, video)
-                    if children:
-                        for child in children:
-                            append_candidate(item, child)
+                    indexed_children = _indexed_children_for_item(item, video)
+                    if indexed_children:
+                        for child_index, child in indexed_children:
+                            append_candidate(item, child, child_index=child_index)
                         continue
             append_candidate(item)
 
@@ -2436,21 +2782,33 @@ class SubDLProvider:
             raise ValueError(f"SubDL empty download for {download_url}")
         if _is_html_body(body):
             raise ValueError(f"SubDL returned an HTML/error page for {download_url}")
-        if zipfile.is_zipfile(io.BytesIO(body)):
+        archive_type = _detect_archive_type(body)
+        if archive_type is not None:
             # Host-side extraction (Provider Hub v1.1+): hand the raw archive bytes back to
-            # the host. Keep our member selection when the zip names a specific file, and
-            # fall back to host episode-based selection otherwise.
+            # the host. Keep our member selection when a zip names a specific file, and
+            # fall back to host episode-based selection for unmatched zips, RAR, and 7z.
             archive = {
                 "archive_b64": base64.b64encode(body).decode("ascii"),
                 "archive_sha256": hashlib.sha256(body).hexdigest(),
+                "archive_type": archive_type,
             }
-            member = _select_zip_member(body, payload)
-            if member is not None:
-                archive["member"] = member
-            else:
-                archive["episode"] = _coerce_int(payload.get("episode"))
+            if archive_type == "zip":
+                member = _select_zip_member(body, payload)
+                if member is not None:
+                    archive["member"] = member
+                    return archive
+            season = _coerce_int(payload.get("season"))
+            if season is not None and season >= 0:
+                archive["season"] = season
+            episode = _coerce_int(payload.get("episode"))
+            if episode is not None and episode >= 0:
+                archive["episode"] = episode
+            elif archive_type == "zip":
+                archive["episode"] = None
             return archive
         format_name = _format_from_name(download_url, payload.get("format"))
-        if format_name in ARCHIVE_EXTENSIONS:
-            format_name = _format_from_name(payload.get("subtitle_id")) or "srt"
+        if f".{format_name}" in ARCHIVE_EXTENSIONS:
+            format_name = _format_from_name(payload.get("subtitle_id"))
+            if f".{format_name}" in ARCHIVE_EXTENSIONS:
+                format_name = "srt"
         return _content_payload(body, format_name)

@@ -37,7 +37,7 @@ Clean-room target for `subdl`.
 
 ## Compatibility quirks
 
-- Movie search prefers IMDb id when available. If the API reports an empty result and TMDB id exists, the provider retries with TMDB id only.
+- Movie search prefers IMDb id when available. If the API reports an empty result and TMDB id exists, the provider retries with TMDB id only. When title fallback is enabled and ID or primary-title lookup returns no results, bounded `alternative_titles` / `alternative_series` queries run until the first non-conflicting hit without claiming unverified ID matches.
 - Episode search prefers series IMDb id when available, then series TMDB id with a fallback to series title if TMDB id returns no results, otherwise series title.
 - Anime mode adds absolute-episode search, season-only search, and title-only fallback.
 - Matching season packs are considered for all episode searches. Pack season and episode ranges are checked before results are returned.

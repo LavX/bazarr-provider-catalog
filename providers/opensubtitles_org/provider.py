@@ -42,7 +42,12 @@ OPERATION_BUDGET_SECONDS = 110
 DIRECT_HTTP_BUDGET_SECONDS = 110
 REQUEST_CONNECT_CAP_SECONDS = 10
 FLARESOLVERR_RESERVE_SECONDS = 1
+MAX_FLARESOLVERR_BYTES = 4 * 1024 * 1024
+MAX_ANUBIS_DIFFICULTY = 6
+MAX_ANUBIS_POW_ITERATIONS = 5_000_000
+MAX_ANUBIS_DELAY_SECONDS = 30
 SUBTITLE_FORMAT = "srt"
+MAX_TITLE_QUERIES = 4
 
 # Transport-level retry for raw network blips only. Matches upstream subliminal's
 # RetryingSession/ProviderRetryMixin (about three tries with exponential backoff).
@@ -70,7 +75,7 @@ _RETRYABLE_TRANSPORT_ERRORS = (
 
 _WS_RE = re.compile(r"\s+")
 _NON_ALNUM_RE = re.compile(r"[\W_]+", re.UNICODE)
-_EPISODE_TAG_RE = re.compile(r"\bS(?P<season>\d{1,2})E(?P<episode>\d{1,3})\b", re.I)
+_EPISODE_TAG_RE = re.compile(r"\bS(?P<season>\d{1,2})E(?P<episode>\d{1,4})\b", re.I)
 _TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
 _SEARCH_ROW_RE = re.compile(r"<tr\b[^>]*>(?P<body>.*?</tr>)", re.I | re.S)
 _HREF_RE = re.compile(r"""href=["'](?P<href>[^"']+)["']""", re.I)
@@ -198,6 +203,35 @@ _OPENSUBTITLES_TO_ALPHA3.update(
         "spl": "spa",
         "zht": "zho",
     }
+)
+
+
+_VALID_ISO639_3 = frozenset(
+    (
+        "aar abk ace ach ada ady afh afr ain aka akk ale alt amh ang anp ara arc arg "
+        "arn arp arw asm ast ava ave awa aym aze bak bal bam ban bas bej bel bem ben "
+        "bho bik bin bis bla bod bos bra bre bua bug bul byn cad car cat ceb ces cha "
+        "chb che chg chk chm chn cho chp chr chu chv chy cop cor cos cre crh csb cym "
+        "dak dan dar del den deu dgr din div doi dsb dua dum dyu dzo efi egy eka ell "
+        "elx eng enm epo est eus ewe ewo fan fao fas fat fij fil fin fon fra frm fro "
+        "frr frs fry ful fur gaa gay gba gez gil gla gle glg glv gmh goh gon gor got "
+        "grb grc grn gsw guj gwi hai hat hau haw hbs heb her hil hin hit hmn hmo hrv "
+        "hsb hun hup hye iba ibo ido iii iku ile ilo ina ind inh ipk isl ita jav jbo "
+        "jpn jpr jrb kaa kab kac kal kam kan kas kat kau kaw kaz kbd kha khm kho kik "
+        "kin kir kmb kok kom kon kor kos kpe krc krl kru kua kum kur kut lad lah lam "
+        "lao lat lav lez lim lin lit lol loz ltz lua lub lug lui lun luo lus mad mag "
+        "mah mai mak mal man mar mas mdf mdr men mga mic min mis mkd mlg mlt mnc mni "
+        "moh mon mos mri msa mul mus mwl mwr mya myv nap nau nav nbl nde ndo nds nep "
+        "new nia niu nld nno nob nog non nor nqo nso nwc nya nym nyn nyo nzi oci oji "
+        "ori orm osa oss ota pag pal pam pan pap pau peo phn pli pol pon por pro pus "
+        "que raj rap rar roh rom ron run rup rus sad sag sah sam san sas sat scn sco "
+        "sel sga shn sid sin slk slv sma sme smj smn smo sms sna snd snk sog som sot "
+        "spa sqi srd srn srp srr ssw suk sun sus sux swa swe syc syr tah tam tat tel "
+        "tem ter tet tgk tgl tha tig tir tiv tkl tlh tli tmh tog ton tpi tsi tsn tso "
+        "tuk tum tur tvl twi tyv udm uga uig ukr umb und urd uzb vai ven vie vol vot "
+        "wal war was wln wol xal xho yao yap yid yor zap zbl zen zha zho zul zun zxx "
+        "zza"
+    ).split()
 )
 
 
@@ -333,6 +367,7 @@ class SearchContext:
     use_tag_search: bool = False
     hash: str | None = None
     episode_imdb_id: str | None = None
+    absolute_episode: int | None = None
 
 
 def _as_bool(value, default=False):
@@ -348,12 +383,27 @@ def _as_bool(value, default=False):
 
 
 def _as_int(value):
+    if isinstance(value, bool):
+        return None
     try:
         if value is None or value == "":
             return None
         return int(value)
     except (TypeError, ValueError):
         return None
+
+
+def _positive_int(value):
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            parsed = _positive_int(item)
+            if parsed is not None:
+                return parsed
+        return None
+    parsed = _as_int(value)
+    if parsed is None or parsed <= 0:
+        return None
+    return parsed
 
 
 def _as_float(value):
@@ -451,7 +501,7 @@ def _language_from_opensubtitles_code(code, forced=False, hi=False):
         return LanguageInfo(alpha3="srp", alpha2="sr", country_alpha2="ME", forced=forced, hi=hi)
     if len(code) == 2:
         return _language_from_alpha2(code, forced=forced, hi=hi)
-    alpha3 = _OPENSUBTITLES_TO_ALPHA3.get(code, code if len(code) == 3 else "")
+    alpha3 = _OPENSUBTITLES_TO_ALPHA3.get(code, code if code in _VALID_ISO639_3 else "")
     if not alpha3:
         return None
     return LanguageInfo(
@@ -485,6 +535,8 @@ def _requested_languages(languages):
 
 
 def _language_requested(language, languages, config=None):
+    if not language:
+        return False
     requested = _requested_languages(languages)
     if not requested:
         return False
@@ -575,6 +627,28 @@ def _content_type(format_):
     return "application/x-subrip"
 
 
+def _collect_queries(primary_value, alt_values, limit=MAX_TITLE_QUERIES):
+    primary = _clean_text(primary_value)
+    queries = []
+    seen_keys = set()
+    if primary:
+        queries.append(primary)
+        seen_keys.add(_normalize(primary) or primary.casefold())
+    if isinstance(alt_values, (list, tuple, set)):
+        distinct_alts = []
+        for entry in alt_values:
+            text = _clean_text(entry)
+            key = _normalize(text) or text.casefold()
+            if text and key not in seen_keys:
+                seen_keys.add(key)
+                distinct_alts.append(text)
+        distinct_alts.sort(key=lambda text: 0 if any(ch.isascii() and ch.isalpha() for ch in text) else 1)
+        queries.extend(distinct_alts)
+    if limit is None:
+        return queries
+    return queries[:limit]
+
+
 def build_search_context(video, config):
     video = video or {}
     kind = video.get("kind")
@@ -582,25 +656,23 @@ def build_search_context(video, config):
     season = None
     episode = None
     episode_imdb_id = None
+    absolute_episode = None
     if kind == "episode":
-        series = _clean_text(video.get("series"))
-        if series:
-            query.append(series)
+        query = _collect_queries(video.get("series"), video.get("alternative_series"))
         season = _as_int(video.get("season"))
         episode_value = video.get("episode")
         if isinstance(episode_value, list):
             episode = min((_as_int(item) for item in episode_value if _as_int(item) is not None), default=None)
         else:
             episode = _as_int(episode_value)
+        absolute_episode = _positive_int(video.get("absolute_episode"))
         episode_imdb_id = _clean_text(video.get("imdb_id")) or None
         series_imdb_id = _clean_text(video.get("series_imdb_id")) or None
         imdb_id = episode_imdb_id or series_imdb_id
         if _normalize_imdb(episode_imdb_id) == _normalize_imdb(series_imdb_id):
             episode_imdb_id = None
     elif kind == "movie":
-        title = _clean_text(video.get("title"))
-        if title:
-            query.append(title)
+        query = _collect_queries(video.get("title"), video.get("alternative_titles"))
         imdb_id = _clean_text(video.get("imdb_id")) or None
     else:
         imdb_id = None
@@ -619,6 +691,7 @@ def build_search_context(video, config):
         use_tag_search=_as_bool((config or {}).get("use_tag_search")),
         hash=movie_hash,
         episode_imdb_id=episode_imdb_id,
+        absolute_episode=absolute_episode,
     )
 
 
@@ -644,11 +717,19 @@ def _matches_for_video(
     matches = set()
     kind = (video or {}).get("kind")
     if kind == "episode" and movie_kind == "episode":
-        video_series = _clean_text(video.get("series"))
-        if video_series and _normalize(video_series) in _normalize(movie_name):
-            matches.add("series")
+        norm_movie = _normalize(movie_name)
+        series_names = [video.get("series")]
+        alt_series = video.get("alternative_series")
+        if isinstance(alt_series, (list, tuple, set)):
+            series_names.extend(alt_series)
+        for series_name in series_names:
+            norm_series = _normalize(series_name)
+            if norm_series and norm_series in norm_movie:
+                matches.add("series")
+                break
         video_season = _as_int(video.get("season"))
         video_episodes = _episode_numbers(video.get("episode"))
+        video_absolute = _positive_int(video.get("absolute_episode"))
         if video_season is None and season is not None:
             video_season = season
         if not video_episodes and episode is not None:
@@ -657,15 +738,39 @@ def _matches_for_video(
             matches.add("season")
         if episode is not None and episode in video_episodes:
             matches.add("episode")
+        if (
+            video_absolute is not None
+            and episode == video_absolute
+            and season in (None, 1)
+        ):
+            matches.add("season")
+            matches.add("episode")
         tag_match = _EPISODE_TAG_RE.search(release_name or "")
         if tag_match:
-            if _as_int(tag_match.group("season")) == video_season:
+            tag_season = _as_int(tag_match.group("season"))
+            tag_episode = _as_int(tag_match.group("episode"))
+            if video_season is not None and tag_season == video_season:
                 matches.add("season")
-            if _as_int(tag_match.group("episode")) in video_episodes:
+            if tag_episode in video_episodes:
+                matches.add("episode")
+            if (
+                video_absolute is not None
+                and tag_season == 1
+                and tag_episode == video_absolute
+            ):
+                matches.add("season")
                 matches.add("episode")
     elif kind == "movie" and movie_kind == "movie":
-        if video.get("title") and _normalize(video.get("title")) == _normalize(movie_name):
-            matches.add("title")
+        norm_movie = _normalize(movie_name)
+        movie_titles = [video.get("title")]
+        alt_titles = video.get("alternative_titles")
+        if isinstance(alt_titles, (list, tuple, set)):
+            movie_titles.extend(alt_titles)
+        for movie_title in movie_titles:
+            norm_title = _normalize(movie_title)
+            if norm_title and norm_title == norm_movie:
+                matches.add("title")
+                break
         if video.get("year") and movie_year and int(video.get("year")) == int(movie_year):
             matches.add("year")
 
@@ -743,6 +848,7 @@ def _candidate(
             "moviehash": subtitle_hash or None,
             "season": season,
             "episode": episode,
+            "forced": bool(language.forced),
         },
         "display": {
             "download_count": int(download_count or 0),
@@ -799,16 +905,19 @@ def _extract_anubis_challenge(html_text):
     }
 
 
-def _solve_pow(random_data, difficulty, deadline=None):
+def _solve_pow(random_data, difficulty, deadline=None, max_iterations=MAX_ANUBIS_POW_ITERATIONS):
+    if difficulty > MAX_ANUBIS_DIFFICULTY:
+        raise ServiceUnavailable("OpenSubtitles.org Anubis proof-of-work difficulty exceeds safety cap")
     prefix = "0" * difficulty
     nonce = 0
-    while True:
+    while nonce < max_iterations:
         if deadline is not None and time.monotonic() >= deadline:
             raise ServiceUnavailable("OpenSubtitles.org Anubis proof-of-work timed out")
         digest = hashlib.sha256(f"{random_data}{nonce}".encode("utf-8")).hexdigest()
         if digest.startswith(prefix):
             return nonce, digest
         nonce += 1
+    raise ServiceUnavailable("OpenSubtitles.org Anubis proof-of-work exceeded iteration limit")
 
 
 def _solve_preact(random_data, difficulty):
@@ -886,13 +995,33 @@ def solve_anubis_challenge(session, challenge_url, original_url, timeout=DEFAULT
 
     method = challenge["method"]
     if method == "metarefresh":
-        redirect_url = challenge["redirect_url"]
-        if not redirect_url.startswith("http"):
-            redirect_url = base + redirect_url
-        _budget_sleep(challenge.get("delay", 1), deadline, "pass_submit")
+        raw_redirect = str(challenge.get("redirect_url") or "").strip()
+        if not raw_redirect:
+            logger.warning("OpenSubtitles.org Anubis stage=pass_submit missing metarefresh redirect_url")
+            return None
+        redirect_url = urllib.parse.urljoin(challenge_page_url, raw_redirect)
+        dest = urllib.parse.urlparse(redirect_url)
+        try:
+            same_origin = (
+                dest.username is None
+                and dest.password is None
+                and (dest.scheme.lower(), (dest.hostname or "").lower(), dest.port)
+                == (parsed.scheme.lower(), (parsed.hostname or "").lower(), parsed.port)
+            )
+        except ValueError:
+            same_origin = False
+        if not same_origin or not _is_site_url(redirect_url):
+            logger.warning("OpenSubtitles.org Anubis stage=pass_submit rejected cross-origin metarefresh")
+            return None
+        delay = challenge.get("delay", 1)
+        if delay < 0 or delay > MAX_ANUBIS_DELAY_SECONDS:
+            raise ServiceUnavailable("OpenSubtitles.org Anubis metarefresh delay exceeds safety cap")
+        _budget_sleep(delay, deadline, "pass_submit")
         solved = _anubis_get(session, redirect_url, timeout, "pass_submit", deadline=deadline)
     elif method == "preact":
         result, delay = _solve_preact(challenge["randomData"], challenge["difficulty"])
+        if delay > MAX_ANUBIS_DELAY_SECONDS:
+            raise ServiceUnavailable("OpenSubtitles.org Anubis preact delay exceeds safety cap")
         if delay > 0:
             _budget_sleep(delay, deadline, "pass_submit")
         params = {
@@ -1213,27 +1342,33 @@ def _parse_search_results(html_text, fallback_url, fallback_kind):
     return results
 
 
-def _score_result(result, imdb_id, query, year):
+def _score_result(result, imdb_id, query, year, alt_queries=None):
     normalized_imdb = _normalize_imdb(imdb_id)
     if normalized_imdb and _normalize_imdb(result.get("imdb_id")) == normalized_imdb:
         return 10_000
     score = 0
-    query_norm = _normalize(query)
     title_norm = _normalize(result.get("title"))
-    if query_norm and title_norm:
-        if query_norm == title_norm:
-            score += 100
-        elif query_norm in title_norm or title_norm in query_norm:
-            score += 50
+    if title_norm:
+        title_score = 0
+        for candidate_query in [query, *(alt_queries or ())]:
+            query_norm = _normalize(candidate_query)
+            if not query_norm:
+                continue
+            if query_norm == title_norm:
+                title_score = 100
+                break
+            if query_norm in title_norm or title_norm in query_norm:
+                title_score = max(title_score, 50)
+        score += title_score
     if year and result.get("year") == year:
         score += 30
     return score
 
 
-def select_best_result(results, imdb_id, query, year):
+def select_best_result(results, imdb_id, query, year, alt_queries=None):
     if not results:
         return None
-    return max(results, key=lambda item: _score_result(item, imdb_id, query, year))
+    return max(results, key=lambda item: _score_result(item, imdb_id, query, year, alt_queries=alt_queries))
 
 
 def _first_download_count(row):
@@ -1300,23 +1435,42 @@ def _parse_subtitle_rows(html_text, movie_url, language_url=None):
     return subtitles
 
 
-def _select_zip_member(content, preferred_filename=None):
+def _select_zip_member(content, preferred_filename=None, forced=False):
     # List the archive with stdlib zipfile and pick a member, but leave the actual
     # extraction and encoding detection to the host (Provider Hub v1.1+).
     with zipfile.ZipFile(io.BytesIO(content)) as archive:
-        names = [name for name in archive.namelist() if not name.endswith("/")]
-    subtitle_names = [
-        name
-        for name in names
-        if os.path.splitext(name.lower())[1] in {".srt", ".ass", ".ssa", ".vtt", ".sub"}
-    ]
+        subtitle_names = []
+        for name in archive.namelist():
+            norm = name.replace("\\", "/")
+            parts = norm.split("/")
+            base = parts[-1]
+            if (
+                norm.endswith("/")
+                or base.startswith(".")
+                or any(part.lower() == "__macosx" for part in parts)
+            ):
+                continue
+            if os.path.splitext(base.lower())[1] in {".srt", ".ass", ".ssa", ".vtt", ".sub"}:
+                subtitle_names.append(name)
     if not subtitle_names:
         raise ServiceUnavailable("OpenSubtitles.org archive contained no subtitle file")
+    if not forced:
+        eligible = [
+            name
+            for name in subtitle_names
+            if not re.search(
+                r"(?:^|[\W_])forced(?:$|[\W_])",
+                os.path.splitext(name.replace("\\", "/").rsplit("/", 1)[-1])[0].lower(),
+            )
+        ]
+        if not eligible:
+            raise ServiceUnavailable("OpenSubtitles.org archive contained only forced subtitles")
+        subtitle_names = eligible
     selected = subtitle_names[0]
     if preferred_filename:
         preferred = os.path.basename(preferred_filename).lower()
         for name in subtitle_names:
-            if os.path.basename(name).lower() == preferred:
+            if os.path.basename(name.replace("\\", "/")).lower() == preferred:
                 selected = name
                 break
     return selected
@@ -1338,15 +1492,53 @@ def _is_7z(content):
     return content[:6] == b"7z\xbc\xaf\x27\x1c"
 
 
-def _episode_mismatch(item, context):
+def _is_html_bytes(content):
+    head = (content or b"")[:1024].lstrip().lower()
+    return (
+        head.startswith(b"<!doctype html")
+        or head.startswith(b"<html")
+        or head.startswith(b"<?xml")
+        or b"<html" in head[:256]
+        or b"<body" in head
+    )
+
+
+def _episode_mismatch(item, context, video=None):
     if context.kind != "episode" or context.season is None or context.episode is None:
         return False
     match = _EPISODE_TAG_RE.search(item.get("release_name") or "")
     if not match:
         return False
-    return (
-        _as_int(match.group("season")) != context.season
-        or _as_int(match.group("episode")) != context.episode
+    allowed = {(context.season, context.episode)}
+    if context.absolute_episode is not None:
+        allowed.add((1, context.absolute_episode))
+    if video:
+        video_season = _as_int(video.get("season"))
+        if video_season is not None:
+            for video_episode in _episode_numbers(video.get("episode")):
+                allowed.add((video_season, video_episode))
+    return (_as_int(match.group("season")), _as_int(match.group("episode"))) not in allowed
+
+
+def _absolute_search_context(context, video, query):
+    if context.kind != "episode" or context.absolute_episode is None or not query:
+        return None
+    if context.season == 1 and context.episode == context.absolute_episode:
+        return None
+    fallback_imdb_id = (
+        None
+        if context.episode_imdb_id
+        and _normalize_imdb(context.imdb_id) == _normalize_imdb(context.episode_imdb_id)
+        else context.imdb_id
+    )
+    series_imdb_id = _clean_text((video or {}).get("series_imdb_id")) or fallback_imdb_id
+    return _dataclass_replace(
+        context,
+        imdb_id=series_imdb_id,
+        season=1,
+        episode=context.absolute_episode,
+        use_tag_search=False,
+        episode_imdb_id=None,
     )
 
 
@@ -1388,6 +1580,53 @@ def _backoff_delay(attempt):
     return min(RETRY_BACKOFF_SECONDS * (2 ** (attempt - 1)), RETRY_BACKOFF_CAP_SECONDS)
 
 
+_DIRECT_LISTING_SUBTITLES_RE = re.compile(r"\ssubtitles\b", re.I)
+
+
+def _uses_text_query(context):
+    if context.use_tag_search and context.tag:
+        return False
+    lookup_imdb_id = context.episode_imdb_id if context.kind == "episode" else context.imdb_id
+    return not lookup_imdb_id
+
+
+def _direct_listing_conflicts(search_html, listing_url, video, context):
+    if not _uses_text_query(context):
+        return False
+    landed_imdb = _listing_imdb_id(listing_url)
+    if context.kind == "movie" and context.imdb_id and landed_imdb:
+        if _normalize_imdb(landed_imdb) != _normalize_imdb(context.imdb_id):
+            return True
+    title_match = _TITLE_RE.search(search_html or "")
+    if not title_match:
+        return False
+    raw_title = _clean_text(title_match.group(1))
+    listing_match = _DIRECT_LISTING_SUBTITLES_RE.search(raw_title)
+    if not listing_match or listing_match.start() == 0:
+        return False
+    page_title = _strip_year_tail(raw_title[:listing_match.start()]).strip(" -|\"'")
+    page_norm = _normalize(page_title)
+    if not page_norm or "opensubtitles" in page_norm:
+        return False
+    video_data = video or {}
+    if context.kind == "episode":
+        known_titles = _collect_queries(
+            video_data.get("series"), video_data.get("alternative_series"), limit=None
+        )
+    elif context.kind == "movie":
+        known_titles = _collect_queries(
+            video_data.get("title"), video_data.get("alternative_titles"), limit=None
+        )
+    else:
+        known_titles = []
+    if not known_titles:
+        known_titles = list(context.query or [])
+    query_norms = [_normalize(item) for item in known_titles if _normalize(item)]
+    if not query_norms:
+        return False
+    return not any(q in page_norm or page_norm in q for q in query_norms)
+
+
 class OpenSubtitlesOrgProvider:
     def __init__(self):
         self._session = None
@@ -1405,9 +1644,28 @@ class OpenSubtitlesOrgProvider:
         seen = set()
         candidates = self._hash_candidates(video or {}, languages or [], context, config, seen, deadline)
 
-        candidates.extend(
-            self._regular_candidates(video or {}, languages or [], context, config, query, seen, deadline)
-        )
+        regular = self._regular_candidates(video or {}, languages or [], context, config, query, seen, deadline)
+        absolute_context = None
+        if not regular and not candidates:
+            absolute_context = _absolute_search_context(context, video or {}, query)
+            if absolute_context is not None:
+                regular = self._regular_candidates(
+                    video or {}, languages or [], absolute_context, config, query, seen, deadline
+                )
+        if not regular and not candidates and _uses_text_query(context) and len(context.query) > 1:
+            for alt_query in context.query[1:]:
+                regular = self._regular_candidates(
+                    video or {}, languages or [], context, config, alt_query, seen, deadline
+                )
+                if regular:
+                    break
+                if absolute_context is not None:
+                    regular = self._regular_candidates(
+                        video or {}, languages or [], absolute_context, config, alt_query, seen, deadline
+                    )
+                    if regular:
+                        break
+        candidates.extend(regular)
         return candidates
 
     def _hash_candidates(self, video, languages, context, config, seen, deadline):
@@ -1449,6 +1707,8 @@ class OpenSubtitlesOrgProvider:
             search_html, listing_url, _language_source_url(listing_url, search_url)
         )
         if direct_items:
+            if _direct_listing_conflicts(search_html, listing_url, video, context):
+                return []
             language_codes = _subtitle_language_codes(languages)
             filter_url = self._language_filter_base(language_codes, listing_url, search_url)
             direct_result = {
@@ -1477,7 +1737,9 @@ class OpenSubtitlesOrgProvider:
                 direct_items, direct_result, video, languages, context, config, seen
             )
         results = _parse_search_results(search_html, listing_url, context.kind)
-        best_result = select_best_result(results, context.imdb_id, query, video.get("year"))
+        best_result = select_best_result(
+            results, context.imdb_id, query, video.get("year"), alt_queries=context.query[1:]
+        )
         if not best_result:
             return []
         return self._subtitles_for_result(best_result, video, languages, context, config, seen, deadline=deadline)
@@ -1499,9 +1761,10 @@ class OpenSubtitlesOrgProvider:
         deadline = time.monotonic() + OPERATION_BUDGET_SECONDS
         del language
         payload = provider_payload or {}
-        subtitle_id = str(payload.get("subtitle_id") or "")
-        if not subtitle_id:
-            raise ValueError("opensubtitles.org download requires subtitle_id")
+        raw_id = payload.get("subtitle_id")
+        subtitle_id = "" if isinstance(raw_id, bool) else str(raw_id or "").strip()
+        if not subtitle_id or not subtitle_id.isascii() or not subtitle_id.isdigit():
+            raise ValueError("opensubtitles.org download requires a numeric subtitle_id")
         direct_url = f"{DOWNLOAD_BASE_URL}/en/download/sub/{subtitle_id}"
         response = self._http_get(direct_url, config or {}, deadline=deadline)
         content = getattr(response, "content", b"") or b""
@@ -1509,16 +1772,19 @@ class OpenSubtitlesOrgProvider:
         archive = self._archive_download(content, content_type, payload)
         if archive is not None:
             return archive
-        if b"<html" in content[:200].lower():
+        if _is_html_bytes(content):
             page_html = _response_text(response)
             match = _DOWNLOAD_LINK_RE.search(page_html)
             if not match:
                 raise ServiceUnavailable("OpenSubtitles.org download page contained no subtitle link")
             response = self._http_get(_absolute_url(match.group("href"), BASE_URL), config or {}, deadline=deadline)
             content = getattr(response, "content", b"") or b""
-            archive = self._archive_download(content, "", payload)
+            content_type = (getattr(response, "headers", {}) or {}).get("content-type", "").lower()
+            archive = self._archive_download(content, content_type, payload)
             if archive is not None:
                 return archive
+            if _is_html_bytes(content):
+                raise ServiceUnavailable("OpenSubtitles.org download returned an HTML page instead of a subtitle")
         if not content:
             raise ServiceUnavailable("OpenSubtitles.org downloaded empty subtitle")
         return _content_payload(content, format_=os.path.splitext(payload.get("filename") or "")[1].lstrip(".") or SUBTITLE_FORMAT)
@@ -1529,15 +1795,26 @@ class OpenSubtitlesOrgProvider:
         # host pick by episode. Either way the host extracts and detects the encoding.
         if not content:
             return None
-        if zipfile.is_zipfile(io.BytesIO(content)) or content.startswith(b"PK") or "zip" in content_type:
-            return _archive_payload(content, _select_zip_member(content, payload.get("filename")))
+        if zipfile.is_zipfile(io.BytesIO(content)):
+            return _archive_payload(
+                content,
+                _select_zip_member(content, payload.get("filename"), forced=bool(payload.get("forced"))),
+            )
+        if content.startswith(b"PK\x03\x04"):
+            raise ServiceUnavailable("OpenSubtitles.org returned a damaged ZIP archive")
         if _is_rar(content) or _is_7z(content):
+            episode = _as_int(payload.get("episode"))
+            season = _as_int(payload.get("season"))
             archive = {
                 "archive_b64": base64.b64encode(content).decode("ascii"),
                 "archive_sha256": hashlib.sha256(content).hexdigest(),
-                "episode": payload.get("episode"),
+                "episode": episode if (episode is not None and episode >= 0) else None,
             }
+            if season is not None and season >= 0:
+                archive["season"] = season
             return archive
+        if "zip" in content_type and not _is_html_bytes(content):
+            raise ServiceUnavailable("OpenSubtitles.org returned a non-ZIP body for a ZIP response")
         return None
 
     def _build_hash_search_url(self, context):
@@ -1638,7 +1915,7 @@ class OpenSubtitlesOrgProvider:
             seen.add(item["subtitle_id"])
             if not _language_requested(language, languages, config):
                 continue
-            if _episode_mismatch(item, context):
+            if _episode_mismatch(item, context, video):
                 continue
             # A moviehash lookup returns rows that genuinely match the requested
             # hash. The native pages do not echo the MovieHash, so carry the
@@ -1852,6 +2129,9 @@ class OpenSubtitlesOrgProvider:
         self._inject_solution(solution)
 
     def _post_flaresolverr(self, url, payload, timeout):
+        parsed = urllib.parse.urlsplit(str(url or ""))
+        if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+            raise ServiceUnavailable("FlareSolverr URL must use http:// or https://")
         body = json.dumps(payload).encode("utf-8")
         request = urllib.request.Request(
             url,
@@ -1861,13 +2141,20 @@ class OpenSubtitlesOrgProvider:
         )
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
-                response_body = response.read()
+                response_body = response.read(MAX_FLARESOLVERR_BYTES + 1)
+                if len(response_body) > MAX_FLARESOLVERR_BYTES:
+                    raise ServiceUnavailable("FlareSolverr response exceeded size limit")
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            raise ServiceUnavailable("FlareSolverr unavailable") from exc
         except (urllib.error.URLError, TimeoutError) as exc:
             raise ServiceUnavailable("FlareSolverr unavailable") from exc
         try:
             data = json.loads(response_body.decode("utf-8"))
-        except json.JSONDecodeError as exc:
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise ServiceUnavailable("FlareSolverr returned invalid JSON") from exc
+        if not isinstance(data, dict):
+            raise ServiceUnavailable("FlareSolverr returned invalid JSON")
         if data.get("status") == "error":
             raise ServiceUnavailable(f"FlareSolverr error: {data.get('message') or 'unknown error'}")
         return data

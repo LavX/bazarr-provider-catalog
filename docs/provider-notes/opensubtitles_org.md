@@ -15,5 +15,6 @@ Catalog provider id: `opensubtitles`. A trusted catalog installation replaces th
 - The worker keeps the legacy OpenSubtitles file hash key `opensubtitles`.
 - Forced subtitles follow `only_foreign` and `also_foreign`; hearing-impaired variants use the requested language payload.
 - When `skip_wrong_fps` is enabled, subtitles with a different FPS remain candidates but lose match claims.
+- Movie and episode matching checks both primary titles and `alternative_titles` / `alternative_series`; when a text search yields no results, bounded alternative-title queries run until the first hit.
 
 An origin outage, account quota, or a changed challenge protocol can still block a search. A successful anonymous fetch does not establish download acceptance. Verify search, download-link creation, and a non-empty subtitle stream on the target Bazarr instance before promoting a candidate.

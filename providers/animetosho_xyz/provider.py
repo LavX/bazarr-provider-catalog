@@ -141,9 +141,11 @@ class AnimeToshoXYZProvider:
                 search_threshold=threshold,
             )
         except urllib.error.HTTPError as error:
-            if error.code == 404:
+            status = error.code
+            error.close()
+            if status == 404:
                 return []
-            raise RuntimeError(f"AnimeTosho.xyz feed returned HTTP {error.code}") from error
+            raise RuntimeError(f"AnimeTosho.xyz feed returned HTTP {status}") from error
         except (OSError, ValueError) as error:
             if isinstance(error, ValueError) and "size limit" in str(error):
                 raise
@@ -167,9 +169,11 @@ class AnimeToshoXYZProvider:
                 detail = self._http_get(torrent_feed_url(entry_id))
                 detail_data = _load_json(detail)
             except urllib.error.HTTPError as error:
-                if error.code == 404:
+                status = error.code
+                error.close()
+                if status == 404:
                     continue
-                raise RuntimeError(f"AnimeTosho.xyz torrent lookup returned HTTP {error.code}") from error
+                raise RuntimeError(f"AnimeTosho.xyz torrent lookup returned HTTP {status}") from error
             except (OSError, ValueError):
                 continue
             if not isinstance(detail_data, dict):
@@ -205,19 +209,20 @@ class AnimeToshoXYZProvider:
         if not body.startswith(XZ_MAGIC):
             raise ValueError("AnimeTosho.xyz returned an unidentified XZ archive")
         content = _bounded_xz_decompress(body)
-        try:
-            content.decode("utf-8")
-            encoding = "utf-8"
-        except UnicodeDecodeError:
-            encoding = "latin-1"
-        return {
+        result = {
             "content_b64": base64.b64encode(content).decode("ascii"),
             "content_sha256": hashlib.sha256(content).hexdigest(),
             "content_type": CONTENT_TYPES[codec],
             "format": codec,
-            "encoding": encoding,
             "empty": not bool(content),
         }
+        try:
+            content.decode("utf-8")
+        except UnicodeDecodeError:
+            pass
+        else:
+            result["encoding"] = "utf-8"
+        return result
 
 
 def series_feed_url(episode_id):
@@ -343,8 +348,8 @@ def parse_torrent_subtitles(detail, entry, video=None):
         language = _language_payload(info)
         if language is None:
             continue
-        codec = _format_from_attachment(info)
         url = _validate_url(attachment.get("url"), allow_feed=False, reject_invalid=True)
+        codec = _format_from_attachment(info, filename=filename, url=url)
         if not codec or not url:
             continue
         track_name = str(info.get("name") or info.get("language") or "")
@@ -628,9 +633,25 @@ def _language_matches_request(language, requested):
     return False
 
 
-def _format_from_attachment(info):
-    codec = str(info.get("codec") or "srt").lower()
-    return SUBTITLE_FORMATS.get(codec)
+def _format_from_attachment(info, filename=None, url=None):
+    raw_codec = info.get("format") or info.get("codec")
+    if raw_codec:
+        return SUBTITLE_FORMATS.get(str(raw_codec).strip().lower())
+    candidates = [filename]
+    if url:
+        parsed = urllib.parse.urlsplit(str(url))
+        query_names = urllib.parse.parse_qs(parsed.query).get("filename") or []
+        candidates.extend(query_names)
+        candidates.append(parsed.path)
+    for name in candidates:
+        text = str(name or "").strip().lower()
+        if text.endswith(".xz"):
+            text = text[:-3]
+        if "." in text:
+            ext = text.rsplit(".", 1)[-1]
+            if ext in SUBTITLE_FORMATS:
+                return SUBTITLE_FORMATS[ext]
+    return "srt"
 
 
 def _track_label(name, alpha3):

@@ -1,0 +1,41 @@
+[
+  {
+    "_id": "bb-s01e01",
+    "title": "Breaking Bad",
+    "description": "Breaking.Bad.S01E01.720p.BluRay.X264-REWARD\n\nFPS: 23.976 | CDs: 1",
+    "release_name": [
+      "Breaking.Bad.S01E01.720p.BluRay.X264-REWARD"
+    ],
+    "release_date": "2008-01-20",
+    "media_type": "tv"
+  },
+  {
+    "_id": "bb-s01e01-desc",
+    "title": "Breaking Bad",
+    "description": "Breaking.Bad.1x01.1080p.WEB-DL.DDP5.1.H.264-NTb\nFPS: 23.976 | CDs: 1",
+    "release_name": [],
+    "release_date": "2008-01-20",
+    "media_type": "tv",
+    "subtitle_link": "https://bayflix.sb/api/subtitles/download/bb-s01e01-desc"
+  },
+  {
+    "_id": "bb-s01e02",
+    "title": "Breaking Bad",
+    "description": "Breaking.Bad.S01E02.720p.BluRay.X264-REWARD\n\nFPS: 23.976 | CDs: 1",
+    "release_name": [
+      "Breaking.Bad.S01E02.720p.BluRay.X264-REWARD"
+    ],
+    "release_date": "2008-01-27",
+    "media_type": "tv"
+  },
+  {
+    "_id": "bb-movie",
+    "title": "Breaking Bad",
+    "description": "Breaking.Bad.S01E01.Compilation\nFPS: 23.976 | CDs: 1",
+    "release_name": [
+      "Breaking.Bad.S01E01.Compilation"
+    ],
+    "release_date": "2008-01-20",
+    "media_type": "movie"
+  }
+]

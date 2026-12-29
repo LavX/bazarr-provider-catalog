@@ -104,8 +104,10 @@ class FakeUrlopenResponse:
     def __exit__(self, exc_type, exc, traceback):
         return False
 
-    def read(self):
-        return self._body
+    def read(self, size=-1):
+        if size is None or size < 0:
+            return self._body
+        return self._body[:size]
 
 
 class YavkaNetParserTests(unittest.TestCase):
@@ -1240,6 +1242,164 @@ class YavkaNetCodexFixTests(unittest.TestCase):
         data = base64.b64decode(result["content_b64"].encode("ascii"), validate=True)
         self.assertEqual(data, SRT_BODY)
         self.assertEqual(result["format"], "srt")
+
+    def test_extract_download_passes_7z_archive_through(self):
+        body = b"7z\xbc\xaf\x27\x1c" + SRT_BODY
+
+        result = self.mod.extract_download(body, {"filename": "Example.S01.7z", "episode": 4})
+
+        self.assertEqual(base64.b64decode(result["archive_b64"].encode("ascii")), body)
+        self.assertEqual(result["archive_sha256"], hashlib.sha256(body).hexdigest())
+        self.assertEqual(result["episode"], 4)
+        self.assertNotIn("member", result)
+
+    def test_extract_download_excludes_forced_members(self):
+        body = _zip_with(
+            {
+                "Example.S01E02.1080p.WEB.FLUX.forced.bg.srt": b"forced",
+                "Example.S01E02.720p.WEB.NTb.srt": SRT_BODY,
+            }
+        )
+
+        result = self.mod.extract_download(
+            body,
+            {
+                "filename": "Example.S01E02.zip",
+                "season": 1,
+                "episode": 2,
+                "video": {"release_group": "FLUX", "resolution": "1080p", "source": "Web"},
+            },
+        )
+
+        self.assertEqual(result["member"], "Example.S01E02.720p.WEB.NTb.srt")
+        forced_only = _zip_with({"Example.forced.bg.srt": b"forced"})
+        with self.assertRaises(ValueError):
+            self.mod.extract_download(forced_only, {"filename": "Example.zip"})
+
+        # Forced filtering must validate the requested episode before pinning a sole
+        # remaining normal member: Show.S01E01.srt must never be pinned for S01E02.
+        mismatched = _zip_with(
+            {
+                "Show.S01E01.srt": b"wrong episode",
+                "Show.S01E02.forced.srt": b"forced s01e02",
+            }
+        )
+        with self.assertRaisesRegex(ValueError, "no non-forced subtitle for requested episode"):
+            self.mod.extract_download(mismatched, {"filename": "Show.zip", "season": 1, "episode": 2})
+
+        # Unnumbered single-episode or movie archive with a forced sidecar still pins
+        # the non-forced subtitle.
+        movie_forced = _zip_with(
+            {
+                "Dune.2021.srt": SRT_BODY,
+                "Dune.2021.forced.bg.srt": b"forced",
+            }
+        )
+        movie_res = self.mod.extract_download(movie_forced, {"filename": "Dune.zip"})
+        self.assertEqual(movie_res["member"], "Dune.2021.srt")
+
+        unnumbered_ep = _zip_with({"Show.srt": SRT_BODY, "Show.forced.srt": b"forced"})
+        ep_res = self.mod.extract_download(unnumbered_ep, {"filename": "Show.zip", "season": 1, "episode": 2})
+        self.assertEqual(ep_res["member"], "Show.srt")
+
+    def test_parse_imdb_results_skips_foreign_urls_and_handles_unclosed_tr(self):
+        unclosed = b"<tr>" * 5000 + b'<tr><td><a class="balon" href="https://evil.invalid/x">Evil</a></td></tr>'
+        rows = self.mod.parse_imdb_results(unclosed)
+        self.assertEqual(rows, [])
+
+    def test_search_skips_foreign_row_page_url(self):
+        provider = self.mod.YavkaNetProvider()
+        fetched = []
+
+        def stub(url, timeout=15, config=None, state=None, referer=None):
+            del timeout, config, state, referer
+            fetched.append(url)
+            if url == "https://yavka.net/imdb/tt1160419":
+                return b"<html></html>"
+            raise AssertionError(f"unexpected URL: {url}")
+
+        provider._http_get = stub
+        with mock.patch.object(
+            self.mod,
+            "parse_imdb_results",
+            return_value=[{"page_url": "https://evil.invalid/steal", "title": "Dune", "release": "Dune", "notes": ""}],
+        ):
+            results = provider.search(
+                {"kind": "movie", "title": "Dune", "imdb_id": "tt1160419"},
+                [{"alpha3": "bul", "alpha2": "bg"}],
+                {"request_delay_ms": 0},
+            )
+
+        self.assertEqual(results, [])
+        self.assertEqual(fetched, ["https://yavka.net/imdb/tt1160419"])
+
+    def test_http_get_blocks_off_origin_redirect_and_oversized_body(self):
+        scraper = mock.MagicMock()
+        scraper.get.return_value = FakeResponse(b"", status=302, headers={"Location": "https://evil.invalid/pwn"})
+        with mock.patch.object(self.mod.cloudscraper, "create_scraper", return_value=scraper):
+            with self.assertRaises(ValueError):
+                self.mod.http_get("https://yavka.net/imdb/tt1160419", state={})
+
+        scraper_big = mock.MagicMock()
+        scraper_big.get.return_value = FakeResponse(b"x" * 2048, status=200)
+        with mock.patch.object(self.mod.cloudscraper, "create_scraper", return_value=scraper_big), mock.patch.object(
+            self.mod, "MAX_RESPONSE_BYTES", 1024
+        ):
+            with self.assertRaises(ValueError):
+                self.mod.http_get("https://yavka.net/imdb/tt1160419", state={})
+
+    def test_extract_anubis_challenge_and_flaresolverr_guard_malformed_inputs(self):
+        self.assertIsNone(self.mod._extract_anubis_challenge('<script id="anubis_challenge">[]</script>'))
+        self.assertIsNone(self.mod._extract_anubis_challenge('<script id="anubis_challenge">{"challenge": []}</script>'))
+
+        with self.assertRaises(self.mod.CloudflareBlockedError):
+            self.mod._flaresolverr_request(
+                "GET",
+                "https://yavka.net/imdb/tt1160419",
+                config={"flaresolverr_url": "file:///etc/passwd"},
+                state={},
+            )
+
+        import urllib.error
+
+        closed = []
+
+        class TrackedHTTPError(urllib.error.HTTPError):
+            def close(self):
+                closed.append(True)
+                super().close()
+
+        with mock.patch.object(
+            self.mod.urllib.request,
+            "urlopen",
+            side_effect=TrackedHTTPError("http://flaresolverr:8191/v1", 502, "bad", {}, io.BytesIO(b"err")),
+        ):
+            with self.assertRaises(self.mod.CloudflareBlockedError):
+                self.mod._flaresolverr_request(
+                    "GET",
+                    "https://yavka.net/imdb/tt1160419",
+                    config={"flaresolverr_url": "http://flaresolverr:8191/v1"},
+                    state={},
+                )
+        self.assertEqual(closed, [True])
+
+        with mock.patch.object(
+            self.mod.urllib.request,
+            "urlopen",
+            return_value=FakeUrlopenResponse(b"[]"),
+        ):
+            with self.assertRaises(self.mod.CloudflareBlockedError):
+                self.mod._flaresolverr_request(
+                    "GET",
+                    "https://yavka.net/imdb/tt1160419",
+                    config={"flaresolverr_url": "http://flaresolverr:8191/v1"},
+                    state={},
+                )
+
+        handler = self.mod._HttpSchemeRedirectHandler()
+        req = self.mod.urllib.request.Request("http://flaresolverr:8191/v1")
+        with self.assertRaises(self.mod.CloudflareBlockedError):
+            handler.redirect_request(req, None, 302, "Found", {}, "file:///etc/passwd")
 
 
 if __name__ == "__main__":

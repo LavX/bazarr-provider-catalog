@@ -359,6 +359,61 @@ class NekurProviderTests(unittest.TestCase):
         self.assertEqual(data, subtitle)
         self.assertEqual(content["format"], "srt")
 
+    def test_hardening_http_error_close_7z_forced_imdb_and_delay(self):
+        provider = self.mod.NekurProvider()
+        closed = []
+
+        class _TrackedError(self.mod.urllib.error.HTTPError):
+            def close(self):
+                closed.append(True)
+                super().close()
+
+        class _ErrOpener:
+            def open(self, request, timeout=None):
+                del request, timeout
+                raise _TrackedError(self.url, 502, "Bad Gateway", {}, io.BytesIO(b"<html>ok</html>"))
+
+        _ErrOpener.url = self.mod.SEARCH_URL
+        provider._opener = _ErrOpener()
+        self.assertEqual(provider._http_post_search("Dune"), b"<html>ok</html>")
+        self.assertTrue(closed)
+
+        # 7z magic returned as archive_b64
+        seven_z = b"7z\xbc\xaf\x27\x1c" + b"\x00" * 16
+        res = self.mod.extract_download(seven_z, "sub.zip", {})
+        self.assertEqual(base64.b64decode(res["archive_b64"]), seven_z)
+
+        # Forced multipart members excluded when forced=False; pins main non-forced member
+        forced_cd = _zip_body(
+            {"Dune.CD1.forced.srt": "p1", "Dune.CD2.forced.srt": "p2", "Dune.2021.srt": "main"}
+        )
+        res = self.mod.extract_download(forced_cd, "sub.zip", {"title": "Dune", "year": 2021})
+        self.assertIn("archive_b64", res)
+        self.assertEqual(res["member"], "Dune.2021.srt")
+
+        # Forced-only ZIP rejected when forced=False
+        forced_only = _zip_body({"Dune.2021.forced.srt": "forced"})
+        with self.assertRaisesRegex(ValueError, "only forced"):
+            self.mod.extract_download(forced_only, "sub.zip", {"title": "Dune", "year": 2021})
+
+        # Empty IMDB must not match empty IMDB
+        self.assertNotIn("imdb_id", self.mod.derive_matches({"title": "Dune"}, {"title": "Dune", "imdb_id": ""}))
+
+        # Forced/HI requests skipped and string request_delay_ms coerced safely
+        self.assertFalse(self.mod._requests_latvian([{"alpha3": "lav", "forced": True}]))
+        self.assertFalse(self.mod._requests_latvian([{"alpha3": "lav", "hi": True}]))
+        self.mod._sleep({"request_delay_ms": "0"})
+        self.mod._sleep({"request_delay_ms": "bad"})
+
+        # Symlink in ZIP rejected
+        sym = io.BytesIO()
+        with zipfile.ZipFile(sym, "w") as zf:
+            info = zipfile.ZipInfo("Dune.CD1.srt")
+            info.external_attr = 0o120777 << 16
+            zf.writestr(info, b"/etc/passwd")
+        with self.assertRaisesRegex(ValueError, "symbolic link"):
+            self.mod.extract_download(sym.getvalue(), "sub.zip", {})
+
 
 if __name__ == "__main__":
     unittest.main()

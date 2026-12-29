@@ -6,6 +6,7 @@ import html
 import io
 import re
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -16,6 +17,7 @@ from ua_generator.options import Options
 PROVIDER_ID = "fansubs"
 BASE_URL = "http://fansubs.ru"
 HTTP_TIMEOUT_SECONDS = 15
+MAX_HTTP_BYTES = 16 * 1024 * 1024
 SUPPORTED_ALPHA3 = "rus"
 SUPPORTED_ALPHA2 = "ru"
 MAX_CANDIDATES_PER_QUERY = 8
@@ -152,12 +154,48 @@ def _is_rate_limited(body):
 
 
 _TITLE_RE = re.compile(r"<title>(.*?)</title>", re.IGNORECASE | re.DOTALL)
-_FORM_RE = re.compile(
-    r"(<form\b[^>]*action=[\"']?base\.php[\"']?[^>]*>.*?</form>\s*</table>)"
-    r"(?P<author>\s*<table\b[^>]*class=[\"']?row1[\"']?[^>]*>.*?</table>)?",
-    re.IGNORECASE | re.DOTALL,
+_FORM_OPEN_RE = re.compile(r"<form\b(?P<attrs>[^<>]*)>", re.IGNORECASE)
+_FORM_CLOSE_RE = re.compile(r"</form>", re.IGNORECASE | re.ASCII)
+_TABLE_OPEN_RE = re.compile(r"<table\b(?P<attrs>[^<>]*)>", re.IGNORECASE)
+_TABLE_CLOSE_RE = re.compile(r"</table>", re.IGNORECASE | re.ASCII)
+_ACTION_ATTR_RE = re.compile(
+    r"""\baction\s*=\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)'|(?P<bare>[^\s"'<>]+))""",
+    re.IGNORECASE,
 )
 _BOLD_RE = re.compile(r"<b>(.*?)</b>", re.IGNORECASE | re.DOTALL)
+
+
+def _iter_subtitle_forms(text):
+    pos = 0
+    length = len(text)
+    while pos < length:
+        form_open = _FORM_OPEN_RE.search(text, pos)
+        if not form_open:
+            break
+        if _attr_value(_ACTION_ATTR_RE, form_open.group("attrs")).lower() != "base.php":
+            pos = form_open.end()
+            continue
+        form_close = _FORM_CLOSE_RE.search(text, form_open.end())
+        if not form_close:
+            break
+        form_html = text[form_open.start():form_close.end()]
+        pos = form_close.end()
+        cursor = pos
+        while cursor < length and text[cursor].isspace():
+            cursor += 1
+        table_close = _TABLE_CLOSE_RE.match(text, cursor)
+        if table_close:
+            cursor = table_close.end()
+        while cursor < length and text[cursor].isspace():
+            cursor += 1
+        author_html = ""
+        author_open = _TABLE_OPEN_RE.match(text, cursor)
+        if author_open and _attr_value(_CLASS_ATTR_RE, author_open.group("attrs")).lower() == "row1":
+            author_close = _TABLE_CLOSE_RE.search(text, author_open.end())
+            if author_close:
+                author_html = text[author_open.start():author_close.end()]
+                pos = author_close.end()
+        yield form_html, author_html
 
 
 def _find_srt_input_value(form_html):
@@ -171,7 +209,7 @@ def _find_srt_input_value(form_html):
     return None
 
 
-def _find_row3_td_bodies(form_html):
+def _find_td_bodies(form_html):
     text = form_html or ""
     bodies = []
     pos = 0
@@ -179,9 +217,6 @@ def _find_row3_td_bodies(form_html):
         match = _TD_OPEN_RE.search(text, pos)
         if not match:
             break
-        if _attr_value(_CLASS_ATTR_RE, match.group("attrs")).lower() != "row3":
-            pos = match.end()
-            continue
         close_match = _TD_CLOSE_RE.search(text, match.end())
         if not close_match:
             break
@@ -196,18 +231,22 @@ def parse_detail_page(body, media_id):
     page_title = _strip_tags(title_match.group(1)) if title_match else ""
     subtitles = []
 
-    for match in _FORM_RE.finditer(text):
-        form_html = match.group(1)
+    for form_html, author_html in _iter_subtitle_forms(text):
         srt_value = _find_srt_input_value(form_html)
         if not srt_value:
             continue
-        columns = [_strip_tags(item) for item in _find_row3_td_bodies(form_html)]
-        if len(columns) < 5:
+        raw_cells = _find_td_bodies(form_html)
+        dl_index = next(
+            (idx for idx, cell in enumerate(raw_cells) if "<input" in cell.lower()),
+            1 if len(raw_cells) >= 6 else 0,
+        )
+        if dl_index + 3 >= len(raw_cells):
             continue
-        subtitle_title = columns[2]
-        subtitle_format = (columns[3] or "srt").lower()
-        date = columns[4]
-        author = _parse_author(match.group("author") or "")
+        columns = [_strip_tags(item) for item in raw_cells]
+        subtitle_title = columns[dl_index + 1]
+        subtitle_format = (columns[dl_index + 2] or "srt").lower()
+        date = columns[dl_index + 3]
+        author = _parse_author(author_html)
         subtitles.append(
             {
                 "subtitle_id": srt_value,
@@ -300,12 +339,9 @@ def _subtitle_extension(name):
     return None
 
 
-def _is_rar_archive(body):
-    if not body:
-        return False
-    return (
-        body.startswith(b"Rar!\x1a\x07\x00")
-        or body.startswith(b"Rar!\x1a\x07\x01\x00")
+def _is_non_zip_archive(body):
+    return bool(body) and body.startswith(
+        (b"Rar!\x1a\x07\x00", b"Rar!\x1a\x07\x01\x00", b"7z\xbc\xaf\x27\x1c")
     )
 
 
@@ -328,7 +364,7 @@ def extract_download(body, filename="", content_type="", episode=None, season=No
         raise ValueError("fansubs download returned an empty body")
 
     stream = io.BytesIO(body)
-    if zipfile.is_zipfile(stream) or _is_rar_archive(body):
+    if zipfile.is_zipfile(stream) or _is_non_zip_archive(body):
         # Host-side archive extraction (Provider Hub v1.1+): hand the raw archive
         # back to the host, which extracts the member and detects the encoding.
         # A single fansubs subtitle row can be an episode pack ("ONA 1-12") whose
@@ -360,7 +396,7 @@ def _select_zip_member(body, season, episode):
     # Returns None for rar (not stdlib-listable), a single member (nothing to
     # disambiguate), or when no member uniquely matches the episode, so the caller
     # falls back to host-side episode selection (which fails loudly on no match).
-    if _is_rar_archive(body) or not zipfile.is_zipfile(io.BytesIO(body)):
+    if _is_non_zip_archive(body) or not zipfile.is_zipfile(io.BytesIO(body)):
         return None
     with zipfile.ZipFile(io.BytesIO(body)) as archive:
         members = [
@@ -368,7 +404,8 @@ def _select_zip_member(body, season, episode):
             for name in archive.namelist()
             if not name.endswith("/")
             and _subtitle_extension(name)
-            and not name.rsplit("/", 1)[-1].startswith(".")
+            and "__MACOSX" not in name.replace("\\", "/").split("/")
+            and not name.replace("\\", "/").rsplit("/", 1)[-1].startswith(".")
         ]
     if len(members) < 2:
         return None  # a lone member: the host's episode pick already lands here
@@ -567,6 +604,23 @@ def _normalize(text):
     return re.sub(r"[\W_]+", " ", (_coerce_text(text) or "").lower()).strip()
 
 
+RATE_LIMIT_RETRY_DELAY_SECONDS = 2.0
+RATE_LIMIT_MAX_DELAY_SECONDS = 5.0
+
+
+def _rate_limit_delay_seconds(headers):
+    normalized = _headers_to_dict(headers)
+    raw = normalized.get("retry-after")
+    if raw is not None:
+        try:
+            seconds = float(str(raw).strip())
+            if seconds >= 0:
+                return min(seconds, RATE_LIMIT_MAX_DELAY_SECONDS)
+        except (TypeError, ValueError):
+            pass
+    return RATE_LIMIT_RETRY_DELAY_SECONDS
+
+
 def _sleep(config):
     delay_ms = (config or {}).get("request_delay_ms", 0) or 0
     if delay_ms > 0:
@@ -585,6 +639,25 @@ def _filename_from_headers(headers):
     return urllib.parse.unquote(match.group(1)).strip()
 
 
+def _require_fansubs_url(url):
+    parsed = urllib.parse.urlsplit(str(url or ""))
+    if parsed.scheme not in {"http", "https"} or (parsed.hostname or "").lower() not in {"fansubs.ru", "www.fansubs.ru"} or parsed.port not in (None, 80, 443) or parsed.username or parsed.password:
+        raise ValueError("fansubs URL must target fansubs.ru")
+    return str(url)
+
+
+class _FansubsRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        next_url = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        try:
+            _require_fansubs_url(next_url)
+        except ValueError:
+            if fp is not None:
+                fp.close()
+            raise
+        return super().redirect_request(req, fp, code, msg, headers, next_url)
+
+
 class FansubsProvider:
     def __init__(self):
         self._user_agent = ua_generator.generate(
@@ -593,8 +666,10 @@ class FansubsProvider:
             browser=("firefox", "chrome"),
             options=Options(latest_versions=True),
         ).text
+        self._opener = urllib.request.build_opener(_FansubsRedirectHandler())
 
-    def _http_get(self, url, timeout=HTTP_TIMEOUT_SECONDS):
+    def _http_get(self, url, timeout=HTTP_TIMEOUT_SECONDS, max_bytes=MAX_HTTP_BYTES):
+        url = _require_fansubs_url(url)
         request = urllib.request.Request(
             url,
             headers={
@@ -602,10 +677,14 @@ class FansubsProvider:
                 "Accept-Language": "ru,en;q=0.8",
             },
         )
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            return response.read()
+        with self._opener.open(request, timeout=timeout) as response:
+            data = response.read(max_bytes + 1)
+        if len(data) > max_bytes:
+            raise ValueError("fansubs response exceeded size limit")
+        return data
 
-    def _http_post(self, url, data, timeout=HTTP_TIMEOUT_SECONDS):
+    def _http_post(self, url, data, timeout=HTTP_TIMEOUT_SECONDS, max_bytes=MAX_HTTP_BYTES):
+        url = _require_fansubs_url(url)
         encoded = urllib.parse.urlencode(
             data, encoding="cp1251", errors="replace"
         ).encode("ascii")
@@ -618,8 +697,12 @@ class FansubsProvider:
                 "Content-Type": "application/x-www-form-urlencoded",
             },
         )
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            return response.read(), _headers_to_dict(response.headers)
+        with self._opener.open(request, timeout=timeout) as response:
+            body = response.read(max_bytes + 1)
+            headers = _headers_to_dict(response.headers)
+        if len(body) > max_bytes:
+            raise ValueError("fansubs response exceeded size limit")
+        return body, headers
 
     def search(self, video, languages, config):
         config = dict(config or {})
@@ -634,12 +717,12 @@ class FansubsProvider:
         seen_media = set()
         for query in queries:
             _sleep(config)
-            body, _headers = self._http_post(
+            body, headers = self._http_post(
                 f"{BASE_URL}/search.php",
                 {"query": query},
             )
             if _is_rate_limited(body):
-                time.sleep(5)
+                time.sleep(_rate_limit_delay_seconds(headers))
                 body, _headers = self._http_post(
                     f"{BASE_URL}/search.php",
                     {"query": query},
@@ -656,6 +739,9 @@ class FansubsProvider:
                 _sleep(config)
                 try:
                     detail_body = self._http_get(media["detail_url"])
+                except urllib.error.HTTPError as error:
+                    error.close()
+                    continue
                 except Exception:
                     continue
                 details = parse_detail_page(detail_body, media["media_id"])

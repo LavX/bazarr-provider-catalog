@@ -572,15 +572,17 @@ class BetaSeriesProviderTests(unittest.TestCase):
             def __exit__(self, *args):
                 return False
 
-            def read(self):
-                return b"{}"
+            def read(self, size=-1):
+                body = b"{}"
+                return body if size is None or size < 0 else body[:size]
 
-        def fake_urlopen(request, timeout=None):
-            del timeout
-            seen.append(request.get_header("User-agent"))
-            return _FakeResp()
+        class _FakeOpener:
+            def open(self, request, timeout=None):
+                del timeout
+                seen.append(request.get_header("User-agent"))
+                return _FakeResp()
 
-        with mock.patch.object(self.mod.urllib.request, "urlopen", side_effect=fake_urlopen):
+        with mock.patch.object(self.mod.urllib.request, "build_opener", return_value=_FakeOpener()):
             with mock.patch.dict(os.environ, {}, clear=False):
                 os.environ.pop("SZ_USER_AGENT", None)
                 provider._http_get_bytes("https://api.betaseries.com/episodes/display")
@@ -592,6 +594,83 @@ class BetaSeriesProviderTests(unittest.TestCase):
         self.assertEqual(
             seen,
             ["BazarrProviderHub/1.0", "BazarrProviderHub/1.0", "Bazarr+/2.8.2"],
+        )
+
+    def test_download_404_closes_http_error_without_cleanup(self):
+        provider = self.mod.BetaSeriesProvider()
+        fp = io.BytesIO(b"not found")
+        err = urllib.error.HTTPError("https://api.betaseries.com/sub.srt", 404, "Not Found", {}, fp)
+        provider._http_get_bytes = lambda url, timeout=10, config=None: (_ for _ in ()).throw(err)
+        result = provider.download({"download_url": "https://api.betaseries.com/sub.srt"}, {"alpha3": "eng"}, {})
+        self.assertTrue(result["empty"])
+        self.assertTrue(fp.closed)
+
+    def test_http_get_bytes_bounds_response_size(self):
+        provider = self.mod.BetaSeriesProvider()
+
+        class _BigResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, size=-1):
+                return b"x" * (size if size and size > 0 else 64)
+
+        class _FakeOpener:
+            def open(self, request, timeout=None):
+                del request, timeout
+                return _BigResp()
+
+        with mock.patch.object(self.mod, "MAX_RESPONSE_BYTES", 16):
+            with mock.patch.object(self.mod.urllib.request, "build_opener", return_value=_FakeOpener()):
+                with self.assertRaisesRegex(ValueError, "exceeds"):
+                    provider._http_get_bytes("https://api.betaseries.com/episodes/display")
+
+    def test_download_passes_7z_archive_and_skips_forced_zip_members(self):
+        provider = self.mod.BetaSeriesProvider()
+        seven_z = b"7z\xbc\xaf\x27\x1c" + b"\x00" * 32
+        provider._http_get_bytes = lambda url, timeout=10, config=None: seven_z
+        res = provider.download(
+            {"download_url": "https://api.betaseries.com/s.7z", "episode": 3},
+            {"alpha3": "eng"},
+            {},
+        )
+        self.assertEqual(base64.b64decode(res["archive_b64"]), seven_z)
+        self.assertEqual(res["episode"], 3)
+
+        zip_with_forced = _zip_body(
+            {
+                "__MACOSX/._Show.S01E02.GROUP.srt": b"junk",
+                "sub\\._Show.S01E02.GROUP.srt": b"junk",
+                "Show.S01E02.GROUP.forced.srt": b"1\nforced\n",
+                "Show.S01E02.GROUP.srt": b"1\nfull\n",
+            }
+        )
+        provider._http_get_bytes = lambda url, timeout=10, config=None: zip_with_forced
+        res_zip = provider.download(
+            {
+                "download_url": "https://api.betaseries.com/s.zip",
+                "season": 1,
+                "episode": 2,
+                "release_group": "GROUP",
+            },
+            {"alpha3": "eng"},
+            {},
+        )
+        self.assertEqual(res_zip["member"], "Show.S01E02.GROUP.srt")
+
+        forced_only_group = _zip_body(
+            {
+                "Show.S01E02.GROUP.forced.srt": b"1\nforced\n",
+                "Show.S01E02.OTHER.srt": b"1\nfull\n",
+            }
+        )
+        self.assertIsNone(
+            self.mod._select_zip_member(
+                forced_only_group, {"season": 1, "episode": 2, "release_group": "GROUP"}
+            )
         )
 
 

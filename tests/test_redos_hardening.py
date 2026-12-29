@@ -416,6 +416,85 @@ class RedosHardeningTests(unittest.TestCase):
         )
         self.assertEqual(subtitlestar.parse_detail_page(star_html)["year"], "2024")
 
+    def test_greeksubsnet_title_suffixes_adversarial_inputs(self):
+        mod = _load_provider("greeksubsnet")
+        # A season span "(S" + digits + ")" not at the end: the old pattern took over a second.
+        self.assertEqual(
+            self._assert_fast("greeksubsnet._strip_title_suffix", mod._strip_title_suffix, "(s" + "1" * 40000 + ")x"),
+            "(s" + "1" * 40000 + ")x",
+        )
+        self._assert_fast("greeksubsnet._strip_title_suffix", mod._strip_title_suffix, "(s1" + " " * 40000 + "x")
+        # Spaces before a namesake suffix that is not at the end: the old pattern took over a second.
+        names = self._assert_fast(
+            "greeksubsnet._video_names", mod._video_names, {"series": "(US)" + " " * 40000 + "x"}, "series"
+        )
+        self.assertEqual(len(names), 1)
+        # Semantics stay as they were.
+        for title, expected in (
+            ("Love Legend (S01)", "Love Legend"),
+            ("Abbott Elementary (έως S06E07)", "Abbott Elementary"),
+            ("Black Mirror (S01 - S07)", "Black Mirror"),
+            ("Dune (2021)", "Dune"),
+            ("Spaces (S1) ", "Spaces"),
+            ("Mission (Impossible)", "Mission (Impossible)"),
+            ("Babylon 5 (S05", "Babylon 5 (S05"),
+        ):
+            self.assertEqual(mod._strip_title_suffix(title), expected, title)
+        self.assertEqual(mod._video_names({"series": "Doctor Who (2005)"}, "series"), ["Doctor Who", "Doctor Who (2005)"])
+        self.assertEqual(mod._video_names({"series": "M*A*S*H (TV)"}, "series"), ["M*A*S*H", "M*A*S*H (TV)"])
+        self.assertEqual(mod._video_names({"series": "Heroes (Reborn)"}, "series"), ["Heroes (Reborn)"])
+
+    def test_greeksubspro_adversarial_inputs(self):
+        mod = _load_provider("greeksubspro")
+        # 1. Trailing qualifier stripping on long leading whitespace without a trailing qualifier.
+        bad_qualifier = (" " * 40000) + "(2020)x"
+        self.assertEqual(
+            self._assert_fast("greeksubspro._strip_qualifiers", mod._strip_qualifiers, bad_qualifier),
+            bad_qualifier,
+        )
+        for sample, expected in (
+            ("The Office (US)", "The Office"),
+            ("Dune (2021) ", "Dune"),
+            ("Shameless (US) (2011)", "Shameless"),
+            ("(2020)", "(2020)"),
+        ):
+            self.assertEqual(mod._strip_qualifiers(sample), expected, sample)
+
+        # 2. CSRF token extraction on repeated unclosed <input tags.
+        bad_csrf = ("<input " * 10000).encode("utf-8")
+        self.assertEqual(self._assert_fast("greeksubspro.parse_csrf_token", mod.parse_csrf_token, bad_csrf), "")
+        self.assertEqual(
+            mod.parse_csrf_token(b'<form><input type="hidden" name="csrf_token" value="tok123"></form>'),
+            "tok123",
+        )
+
+        # 3. Search page card parsing on repeated unclosed card-link anchors.
+        bad_cards = (b'<a href="movie_details.php?id=1" class="card-link">' * 3000)
+        self.assertEqual(self._assert_fast("greeksubspro.parse_search_page", mod.parse_search_page, bad_cards), [])
+        valid_card = (
+            b'<a href="movie_details.php?id=42" class="card-link">'
+            b'<h3>Interstellar</h3><h4 class="title-el">Interstellar EL</h4><span class="year">2014</span></a>'
+        )
+        self.assertEqual(
+            mod.parse_search_page(valid_card),
+            [{"id": 42, "type": "movie", "title": "Interstellar", "title_el": "Interstellar EL", "year": 2014}],
+        )
+
+        # 4. Multi-episode tail matching on long space runs after S01E01.
+        bad_sxe = "S01E01" + (" " * 15000) + "x"
+        self.assertEqual(
+            self._assert_fast("greeksubspro._season_episode_markers", mod._season_episode_markers, bad_sxe),
+            {(1, 1)},
+        )
+        bad_sxe_dash = "S01E01" + (" " * 15000) + "-" + (" " * 15000) + "x"
+        self.assertEqual(
+            self._assert_fast("greeksubspro._season_episode_markers", mod._season_episode_markers, bad_sxe_dash),
+            {(1, 1)},
+        )
+        self.assertEqual(mod._season_episode_markers("Show.S01E01-E03.1080p"), {(1, 1), (1, 2), (1, 3)})
+        self.assertEqual(mod._season_episode_markers("Show.S01E01E02.1080p"), {(1, 1), (1, 2)})
+        self.assertEqual(mod._season_episode_markers("Show.S01E05-720p"), {(1, 5)})
+
 
 if __name__ == "__main__":
     unittest.main()

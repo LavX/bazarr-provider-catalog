@@ -1834,6 +1834,33 @@ class ResponseBoundsTests(SubsDumpTestCase):
         result = provider.download(payload, {"alpha3": "eng"}, CONFIG)
         self.assertEqual(result["format"], "srt")
 
+    def test_safe_int_rejects_bool_and_negative_and_handles_multi_episode_list(self):
+        self.assertIsNone(self.mod._safe_int(True))
+        self.assertIsNone(self.mod._safe_int(False))
+        self.assertIsNone(self.mod._safe_int(-1))
+        self.assertEqual(self.mod._safe_int(0), 0)
+        self.assertEqual(self.mod._safe_int([3, 4]), 3)
+
+        path, _params = self.mod._search_request(_episode_video(episode=[2, 3]), "eng")
+        self.assertEqual(path, "/api/v1/series/tt0903747/seasons/1/episodes/2/subtitles")
+
+    def test_7z_download_returns_archive_mode_and_sanitizes_invalid_season_episode(self):
+        sevenz_body = b"7z\xbc\xaf\x27\x1c" + b"\x00" * 64
+        provider = self._provider_with_responses({
+            INFO_URL: _info_body(),
+            CONTENT_URL: sevenz_body,
+        })
+        payload = {
+            "provider": "subsdump",
+            "content_path": "/api/v1/subtitles/42/content",
+            "season": True,
+            "episode": -5,
+        }
+        archive = provider.download(payload, {"alpha3": "eng"}, CONFIG)
+        self.assertIsNone(archive["season"])
+        self.assertIsNone(archive["episode"])
+        self.assertEqual(base64.b64decode(archive["archive_b64"]), sevenz_body)
+
 
 if __name__ == "__main__":
     unittest.main()

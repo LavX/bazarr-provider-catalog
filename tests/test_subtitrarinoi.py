@@ -589,6 +589,97 @@ class SubtitrariNoiProviderTests(unittest.TestCase):
                 {},
             )
 
+    def test_download_seven_zip_returns_archive_b64(self):
+        provider = self.mod.SubtitrariNoiProvider()
+        archive = b"7z\xbc\xaf\x27\x1c" + b"\x00" * 32
+        provider._http_get = lambda url, timeout=30, referer=None: archive
+
+        result = provider.download(
+            {
+                "url": "https://www.subtitrari-noi.ro/74168-example.7z",
+                "filename": "subtitrarinoi.show.s01e07.ro.7z",
+                "season": 1,
+                "episode": 7,
+            },
+            {"alpha3": "ron", "alpha2": "ro"},
+            {},
+        )
+        self.assertEqual(base64.b64decode(result["archive_b64"]), archive)
+        self.assertEqual(result["archive_sha256"], hashlib.sha256(archive).hexdigest())
+        self.assertEqual(result["episode"], 7)
+        self.assertNotIn("member", result)
+
+    def test_download_zip_excludes_forced_even_with_many_matching_tokens(self):
+        provider = self.mod.SubtitrariNoiProvider()
+        archive = _zip_body(
+            {
+                "Show.S02E05.1080p.BluRay.REMUX.HEVC.Atmos.x265.FLUX.forced.srt": b"forced",
+                "Show.S02E05.WEB.AAA.srt": b"normal",
+            }
+        )
+        provider._http_get = lambda url, timeout=30, referer=None: archive
+        result = provider.download(
+            {
+                "url": "https://www.subtitrari-noi.ro/74168-example.zip",
+                "filename": "subtitrarinoi.show.s02e05.ro.zip",
+                "season": 2,
+                "episode": 5,
+                "forced": False,
+                "release_info": "1080p BluRay REMUX HEVC Atmos x265 FLUX",
+            },
+            {"alpha3": "ron", "alpha2": "ro", "forced": False},
+            {},
+        )
+        self.assertEqual(result["member"], "Show.S02E05.WEB.AAA.srt")
+
+    def test_url_allowlist_redirect_read_cap_leading_slash_delay_and_linear_download_href(self):
+        import time
+        import urllib.request
+        from unittest.mock import patch
+
+        self.assertEqual(self.mod._subtitle_id_from_download("/74168-example.zip"), "74168")
+        self.assertEqual(
+            self.mod._subtitle_id_from_download("https://www.subtitrari-noi.ro/74168-example.zip"),
+            "74168",
+        )
+        self.assertEqual(self.mod._download_url("https://evil.example/74168.zip"), "")
+
+        provider = self.mod.SubtitrariNoiProvider()
+        for bad in ("file:///etc/passwd", "http://www.subtitrari-noi.ro/a.zip", "https://evil.example/a.zip"):
+            with self.assertRaises(ValueError):
+                provider._http_get(bad)
+            with self.assertRaises(ValueError):
+                provider.download({"url": bad}, {"alpha3": "ron"}, {})
+
+        handler = next(h for h in provider._opener.handlers if isinstance(h, urllib.request.HTTPRedirectHandler))
+        req = urllib.request.Request("https://www.subtitrari-noi.ro/74168-example.zip")
+        with self.assertRaises(ValueError):
+            handler.redirect_request(req, None, 302, "Found", {}, "https://evil.example/x.zip")
+
+        class BigResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, n=-1):
+                return b"B" * (n if n > 0 else 100)
+
+        with patch.object(self.mod, "MAX_DOWNLOAD_BYTES", 16), patch.object(
+            provider._opener, "open", return_value=BigResp()
+        ):
+            with self.assertRaisesRegex(ValueError, "size limit"):
+                provider._http_get("https://www.subtitrari-noi.ro/74168-example.zip")
+
+        with patch.object(self.mod.time, "sleep") as mock_sleep:
+            self.mod._sleep({"request_delay_ms": "150"})
+            mock_sleep.assert_called_once_with(0.15)
+
+        start = time.monotonic()
+        self.assertEqual(self.mod._download_href('<p class="buton">' * 3000), "")
+        self.assertLess(time.monotonic() - start, 0.5)
+
     def _search_html_from_row(self, row):
         return f"""
         <div id="round">

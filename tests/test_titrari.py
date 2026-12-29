@@ -163,7 +163,7 @@ class TitrariProviderSearchTests(unittest.TestCase):
     def setUp(self):
         self.mod = _load_provider_module()
 
-    def test_search_fetches_dynamic_page_and_preserves_requested_variant(self):
+    def test_search_fetches_dynamic_page_and_normalizes_unverified_variant(self):
         provider = self.mod.TitrariProvider()
         called = []
 
@@ -180,6 +180,16 @@ class TitrariProviderSearchTests(unittest.TestCase):
             raise AssertionError(f"unexpected URL: {url}")
 
         provider._http_get = stub
+        # Forced-only requests are skipped cleanly.
+        self.assertEqual(
+            provider.search(
+                {"kind": "movie", "title": "Dune", "year": 2021, "imdb_id": "tt1160419"},
+                [{"alpha3": "ron", "alpha2": "ro", "hi": False, "forced": True}],
+                {"request_delay_ms": 0},
+            ),
+            [],
+        )
+        # Normal + HI requests dedup to one normal candidate (never echoing hi=True or creating duplicate IDs).
         results = provider.search(
             {
                 "kind": "movie",
@@ -190,7 +200,10 @@ class TitrariProviderSearchTests(unittest.TestCase):
                 "resolution": "1080p",
                 "source": "Web",
             },
-            [{"alpha3": "ron", "alpha2": "ro", "hi": True, "forced": True}],
+            [
+                {"alpha3": "ron", "alpha2": "ro", "hi": False, "forced": False},
+                {"alpha3": "ron", "alpha2": "ro", "hi": True, "forced": False},
+            ],
             {"request_delay_ms": 0},
         )
 
@@ -204,9 +217,12 @@ class TitrariProviderSearchTests(unittest.TestCase):
                 ),
             ],
         )
+        ids = [item["id"] for item in results]
+        self.assertEqual(len(ids), len(set(ids)))
         self.assertEqual(results[0]["provider"], "titrari")
         self.assertEqual(results[0]["provider_payload"]["subtitle_id"], "124410")
-        self.assertEqual(results[0]["language"], {"alpha3": "ron", "alpha2": "ro", "hi": True, "forced": True})
+        self.assertEqual(results[0]["language"], {"alpha3": "ron", "alpha2": "ro", "hi": False, "forced": False})
+        self.assertFalse(results[0]["hearing_impaired"])
         self.assertEqual(results[0]["provider_payload"]["download_url"], "https://www.titrari.ro/get.php?id=124410")
         self.assertIn("release_group", results[0]["matches"])
 
@@ -660,6 +676,81 @@ class TitrariTransportRetryTests(unittest.TestCase):
             self.slept,
             [self.mod.RETRY_BACKOFF_SECONDS, self.mod.RETRY_BACKOFF_SECONDS * 2],
         )
+
+    def test_retry_builds_fresh_request_and_closes_http_errors(self):
+        requests = []
+        closed = []
+
+        class _TrackedErr(urllib.error.HTTPError):
+            def close(self):
+                closed.append(True)
+                super().close()
+
+        err = _TrackedErr("https://www.titrari.ro/", 503, "Busy", {}, io.BytesIO(b""))
+
+        class _Opener:
+            def open(self, req, timeout=None):
+                requests.append(req)
+                if len(requests) == 1:
+                    raise err
+                return _FakeResponse(b"ok")
+
+        provider = self.mod.TitrariProvider()
+        provider._opener = _Opener()
+        self.assertEqual(provider._http_get("https://www.titrari.ro/"), b"ok")
+        self.assertEqual(len(requests), 2)
+        self.assertIsNot(requests[0], requests[1])
+        self.assertEqual(len(closed), 1)
+
+    def test_url_allowlist_redirect_guard_and_size_cap(self):
+        provider = self.mod.TitrariProvider()
+        for bad in ("file:///etc/passwd", "http://www.titrari.ro/", "https://evil.example/get.php?id=1"):
+            with self.assertRaises(ValueError):
+                provider._http_get(bad)
+            with self.assertRaises(ValueError):
+                provider.download({"download_url": bad}, {"alpha3": "ron"}, {})
+
+        handler = self.mod._TitrariRedirectHandler()
+        fp = io.BytesIO(b"")
+        with self.assertRaises(ValueError):
+            handler.redirect_request(
+                self.mod.urllib.request.Request("https://www.titrari.ro/"),
+                fp,
+                302,
+                "Found",
+                {},
+                "https://evil.example/steal",
+            )
+        self.assertTrue(fp.closed)
+
+        big = b"x" * (self.mod.MAX_RESPONSE_BYTES + 10)
+        provider._opener = _FlakyOpener([], big)
+        with self.assertRaises(ValueError):
+            provider._http_get("https://www.titrari.ro/")
+
+    def test_download_supports_7z_and_excludes_forced_zip_members(self):
+        seven_zip = b"7z\xbc\xaf\x27\x1c\x00\x04payload"
+        res = self.mod.extract_download(seven_zip, {"episode": 1, "filename": "ch.7z"})
+        self.assertEqual(base64.b64decode(res["archive_b64"]), seven_zip)
+        self.assertEqual(res["episode"], 1)
+        self.assertIsNone(self.mod.extract_download(seven_zip, {"episode": -1, "filename": "ch.7z"})["episode"])
+        self.assertIsNone(self.mod.extract_download(seven_zip, {"episode": True, "filename": "ch.7z"})["episode"])
+
+        body = _zip_with(
+            {
+                "Chernobyl.S01E02.1080p.WEB.FLUX.forced.ro.srt": b"forced",
+                "Chernobyl.S01E02.720p.WEB.NTb.srt": SRT_BODY,
+            }
+        )
+        pinned = self.mod.extract_download(
+            body,
+            {"season": 1, "episode": 2, "release_group": "FLUX", "resolution": "1080p"},
+        )
+        self.assertEqual(pinned["member"], "Chernobyl.S01E02.720p.WEB.NTb.srt")
+
+        forced_only = _zip_with({"Chernobyl.S01E02.forced.ro.srt": b"forced"})
+        with self.assertRaises(ValueError):
+            self.mod.extract_download(forced_only, {"season": 1, "episode": 2})
 
 
 if __name__ == "__main__":
