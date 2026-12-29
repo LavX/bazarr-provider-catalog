@@ -44,6 +44,14 @@ _SEASON_RE = re.compile(r"\b(?:season|s)\s*0*(\d{1,2})\b|\b(\d{1,2})(?:nd|rd|th)
 _SEASON_EPISODE_FILE_RE = re.compile(r"(?<![a-z0-9])s\d{1,2}\s*e0*(\d{1,3})(?!\d)", re.I)
 _EPISODE_FILE_RE = re.compile(r"\b(?:ep|episode)\s*0*(\d{1,4})\b", re.I)
 _EPISODE_X_FILE_RE = re.compile(r"(?<![a-z0-9])\d{1,2}x0*(\d{1,3})(?!\d)", re.I)
+_SEASON_EPISODE_TAG_RE = re.compile(
+    r"(?<![a-z0-9])(?:s(?P<s>\d{1,2})[\s._-]{0,2}e(?P<e>\d{1,3})|(?P<xs>\d{1,2})x(?P<xe>\d{1,3}))(?!\d)",
+    re.I,
+)
+_SPECIAL_EPISODE_RE = re.compile(
+    r"(?<![a-z0-9])(?:ova|oad|ona|special|sp)[\s._-]{0,2}(\d{1,3})(?![a-z0-9])",
+    re.I,
+)
 
 
 def _validate_animesub_url(url):
@@ -254,11 +262,18 @@ def derive_matches(video, row):
 def parse_episode_info(row):
     season = None
     episode = _int_or_none(row.get("episode"))
+    is_special = bool(row.get("is_special"))
     for text in (row.get("title"), *(row.get("filenames") or ())):
         if not text:
             continue
+        tag_match = _SEASON_EPISODE_TAG_RE.search(text)
+        if tag_match:
+            if season is None:
+                season = int(tag_match.group("s") or tag_match.group("xs"))
+            if episode is None:
+                episode = int(tag_match.group("e") or tag_match.group("xe"))
         if episode is None:
-            match = _EPISODE_RE.search(text)
+            match = _EPISODE_RE.search(text) or (_SPECIAL_EPISODE_RE.search(text) if is_special else None)
             if match:
                 episode = int(match.group(1))
         if season is None:
@@ -266,6 +281,14 @@ def parse_episode_info(row):
             if match:
                 season = int(match.group(1) or match.group(2))
     return season, episode
+
+
+def _special_row_matches(row, row_season, effective_episode, wanted_episodes):
+    if row_season is not None and row_season != 0:
+        return False
+    if wanted_episodes and effective_episode is not None:
+        return effective_episode in wanted_episodes
+    return bool(row.get("is_special"))
 
 
 def _row_matches_video_scope(video, row):
@@ -276,13 +299,18 @@ def _row_matches_video_scope(video, row):
     if kind != "episode":
         return False
     wanted_season = _int_or_none(video.get("season"))
-    if wanted_season == 0:
-        return bool(row.get("is_special")) or row_episode == _int_or_none(video.get("episode"))
-    if row.get("is_special") and row_episode is None:
-        return False
     row_season, parsed_episode = parse_episode_info(row)
     effective_episode = row_episode if row_episode is not None else parsed_episode
     abs_episode = _int_or_none(video.get("absolute_episode"))
+    wanted_episodes = {
+        num
+        for num in (abs_episode, _int_or_none(video.get("episode")))
+        if num is not None
+    }
+    if wanted_season == 0:
+        return _special_row_matches(row, row_season, effective_episode, wanted_episodes)
+    if row.get("is_special") and row_episode is None:
+        return False
     if (
         wanted_season is not None
         and row_season is not None
@@ -290,11 +318,6 @@ def _row_matches_video_scope(video, row):
         and (abs_episode is None or effective_episode != abs_episode)
     ):
         return False
-    wanted_episodes = {
-        num
-        for num in (abs_episode, _int_or_none(video.get("episode")))
-        if num is not None
-    }
     if wanted_episodes and effective_episode is not None:
         return effective_episode in wanted_episodes
     return True

@@ -257,7 +257,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "0242bdb276ecee692b0d7d87f7085fe4f0584a63d5ca01825fd5e19eac71a2fe",
+        "bundle_sha256": "fc6197b03caf76a117a5623bf528cb960678caeb775dfa161a6ec1c810734eaf",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -279,7 +279,7 @@
         "entry_class": "AnimeSubInfoProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "86e5fba4a2b326d5cd6f014e2240472220530442a270372f457f72fe74a95a10"
+          "provider.py": "1774d4fcf4ec4bba805b31b48d85326c1f04f73040b2b6f89d83207ed53ff708"
         },
         "languages": [
           "pol"
@@ -301,7 +301,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.6"
+        "version": "0.1.7"
       }
     },
     {
@@ -1059,7 +1059,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "47ae23840f7a1c2a2f1fa84b4beed488fed22d400f5da59f1e0970d64711acba",
+        "bundle_sha256": "87b930e88a9bc7d0da602d8d182d72781aa6c7643c94b1841ef8b0aef887f06c",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -1089,7 +1089,7 @@
         "entry_class": "BayflixProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "221945ce1e12d0f8f08e43009504d06509f478c1a7ac0096c5a7136071db17a1"
+          "provider.py": "b5d4aec40be600e5f6943d657980d40e079f1339a76a22900d2641fa5808ab05"
         },
         "languages": [
           "bul"
@@ -1111,7 +1111,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.3"
+        "version": "0.1.4"
       }
     },
     {

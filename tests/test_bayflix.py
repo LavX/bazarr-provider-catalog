@@ -636,7 +636,8 @@ class DownloadTests(BayflixTestCase):
             {"alpha3": "bul"},
             {},
         )
-        self.assertTrue(movie_res["first_subtitle"])
+        self.assertTrue(movie_res["select_member"])
+        self.assertNotIn("first_subtitle", movie_res)
         self.assertEqual(movie_res["archive_sha256"], hashlib.sha256(rar).hexdigest())
 
         ep_res = provider.download(
@@ -644,9 +645,147 @@ class DownloadTests(BayflixTestCase):
             {"alpha3": "bul"},
             {},
         )
+        self.assertTrue(ep_res["select_member"])
         self.assertEqual(ep_res["season"], 2)
         self.assertEqual(ep_res["episode"], 5)
         self.assertEqual(ep_res["archive_sha256"], hashlib.sha256(seven_z).hexdigest())
+
+    def test_select_archive_member_filters_forced_and_multipart_in_rar_and_7z(self):
+        provider = self.mod.BayflixProvider()
+        lang = {"alpha3": "bul", "alpha2": "bg", "hi": False, "forced": False}
+
+        # Movie RAR/7z with forced track listed before full subtitle pins the full track.
+        self.assertEqual(
+            provider.select_archive_member(
+                {"provider": "bayflix", "kind": "movie"},
+                lang,
+                ["Movie.forced.srt", "Movie.srt"],
+                {},
+            ),
+            {"member": "Movie.srt", "decision": "pin"},
+        )
+        self.assertEqual(
+            provider.select_archive_member(
+                {"provider": "bayflix", "kind": "movie"},
+                lang,
+                ["Forced/Movie.srt", "Movie.forced.bg.srt"],
+                {},
+            ),
+            {"member": None, "decision": "reject"},
+        )
+        # Movie RAR/7z multipart disc sets are rejected rather than pinning disc 1.
+        self.assertEqual(
+            provider.select_archive_member(
+                {"provider": "bayflix", "kind": "movie"},
+                lang,
+                ["Movie.CD1.srt", "Movie.CD2.srt"],
+                {},
+            ),
+            {"member": None, "decision": "reject"},
+        )
+        self.assertEqual(
+            provider.select_archive_member(
+                {"provider": "bayflix", "kind": "movie"},
+                lang,
+                ["Movie.DVDRip.CD1.srt", "Movie.DVDRip.CD2.srt", "Movie.1080p.BluRay.srt"],
+                {},
+            ),
+            {"member": "Movie.1080p.BluRay.srt", "decision": "pin"},
+        )
+        # Non-forced Enforced/ directory and single-file sequel remain eligible.
+        self.assertEqual(
+            provider.select_archive_member(
+                {"provider": "bayflix", "kind": "movie"},
+                lang,
+                ["Enforced/Movie.srt"],
+                {},
+            ),
+            {"member": "Enforced/Movie.srt", "decision": "pin"},
+        )
+
+        # Episode RAR/7z excludes forced members, rejects wrong/forced-only episodes, and pins matches.
+        ep_payload = {"provider": "bayflix", "kind": "episode", "season": 1, "episode": 2}
+        self.assertEqual(
+            provider.select_archive_member(
+                ep_payload,
+                lang,
+                ["Show.S01E02.forced.bg.srt", "Show.S01E02.bg.srt"],
+                {},
+            ),
+            {"member": "Show.S01E02.bg.srt", "decision": "pin"},
+        )
+        self.assertEqual(
+            provider.select_archive_member(
+                ep_payload,
+                lang,
+                ["Show.S01E01.srt", "Show.S01E02.forced.bg.srt"],
+                {},
+            ),
+            {"member": None, "decision": "reject"},
+        )
+        self.assertEqual(
+            provider.select_archive_member(
+                ep_payload,
+                lang,
+                ["Show.S01E01.srt"],
+                {},
+            ),
+            {"member": None, "decision": "reject"},
+        )
+        self.assertEqual(
+            provider.select_archive_member(
+                ep_payload,
+                lang,
+                ["Show.Episode.01.srt", "Show.Episode.02.forced.bg.srt", "Show.Episode.02.srt"],
+                {},
+            ),
+            {"member": "Show.Episode.02.srt", "decision": "pin"},
+        )
+        self.assertEqual(
+            provider.select_archive_member(
+                ep_payload,
+                lang,
+                ["Show.Episode.01.srt", "Show.Episode.02.forced.bg.srt"],
+                {},
+            ),
+            {"member": None, "decision": "reject"},
+        )
+        self.assertEqual(
+            provider.select_archive_member(
+                ep_payload,
+                lang,
+                ["Show.Episode.01.srt"],
+                {},
+            ),
+            {"member": None, "decision": "reject"},
+        )
+        self.assertEqual(
+            provider.select_archive_member(
+                ep_payload,
+                lang,
+                ["Show.forced.srt", "Show.srt"],
+                {},
+            ),
+            {"member": "Show.srt", "decision": "pin"},
+        )
+        self.assertEqual(
+            provider.select_archive_member(
+                ep_payload,
+                lang,
+                ["one.srt", "two.srt"],
+                {},
+            ),
+            {"member": None, "decision": "defer"},
+        )
+        self.assertEqual(
+            provider.select_archive_member(
+                ep_payload,
+                lang,
+                ["one.srt", "two.srt", "Forced/three.srt"],
+                {},
+            ),
+            {"member": None, "decision": "reject"},
+        )
 
     def test_direct_srt_download_normalizes_line_endings(self):
         raw = b"1\r\n00:00:01,000 --> 00:00:02,000\r\nZdravei\r\n"
