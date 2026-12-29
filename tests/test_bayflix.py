@@ -786,6 +786,64 @@ class DownloadTests(BayflixTestCase):
             ),
             {"member": None, "decision": "reject"},
         )
+        # Mixed naming (S01E01 + Episode.02) exhausts standalone episode matching before rejecting.
+        self.assertEqual(
+            provider.select_archive_member(
+                ep_payload,
+                lang,
+                ["Show.S01E01.srt", "Show.Episode.02.srt"],
+                {},
+            ),
+            {"member": "Show.Episode.02.srt", "decision": "pin"},
+        )
+        # Standalone episode matching still excludes explicitly conflicting seasons.
+        self.assertEqual(
+            provider.select_archive_member(
+                ep_payload,
+                lang,
+                ["Show.S01E01.srt", "Season 2/Show.Episode.02.srt"],
+                {},
+            ),
+            {"member": None, "decision": "reject"},
+        )
+        self.assertEqual(
+            provider.select_archive_member(
+                ep_payload,
+                lang,
+                ["Show.S01E01.srt", "Show.S02.Episode.02.srt"],
+                {},
+            ),
+            {"member": None, "decision": "reject"},
+        )
+        self.assertEqual(
+            provider.select_archive_member(
+                ep_payload,
+                lang,
+                ["Show.S01E01.srt", "Season 01/Show.Episode.02.srt"],
+                {},
+            ),
+            {"member": "Season 01/Show.Episode.02.srt", "decision": "pin"},
+        )
+
+        # Directory entries whose name ends in a subtitle extension are never treated as subtitle files.
+        self.assertFalse(self.mod._is_subtitle_member("Movie.srt/"))
+        self.assertFalse(self.mod._is_subtitle_member("Movie.srt\\"))
+        self.assertTrue(self.mod._is_subtitle_member("Movie.srt/Movie.srt"))
+        dir_named_zip = _zip_bytes(
+            {
+                "Movie.srt/": b"",
+                "Movie.srt/Movie.srt": b"1\n00:00:01,000 --> 00:00:02,000\nReal\n",
+            }
+        )
+        dir_provider, _ = self._provider_with_stub(
+            {"https://bayflix.sb/api/subtitles/download/dir-named": dir_named_zip}
+        )
+        dir_res = dir_provider.download(
+            {"provider": "bayflix", "file_id": "dir-named", "kind": "movie"},
+            {"alpha3": "bul"},
+            {},
+        )
+        self.assertEqual(dir_res["member"], "Movie.srt/Movie.srt")
 
     def test_direct_srt_download_normalizes_line_endings(self):
         raw = b"1\r\n00:00:01,000 --> 00:00:02,000\r\nZdravei\r\n"

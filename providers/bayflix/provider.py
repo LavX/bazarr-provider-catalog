@@ -883,11 +883,13 @@ def _member_basename(name):
 
 def _is_subtitle_member(name):
     normalized = str(name or "").replace("\\", "/")
+    if not normalized or normalized.endswith("/"):
+        return False
     parts = [part for part in normalized.split("/") if part]
     if not parts or any(part == "__MACOSX" for part in parts):
         return False
     base = parts[-1]
-    if not base or base.startswith("."):
+    if base.startswith("."):
         return False
     return os.path.splitext(base)[1].lower() in SUBTITLE_EXTENSIONS
 
@@ -900,6 +902,10 @@ _MULTIPART_TOKEN_RE = re.compile(
 )
 _EPISODE_KEYWORD_RE = re.compile(
     r"(?<![a-z0-9])(?:episode|ep|e)[\s._-]{0,2}(\d{1,3})(?![a-z0-9])",
+    re.I,
+)
+_SEASON_ONLY_RE = re.compile(
+    r"(?<![a-z0-9])(?:season[\s._-]{0,2}|s)(\d{1,2})(?![a-z0-9])",
     re.I,
 )
 
@@ -932,50 +938,59 @@ def _standalone_episode_number(name):
     return int(match.group(1)) if match else None
 
 
-def _match_episode_candidates(eligible, excluded, key_fn, target, payload):
-    matched = [name for name in eligible if key_fn(name) == target]
-    if matched:
-        return {"member": _select_release_member(matched, payload), "decision": "pin"}
-    if any(key_fn(name) == target for name in excluded):
-        return {"member": None, "decision": "reject"}
-    if any(key_fn(name) is not None for name in eligible):
-        return {"member": None, "decision": "reject"}
-    return None
+def _explicit_season(name):
+    tup = _episode_tuple(_member_basename(name))
+    if tup is not None:
+        return tup[0]
+    normalized = str(name or "").replace("\\", "/")
+    match = _SEASON_ONLY_RE.search(normalized)
+    return int(match.group(1)) if match else None
+
+
+def _matches_sxe(name, season, episode):
+    tup = _episode_tuple(_member_basename(name))
+    if tup is None:
+        return False
+    if season is not None:
+        return tup == (season, episode)
+    return tup[1] == episode
+
+
+def _matches_standalone_episode(name, season, episode):
+    if _episode_tuple(_member_basename(name)) is not None:
+        return False
+    member_season = _explicit_season(name)
+    if season is not None and member_season is not None and member_season != season:
+        return False
+    return _standalone_episode_number(name) == episode
+
+
+def _member_has_episode_or_conflicting_season(name, season):
+    if _episode_tuple(_member_basename(name)) is not None:
+        return True
+    if _standalone_episode_number(name) is not None:
+        return True
+    member_season = _explicit_season(name)
+    return season is not None and member_season is not None and member_season != season
 
 
 def _select_episode_archive_member(eligible, excluded, payload):
     season = _non_negative_int(payload.get("season"))
     episode = _non_negative_int(payload.get("episode"))
-    if season is not None and episode is not None:
-        decision = _match_episode_candidates(
-            eligible,
-            excluded,
-            lambda name: _episode_tuple(_member_basename(name)),
-            (season, episode),
-            payload,
-        )
-        if decision is not None:
-            return decision
-    elif episode is not None:
-        decision = _match_episode_candidates(
-            eligible,
-            excluded,
-            lambda name: (tup[1] if (tup := _episode_tuple(_member_basename(name))) else None),
-            episode,
-            payload,
-        )
-        if decision is not None:
-            return decision
     if episode is not None:
-        decision = _match_episode_candidates(
-            eligible,
-            excluded,
-            _standalone_episode_number,
-            episode,
-            payload,
-        )
-        if decision is not None:
-            return decision
+        matched = [name for name in eligible if _matches_sxe(name, season, episode)]
+        if matched:
+            return {"member": _select_release_member(matched, payload), "decision": "pin"}
+        alt_matched = [name for name in eligible if _matches_standalone_episode(name, season, episode)]
+        if alt_matched:
+            return {"member": _select_release_member(alt_matched, payload), "decision": "pin"}
+        if any(
+            _matches_sxe(name, season, episode) or _matches_standalone_episode(name, season, episode)
+            for name in excluded
+        ):
+            return {"member": None, "decision": "reject"}
+        if any(_member_has_episode_or_conflicting_season(name, season) for name in eligible):
+            return {"member": None, "decision": "reject"}
     if len(eligible) == 1:
         return {"member": eligible[0], "decision": "pin"}
     if excluded:

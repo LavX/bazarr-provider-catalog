@@ -487,6 +487,54 @@ class AnimeSubInfoSearchTests(unittest.TestCase):
         self.assertEqual([r["provider_payload"]["subtitle_id"] for r in matched], ["80005", "80099"])
         self.assertEqual([r["provider_payload"]["episode"] for r in matched], [5, 5])
 
+    def test_episode_pack_without_api_episode_matches_requested_episode_and_retains_payload(self):
+        provider = self.mod.AnimeSubInfoProvider()
+        pack_response = json.dumps(
+            {
+                "data": [
+                    {
+                        "id": 88001,
+                        "title": "Some Anime",
+                        "episode": None,
+                        "is_special": False,
+                        "author": "fansub",
+                        "is_ai": False,
+                        "download_url": "https://animesub.info/api/v1/subtitles/88001/download",
+                        "files": [
+                            {"filename": "Some.Anime.S01E01.ass", "format": "ass", "size": 2000},
+                            {"filename": "Some.Anime.S01E02.ass", "format": "ass", "size": 2100},
+                        ],
+                    }
+                ]
+            }
+        ).encode("utf-8")
+        provider._http_get = lambda url, **_k: pack_response
+
+        results_ep2 = provider.search(
+            {"kind": "episode", "series": "Some Anime", "season": 1, "episode": 2},
+            [{"alpha3": "pol", "alpha2": "pl"}],
+            {"request_delay_ms": 0},
+        )
+        self.assertEqual(len(results_ep2), 1)
+        self.assertEqual(results_ep2[0]["provider_payload"]["subtitle_id"], "88001")
+        self.assertEqual(results_ep2[0]["provider_payload"]["season"], 1)
+        self.assertEqual(results_ep2[0]["provider_payload"]["episode"], 2)
+        self.assertIn("episode", results_ep2[0]["matches"])
+
+        selected = self.mod.select_subtitle_file(
+            ["Some.Anime.S01E01.ass", "Some.Anime.S01E02.ass"],
+            results_ep2[0]["provider_payload"],
+        )
+        self.assertEqual(selected, "Some.Anime.S01E02.ass")
+
+        # Pack containing only S01E01 and S01E02 is still rejected when requesting S01E05.
+        results_ep5 = provider.search(
+            {"kind": "episode", "series": "Some Anime", "season": 1, "episode": 5},
+            [{"alpha3": "pol", "alpha2": "pl"}],
+            {"request_delay_ms": 0},
+        )
+        self.assertEqual(results_ep5, [])
+
 
 class AnimeSubInfoDownloadTests(unittest.TestCase):
     def setUp(self):
