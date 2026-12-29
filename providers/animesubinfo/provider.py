@@ -44,6 +44,14 @@ _SEASON_RE = re.compile(r"\b(?:season|s)\s*0*(\d{1,2})\b|\b(\d{1,2})(?:nd|rd|th)
 _SEASON_EPISODE_FILE_RE = re.compile(r"(?<![a-z0-9])s\d{1,2}\s*e0*(\d{1,3})(?!\d)", re.I)
 _EPISODE_FILE_RE = re.compile(r"\b(?:ep|episode)\s*0*(\d{1,4})\b", re.I)
 _EPISODE_X_FILE_RE = re.compile(r"(?<![a-z0-9])\d{1,2}x0*(\d{1,3})(?!\d)", re.I)
+_SEASON_EPISODE_TAG_RE = re.compile(
+    r"(?<![a-z0-9])(?:s(?P<s>\d{1,2})[\s._-]{0,2}e(?P<e>\d{1,3})|(?P<xs>\d{1,2})x(?P<xe>\d{1,3}))(?!\d)",
+    re.I,
+)
+_SPECIAL_EPISODE_RE = re.compile(
+    r"(?<![a-z0-9])(?:ova|oad|ona|special|sp)[\s._-]{0,2}(\d{1,3})(?![a-z0-9])",
+    re.I,
+)
 
 
 def _validate_animesub_url(url):
@@ -217,16 +225,18 @@ def derive_matches(video, row):
             matches.append("series")
         elif any(alt and any(alt in text or text in alt for text in normalized_texts) for alt in alternatives):
             matches.append("series")
-        season, episode = parse_episode_info(row)
+        seasons, episodes = _row_seasons_and_episodes(row)
         wanted_season = _int_or_none(video.get("season"))
-        if wanted_season is not None and (season == wanted_season or (wanted_season == 1 and season is None)):
+        if wanted_season is not None and (
+            wanted_season in seasons or (wanted_season == 1 and not seasons)
+        ):
             matches.append("season")
         wanted_episodes = {
             num
             for num in (_int_or_none(video.get("episode")), _int_or_none(video.get("absolute_episode")))
             if num is not None
         }
-        if episode is not None and episode in wanted_episodes:
+        if episodes & wanted_episodes:
             matches.append("episode")
         wanted_group = _normalize(video.get("release_group"))
         if wanted_group and any(
@@ -251,21 +261,59 @@ def derive_matches(video, row):
     return _dedupe(matches)
 
 
-def parse_episode_info(row):
+def _parse_text_episode_info(text, is_special=False):
+    if not text:
+        return None, None
     season = None
-    episode = _int_or_none(row.get("episode"))
-    for text in (row.get("title"), *(row.get("filenames") or ())):
-        if not text:
-            continue
-        if episode is None:
-            match = _EPISODE_RE.search(text)
-            if match:
-                episode = int(match.group(1))
-        if season is None:
-            match = _SEASON_RE.search(text)
-            if match:
-                season = int(match.group(1) or match.group(2))
+    episode = None
+    tag_match = _SEASON_EPISODE_TAG_RE.search(text)
+    if tag_match:
+        season = int(tag_match.group("s") or tag_match.group("xs"))
+        episode = int(tag_match.group("e") or tag_match.group("xe"))
+    if episode is None:
+        match = _EPISODE_RE.search(text) or (_SPECIAL_EPISODE_RE.search(text) if is_special else None)
+        if match:
+            episode = int(match.group(1))
+    if season is None:
+        match = _SEASON_RE.search(text)
+        if match:
+            season = int(match.group(1) or match.group(2))
     return season, episode
+
+
+def _row_seasons_and_episodes(row):
+    seasons = set()
+    episodes = set()
+    row_episode = _int_or_none(row.get("episode"))
+    if row_episode is not None:
+        episodes.add(row_episode)
+    is_special = bool(row.get("is_special"))
+    for text in (row.get("title"), *(row.get("filenames") or ())):
+        parsed_season, parsed_episode = _parse_text_episode_info(text, is_special=is_special)
+        if parsed_season is not None:
+            seasons.add(parsed_season)
+        if row_episode is None and parsed_episode is not None:
+            episodes.add(parsed_episode)
+    return seasons, episodes
+
+
+def parse_episode_info(row):
+    seasons, episodes = _row_seasons_and_episodes(row)
+    season = next(iter(seasons)) if len(seasons) == 1 else None
+    row_episode = _int_or_none(row.get("episode"))
+    if row_episode is not None:
+        episode = row_episode
+    else:
+        episode = next(iter(episodes)) if len(episodes) == 1 else None
+    return season, episode
+
+
+def _special_row_matches(row, seasons, episodes, wanted_episodes):
+    if seasons and 0 not in seasons:
+        return False
+    if wanted_episodes and episodes:
+        return bool(episodes & wanted_episodes)
+    return bool(row.get("is_special"))
 
 
 def _row_matches_video_scope(video, row):
@@ -276,27 +324,26 @@ def _row_matches_video_scope(video, row):
     if kind != "episode":
         return False
     wanted_season = _int_or_none(video.get("season"))
-    if wanted_season == 0:
-        return bool(row.get("is_special")) or row_episode == _int_or_none(video.get("episode"))
-    if row.get("is_special") and row_episode is None:
-        return False
-    row_season, parsed_episode = parse_episode_info(row)
-    effective_episode = row_episode if row_episode is not None else parsed_episode
+    seasons, episodes = _row_seasons_and_episodes(row)
     abs_episode = _int_or_none(video.get("absolute_episode"))
-    if (
-        wanted_season is not None
-        and row_season is not None
-        and row_season != wanted_season
-        and (abs_episode is None or effective_episode != abs_episode)
-    ):
-        return False
     wanted_episodes = {
         num
         for num in (abs_episode, _int_or_none(video.get("episode")))
         if num is not None
     }
-    if wanted_episodes and effective_episode is not None:
-        return effective_episode in wanted_episodes
+    if wanted_season == 0:
+        return _special_row_matches(row, seasons, episodes, wanted_episodes)
+    if row.get("is_special") and row_episode is None:
+        return False
+    if (
+        wanted_season is not None
+        and seasons
+        and wanted_season not in seasons
+        and (abs_episode is None or abs_episode not in episodes)
+    ):
+        return False
+    if wanted_episodes and episodes:
+        return bool(episodes & wanted_episodes)
     return True
 
 
@@ -391,9 +438,15 @@ class AnimeSubInfoProvider:
         if episode is not None:
             payload["episode"] = episode
         elif (video or {}).get("kind") == "episode":
+            _seasons, row_episodes = _row_seasons_and_episodes(row)
             req_ep = _int_or_none(video.get("episode"))
-            if req_ep is not None:
+            abs_ep = _int_or_none(video.get("absolute_episode"))
+            if abs_ep is not None and abs_ep in row_episodes and req_ep not in row_episodes:
+                payload["episode"] = abs_ep
+            elif req_ep is not None:
                 payload["episode"] = req_ep
+            elif abs_ep is not None:
+                payload["episode"] = abs_ep
         return {
             "provider": PROVIDER_ID,
             "id": f"animesubinfo-{row['subtitle_id']}-pol",

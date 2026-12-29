@@ -882,8 +882,14 @@ def _member_basename(name):
 
 
 def _is_subtitle_member(name):
-    base = _member_basename(name)
-    if not base or base.startswith("."):
+    normalized = str(name or "").replace("\\", "/")
+    if not normalized or normalized.endswith("/"):
+        return False
+    parts = [part for part in normalized.split("/") if part]
+    if not parts or any(part == "__MACOSX" for part in parts):
+        return False
+    base = parts[-1]
+    if base.startswith("."):
         return False
     return os.path.splitext(base)[1].lower() in SUBTITLE_EXTENSIONS
 
@@ -892,6 +898,14 @@ _FORCED_MEMBER_TOKENS = frozenset({"forced", "forcedsub", "forcedsubs"})
 _ASS_SECTION_HEADERS = (b"[script info]", b"[v4 styles]", b"[v4+ styles]")
 _MULTIPART_TOKEN_RE = re.compile(
     r"(?<![a-z0-9])(?P<kind>cd|disc|disk|part)[\s._-]{0,3}(?P<num>\d{1,2})(?![a-z0-9])",
+    re.I,
+)
+_EPISODE_KEYWORD_RE = re.compile(
+    r"(?<![a-z0-9])(?:episode|ep|e)[\s._-]{0,2}(\d{1,3})(?![a-z0-9])",
+    re.I,
+)
+_SEASON_ONLY_RE = re.compile(
+    r"(?<![a-z0-9])(?:season[\s._-]{0,2}|s)(\d{1,2})(?![a-z0-9])",
     re.I,
 )
 
@@ -906,6 +920,82 @@ def _is_forced_member(name):
         for segment in segments
         for token in _NON_ALNUM_RE.split(segment.lower())
     )
+
+
+def _partition_forced_members(names):
+    eligible = []
+    excluded = []
+    for name in names:
+        if _is_forced_member(name):
+            excluded.append(name)
+        else:
+            eligible.append(name)
+    return eligible, excluded
+
+
+def _standalone_episode_number(name):
+    match = _EPISODE_KEYWORD_RE.search(_member_basename(name))
+    return int(match.group(1)) if match else None
+
+
+def _explicit_season(name):
+    tup = _episode_tuple(_member_basename(name))
+    if tup is not None:
+        return tup[0]
+    normalized = str(name or "").replace("\\", "/")
+    match = _SEASON_ONLY_RE.search(normalized)
+    return int(match.group(1)) if match else None
+
+
+def _matches_sxe(name, season, episode):
+    tup = _episode_tuple(_member_basename(name))
+    if tup is None:
+        return False
+    if season is not None:
+        return tup == (season, episode)
+    return tup[1] == episode
+
+
+def _matches_standalone_episode(name, season, episode):
+    if _episode_tuple(_member_basename(name)) is not None:
+        return False
+    member_season = _explicit_season(name)
+    if season is not None and member_season is not None and member_season != season:
+        return False
+    return _standalone_episode_number(name) == episode
+
+
+def _member_has_episode_or_conflicting_season(name, season):
+    if _episode_tuple(_member_basename(name)) is not None:
+        return True
+    if _standalone_episode_number(name) is not None:
+        return True
+    member_season = _explicit_season(name)
+    return season is not None and member_season is not None and member_season != season
+
+
+def _select_episode_archive_member(eligible, excluded, payload):
+    season = _non_negative_int(payload.get("season"))
+    episode = _non_negative_int(payload.get("episode"))
+    if episode is not None:
+        matched = [name for name in eligible if _matches_sxe(name, season, episode)]
+        if matched:
+            return {"member": _select_release_member(matched, payload), "decision": "pin"}
+        alt_matched = [name for name in eligible if _matches_standalone_episode(name, season, episode)]
+        if alt_matched:
+            return {"member": _select_release_member(alt_matched, payload), "decision": "pin"}
+        if any(
+            _matches_sxe(name, season, episode) or _matches_standalone_episode(name, season, episode)
+            for name in excluded
+        ):
+            return {"member": None, "decision": "reject"}
+        if any(_member_has_episode_or_conflicting_season(name, season) for name in eligible):
+            return {"member": None, "decision": "reject"}
+    if len(eligible) == 1:
+        return {"member": eligible[0], "decision": "pin"}
+    if excluded:
+        return {"member": None, "decision": "reject"}
+    return {"member": None, "decision": "defer"}
 
 
 def _multipart_signature(name):
@@ -1217,6 +1307,7 @@ class BayflixProvider:
             archive = {
                 "archive_b64": base64.b64encode(body).decode("ascii"),
                 "archive_sha256": hashlib.sha256(body).hexdigest(),
+                "select_member": True,
             }
             if payload.get("kind") == "episode":
                 season = _non_negative_int(payload.get("season"))
@@ -1225,8 +1316,6 @@ class BayflixProvider:
                     archive["season"] = season
                 if episode is not None:
                     archive["episode"] = episode
-            else:
-                archive["first_subtitle"] = True
             return archive
 
         subtitle_format = _detect_direct_subtitle_format(body)
@@ -1242,6 +1331,26 @@ class BayflixProvider:
 
         raise ValueError(f"Bayflix download {url} is not a supported archive or subtitle")
 
+    def select_archive_member(self, provider_payload, language, members, config):
+        """Select a non-forced member for host-listed RAR and 7z archives."""
+        del language, config
+        payload = dict(provider_payload or {})
+        names = [
+            name
+            for name in (members or [])
+            if isinstance(name, str) and _is_subtitle_member(name)
+        ]
+        eligible, excluded = _partition_forced_members(names)
+        if not eligible:
+            return {"member": None, "decision": "reject"}
+        if payload.get("kind") == "episode":
+            return _select_episode_archive_member(eligible, excluded, payload)
+        try:
+            member = _select_movie_zip_member(eligible, payload, payload.get("download_url") or "")
+        except ValueError:
+            return {"member": None, "decision": "reject"}
+        return {"member": member, "decision": "pin"}
+
     def _build_zip_archive_payload(self, body, url, payload):
         with zipfile.ZipFile(io.BytesIO(body)) as bundle:
             member_names = bundle.namelist()
@@ -1251,13 +1360,7 @@ class BayflixProvider:
             if not names:
                 raise ValueError(f"Bayflix download {url} carries no subtitle member")
 
-            eligible = []
-            excluded = []
-            for name in names:
-                if _is_forced_member(name):
-                    excluded.append(name)
-                else:
-                    eligible.append(name)
+            eligible, excluded = _partition_forced_members(names)
             if not eligible:
                 raise ValueError(f"Bayflix download {url} carries no non-forced subtitle member")
 
