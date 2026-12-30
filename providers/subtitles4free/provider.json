@@ -1,0 +1,132 @@
+{
+  "api_version": "bazarr.provider-hub.v1",
+  "bundle_sha256": "fb35d8f71b2bb221da80ba8f66d0a8ce1e486fb099b9f30193d9dae92d66e319",
+  "config_schema": {
+    "additionalProperties": false,
+    "properties": {
+      "request_delay_ms": {
+        "default": 0,
+        "description": "Optional politeness delay between HTTP calls to subtitles4free.net.",
+        "maximum": 5000,
+        "minimum": 0,
+        "title": "Delay between requests (ms)",
+        "type": "integer"
+      }
+    },
+    "type": "object"
+  },
+  "dependencies": {
+    "requirements": [
+      {
+        "hashes": [
+          "sha256:877285e6adab3d6b0f9b295d954d121fc21a0305be8526038218e8f08be76df6"
+        ],
+        "name": "ua-generator",
+        "version": "2.1.6"
+      }
+    ]
+  },
+  "description": "Scrapes subtitles4free.net movie and TV episode subtitles across 75+ languages by IMDb ID or title search. No login or API key required.",
+  "entry_class": "Subtitles4FreeProvider",
+  "entry_module": "provider",
+  "files": {
+    "provider.py": "9ad9df84014735040bb601a368bdfc85a19209c51f8ed645e9d4fe5968b547ae"
+  },
+  "languages": [
+    "abk",
+    "ara",
+    "asm",
+    "bel",
+    "ben",
+    "bos",
+    "bul",
+    "cat",
+    "ces",
+    "cym",
+    "dan",
+    "deu",
+    "ell",
+    "eng",
+    "epo",
+    "est",
+    "eus",
+    "fas",
+    "fin",
+    "fra",
+    "gla",
+    "gle",
+    "glg",
+    "heb",
+    "hin",
+    "hrv",
+    "hun",
+    "hye",
+    "ind",
+    "isl",
+    "ita",
+    "jpn",
+    "kal",
+    "kan",
+    "kat",
+    "kaz",
+    "khm",
+    "kor",
+    "kur",
+    "lav",
+    "lit",
+    "ltz",
+    "mal",
+    "mkd",
+    "mon",
+    "msa",
+    "mya",
+    "nld",
+    "nor",
+    "oci",
+    "pol",
+    "por",
+    "por-BR",
+    "ron",
+    "rus",
+    "sin",
+    "slk",
+    "slv",
+    "snd",
+    "som",
+    "spa",
+    "spa-MX",
+    "sqi",
+    "srp",
+    "sun",
+    "swe",
+    "tam",
+    "tat",
+    "tel",
+    "tgl",
+    "tha",
+    "tur",
+    "ukr",
+    "urd",
+    "vie",
+    "zho",
+    "zho-TW"
+  ],
+  "name": "Subtitles4Free",
+  "provider_id": "subtitles4free",
+  "schema_version": 1,
+  "secret_fields": [],
+  "source": {
+    "catalog_url": "https://github.com/LavX/bazarr-provider-catalog/blob/main/catalog.json",
+    "commit": "0000000000000000000000000000000000000000",
+    "path": "providers/subtitles4free",
+    "ref": "main",
+    "repo": "LavX/bazarr-provider-catalog",
+    "trusted": true,
+    "type": "github"
+  },
+  "supported_media": [
+    "movie",
+    "episode"
+  ],
+  "version": "0.1.0"
+}
