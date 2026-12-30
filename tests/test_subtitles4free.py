@@ -328,6 +328,15 @@ class Subtitles4FreeSearchAndDownloadTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.mod.extract_download(ep_zip, {"season": 1, "episode": 9})
 
+        # Sole unmarked subtitle in an episode archive is allowed, while an explicitly
+        # conflicting sole episode subtitle is still rejected.
+        unmarked_zip = _zip_with({"English.srt": SRT_BODY})
+        unmarked_res = self.mod.extract_download(unmarked_zip, {"season": 1, "episode": 1})
+        self.assertEqual(unmarked_res["member"], "English.srt")
+        wrong_sole_zip = _zip_with({"Show.S01E02.srt": SRT_BODY})
+        with self.assertRaises(ValueError):
+            self.mod.extract_download(wrong_sole_zip, {"season": 1, "episode": 1})
+
         # RAR passthrough preserves episode hint
         rar_bytes = b"Rar!\x1a\x07\x01\x00payload"
         rar_res = self.mod.extract_download(rar_bytes, {"episode": 3})

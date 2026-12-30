@@ -259,6 +259,32 @@ class ZoomLkTests(unittest.TestCase):
             )
         self.assertEqual(dl["member"], "Show.S01E01.srt")
 
+    def test_direct_non_srt_subtitle_link_preserves_format(self):
+        provider = self.mod.ZoomLkProvider()
+        ass_body = b"[Script Info]\nTitle: Test\n[Events]\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Hi\n"
+        posts = [
+            {
+                "id": 999,
+                "link": "https://zoom.lk/dunkirk-2017-sinhala-subtitles/",
+                "title": {"rendered": "Dunkirk (2017) Sinhala Subtitles"},
+                "content": {
+                    "rendered": '<p>https://www.imdb.com/title/tt5013056/</p>'
+                    '<a href="https://zoom.lk/wp-content/uploads/dunkirk.ass">Download</a>'
+                },
+            }
+        ]
+        with mock.patch.object(provider, "_http_get", return_value=json.dumps(posts).encode("utf-8")):
+            results = provider.search(
+                {"kind": "movie", "title": "Dunkirk", "year": 2017, "imdb_id": "tt5013056"},
+                [{"alpha3": "sin"}],
+                {},
+            )
+        self.assertEqual(len(results), 1)
+        self.assertTrue(results[0]["filename"].endswith(".ass"))
+        with mock.patch.object(provider, "_http_get", return_value=ass_body):
+            dl = provider.download(results[0]["provider_payload"], {"alpha3": "sin"}, {})
+        self.assertEqual(dl["format"], "ass")
+
 
 if __name__ == "__main__":
     unittest.main()

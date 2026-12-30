@@ -358,6 +358,34 @@ class LegendeiTests(unittest.TestCase):
             )
         self.assertEqual(dl["member"], "Show.S01E01.srt")
 
+    def test_direct_non_srt_subtitle_link_preserves_format(self):
+        provider = self.mod.LegendeiProvider()
+        vtt_body = b"WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nOi\n"
+        posts = [
+            {
+                "id": 777,
+                "slug": "inception-2010",
+                "link": "https://legendei.net/inception-2010/",
+                "title": {"rendered": "Inception (2010)"},
+                "content": {
+                    "rendered": '<p>Legenda do filme Inception (2010)</p>'
+                    '<a href="https://legendei.net/wp-content/uploads/inception.vtt">Download</a>'
+                },
+                "categories": [3],
+            }
+        ]
+        with mock.patch.object(provider, "_http_get", return_value=json.dumps(posts).encode("utf-8")):
+            results = provider.search(
+                {"kind": "movie", "title": "Inception", "year": 2010},
+                [{"alpha3": "por", "country_alpha2": "BR"}],
+                {},
+            )
+        self.assertEqual(len(results), 1)
+        self.assertTrue(results[0]["filename"].endswith(".vtt"))
+        with mock.patch.object(provider, "_http_get", return_value=vtt_body):
+            dl = provider.download(results[0]["provider_payload"], {"alpha3": "por", "country_alpha2": "BR"}, {})
+        self.assertEqual(dl["format"], "vtt")
+
 
 if __name__ == "__main__":
     unittest.main()

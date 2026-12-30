@@ -641,6 +641,17 @@ class SubkadeProvider:
         return _download_payload(body, payload)
 
 
+def _detect_subtitle_format(body):
+    sample = (body or b"")[:2048].lstrip(b"\xef\xbb\xbf").lstrip().lower()
+    if sample.startswith(b"webvtt"):
+        return "vtt"
+    if sample.startswith(b"[script info]") or b"\n[script info]" in sample:
+        return "ass"
+    if re.match(rb"^\{\d+\}\{\d+\}", sample):
+        return "sub"
+    return None
+
+
 def _download_payload(body, payload):
     payload = payload or {}
     if not body or not body.strip():
@@ -660,7 +671,13 @@ def _download_payload(body, payload):
         else:
             archive["episode"] = payload.get("episode")
         return archive
-    ext = _subtitle_extension(payload.get("filename")) or "srt"
+    url_path = urllib.parse.urlsplit(payload.get("download_url") or "").path
+    ext = (
+        _subtitle_extension(payload.get("filename"))
+        or _subtitle_extension(url_path)
+        or _detect_subtitle_format(body)
+        or "srt"
+    )
     return _content_payload(_normalize_line_endings(body), ext)
 
 

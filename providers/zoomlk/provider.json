@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "159d6a457f3d5c73944af8e235ca5666896b8ef0ad471d84fe59c7187041ae9b",
+  "bundle_sha256": "fbc911a349cd3db0112fb56ac545804be6d738b1a237f81cd4453d8be37c4c8b",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -22,7 +22,7 @@
   "entry_class": "ZoomLkProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "811248fde0ee26546255a5d0656eaaab384fd67503cb930cc8a5ff3456fe5f16"
+    "provider.py": "d4bf63579fec05dfe8c4177ddba32c57e07111f584455f203cdba71c035b97e4"
   },
   "languages": [
     "sin"

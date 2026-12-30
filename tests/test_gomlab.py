@@ -312,6 +312,20 @@ class GomLabHardeningTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             provider.download({"intseq": "1", "forced": False}, {"alpha3": "eng"}, {})
 
+    def test_convert_sami_splits_multiple_language_paragraphs_under_same_sync(self):
+        multilingual_sami = (
+            b"<SAMI><BODY>"
+            b"<SYNC Start=1000><P Class=KRCC>Korean line<P Class=ENCC>English line"
+            b"<SYNC Start=3000><P Class=KRCC>&nbsp;<P Class=ENCC>&nbsp;"
+            b"</BODY></SAMI>"
+        )
+        en_srt = self.mod.convert_sami_to_srt(multilingual_sami, preferred_alpha3="eng").decode("utf-8")
+        kr_srt = self.mod.convert_sami_to_srt(multilingual_sami, preferred_alpha3="kor").decode("utf-8")
+        self.assertIn("English line", en_srt)
+        self.assertNotIn("Korean line", en_srt)
+        self.assertIn("Korean line", kr_srt)
+        self.assertNotIn("English line", kr_srt)
+
 
 if __name__ == "__main__":
     unittest.main()

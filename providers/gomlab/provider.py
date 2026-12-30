@@ -183,14 +183,17 @@ def convert_sami_to_srt(raw_bytes, preferred_alpha3=None):
     for index, (_, seg_start, start_ms) in enumerate(sync_tokens):
         seg_end = sync_tokens[index + 1][0] if index + 1 < len(sync_tokens) else len(text)
         segment = text[seg_start:seg_end]
-        cls_name = ""
-        p_open = _P_OPEN_RE.search(segment)
-        if p_open:
-            cls_match = _CLASS_ATTR_RE.search(p_open.group("attrs"))
-            if cls_match:
-                cls_name = cls_match.group("cls").upper()
-        cue_text = _clean_sami_segment(segment)
-        raw_cues.append((start_ms, cls_name, cue_text))
+        p_matches = list(_P_OPEN_RE.finditer(segment))
+        if p_matches:
+            for p_idx, p_open in enumerate(p_matches):
+                p_body_end = p_matches[p_idx + 1].start() if p_idx + 1 < len(p_matches) else len(segment)
+                cls_match = _CLASS_ATTR_RE.search(p_open.group("attrs"))
+                cls_name = cls_match.group("cls").upper() if cls_match else ""
+                cue_text = _clean_sami_segment(segment[p_open.end():p_body_end])
+                raw_cues.append((start_ms, cls_name, cue_text))
+        else:
+            cue_text = _clean_sami_segment(segment)
+            raw_cues.append((start_ms, "", cue_text))
 
     selected_cues = _select_sami_track(raw_cues, preferred_alpha3)
     srt_entries = []

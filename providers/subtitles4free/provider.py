@@ -451,11 +451,14 @@ def select_subtitle_file(names, payload=None):
     episode = _coerce_int(payload.get("episode"))
     if season is not None and episode is not None:
         ep_matches = [name for name in candidates if _matches_season_episode(name, season, episode)]
-        if not ep_matches:
+        if ep_matches:
+            candidates = ep_matches
+        elif len(candidates) == 1 and not _has_any_season_episode(candidates[0]):
+            return candidates[0]
+        else:
             raise ValueError(
                 f"subtitles4free archive contains no subtitle matching S{season:02d}E{episode:02d}"
             )
-        candidates = ep_matches
 
     def score(name):
         value = 0
@@ -470,6 +473,14 @@ def select_subtitle_file(names, payload=None):
         return value
 
     return max(candidates, key=score)
+
+
+def _has_any_season_episode(name):
+    text = (name or "").lower()
+    return bool(
+        re.search(r"(?<![a-z0-9])s\d{1,3}e\d{1,3}(?![a-z0-9])", text)
+        or re.search(r"(?<![a-z0-9])\d{1,3}x\d{1,3}(?![a-z0-9])", text)
+    )
 
 
 def _matches_season_episode(name, season, episode):
