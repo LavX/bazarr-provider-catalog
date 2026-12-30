@@ -163,7 +163,7 @@ class SubsUnacsParserTests(unittest.TestCase):
 
         self.assertEqual(rows[0]["title"], "Dune")
         self.assertEqual(rows[0]["year"], 2021)
-        self.assertEqual(rows[0]["download_url"], "https://subsunacs.net/subtitles/Dune-144478/!")
+        self.assertEqual(rows[0]["download_url"], "https://subsunacs.net/subtitles/Dune-144478/")
         self.assertEqual(rows[0]["num_cds"], 1)
         self.assertEqual(rows[0]["fps"], 23.976)
         self.assertEqual(rows[0]["rating"], None)
@@ -190,7 +190,7 @@ class SubsUnacsProviderTests(unittest.TestCase):
     def setUp(self):
         self.mod = _load_provider_module()
 
-    def test_search_movie_posts_expected_payload_and_returns_detail_entries(self):
+    def test_search_movie_posts_expected_payload_and_returns_direct_archive_candidate(self):
         provider = self.mod.SubsUnacsProvider()
         calls = []
 
@@ -199,13 +199,12 @@ class SubsUnacsProviderTests(unittest.TestCase):
             calls.append((url, data))
             return SEARCH_DUNE_EN
 
-        def get_stub(url, timeout=10, referer=None):
+        def fail_get(url, timeout=10, referer=None):
             del timeout, referer
-            self.assertEqual(url, "https://subsunacs.net/subtitles/Dune-144478/!")
-            return DETAIL_DUNE
+            raise AssertionError(f"search() must not fetch {url}")
 
         provider._http_post = post_stub
-        provider._http_get = get_stub
+        provider._http_get = fail_get
 
         results = provider.search(
             {
@@ -226,18 +225,23 @@ class SubsUnacsProviderTests(unittest.TestCase):
         self.assertEqual(calls[0][1]["m"], "Dune")
         self.assertEqual(calls[0][1]["l"], 1)
         self.assertEqual(calls[0][1]["y"], 2021)
+        self.assertEqual(len(results), 1)
         self.assertEqual(results[0]["language"]["alpha3"], "eng")
-        self.assertEqual(results[0]["filename"], "Dune.2021.1080p.WEBRip.DD5.1.x264-SHITBOX.srt")
+        self.assertEqual(results[0]["filename"], "Dune")
         self.assertIn("title", results[0]["matches"])
+        self.assertIn("year", results[0]["matches"])
         self.assertIn("release_group", results[0]["matches"])
-        self.assertEqual(results[0]["provider_payload"]["entry_url"], "https://subsunacs.net/getentry.php?id=144478&ei=0")
+        self.assertIn("source", results[0]["matches"])
+        self.assertIn("resolution", results[0]["matches"])
+        self.assertEqual(results[0]["provider_payload"]["download_url"], "https://subsunacs.net/subtitles/Dune-144478/")
+        self.assertIsNone(results[0]["provider_payload"]["entry_url"])
 
-    def test_search_episode_formats_query_and_filters_detail_entries_by_episode(self):
+    def test_search_episode_formats_query_and_returns_direct_archive_candidate(self):
         provider = self.mod.SubsUnacsProvider()
         calls = []
 
         provider._http_post = lambda url, data, timeout=10, referer=None: calls.append(data) or SEARCH_GOT_BG
-        provider._http_get = lambda url, timeout=10, referer=None: DETAIL_GOT
+        provider._http_get = lambda url, timeout=10, referer=None: (_ for _ in ()).throw(AssertionError(url))
 
         results = provider.search(
             {
@@ -256,8 +260,14 @@ class SubsUnacsProviderTests(unittest.TestCase):
         self.assertEqual(calls[0]["m"], "Game of Thrones 01 01")
         self.assertEqual(calls[0]["l"], 0)
         self.assertEqual(len(results), 1)
-        self.assertEqual(results[0]["filename"], "game.of.thrones.s01e01.hdtv.xvid-fever.srt")
+        self.assertEqual(results[0]["filename"], "Game Of Thrones S01E01")
+        self.assertIn("series", results[0]["matches"])
+        self.assertIn("season", results[0]["matches"])
         self.assertIn("episode", results[0]["matches"])
+        self.assertIn("release_group", results[0]["matches"])
+        self.assertEqual(results[0]["provider_payload"]["download_url"], "https://subsunacs.net/subtitles/Game_Of_Thrones_01x01-70362/")
+        self.assertEqual(results[0]["provider_payload"]["season"], 1)
+        self.assertEqual(results[0]["provider_payload"]["episode"], 1)
 
     def test_search_applies_legacy_movie_title_aliases(self):
         provider = self.mod.SubsUnacsProvider()
@@ -300,10 +310,9 @@ class SubsUnacsProviderTests(unittest.TestCase):
 
         self.assertEqual(results, [])
 
-    def test_search_preserves_requested_language_variants_when_deduping(self):
+    def test_search_does_not_mislabel_unmarked_row_as_forced_variant(self):
         provider = self.mod.SubsUnacsProvider()
         provider._http_post = lambda url, data, timeout=10, referer=None: SEARCH_DUNE_EN
-        provider._http_get = lambda url, timeout=10, referer=None: DETAIL_DUNE
 
         results = provider.search(
             {"kind": "movie", "title": "Dune", "year": 2021},
@@ -314,12 +323,9 @@ class SubsUnacsProviderTests(unittest.TestCase):
             {},
         )
 
-        self.assertEqual(len(results), 2)
-        self.assertEqual({item["language"]["forced"] for item in results}, {False, True})
-        self.assertEqual(len({item["id"] for item in results}), 2)
-        by_forced = {item["language"]["forced"]: item["filename"] for item in results}
-        self.assertEqual(by_forced[False], "Dune.2021.1080p.WEBRip.DD5.1.x264-SHITBOX.srt")
-        self.assertEqual(by_forced[True], "Dune.2021.1080p.WEBRip.DD5.1.x264-SHITBOX_FORCED.srt")
+        self.assertEqual(len(results), 1)
+        self.assertFalse(results[0]["language"]["forced"])
+        self.assertEqual(results[0]["filename"], "Dune")
 
     def test_download_fetches_direct_entry_and_normalizes_line_endings(self):
         provider = self.mod.SubsUnacsProvider()
@@ -339,11 +345,47 @@ class SubsUnacsProviderTests(unittest.TestCase):
         self.assertEqual(content["content_sha256"], hashlib.sha256(data).hexdigest())
         self.assertEqual(content["format"], "srt")
 
+    def test_download_resolves_html_detail_page_entries(self):
+        provider = self.mod.SubsUnacsProvider()
+        seen_urls = []
+
+        def get_stub(url, timeout=10, referer=None):
+            del timeout, referer
+            seen_urls.append(url)
+            if "getentry.php" in url:
+                return b"1\r\n00:00:01,000 --> 00:00:02,000\r\nHello\r\n"
+            return DETAIL_DUNE
+
+        provider._http_get = get_stub
+        content = provider.download(
+            {
+                "download_url": "https://subsunacs.net/subtitles/Dune-144478/",
+                "filename": "Dune.2021.1080p.WEBRip.DD5.1.x264-SHITBOX.srt",
+            },
+            {"alpha3": "eng", "alpha2": "en"},
+            {},
+        )
+
+        self.assertEqual(
+            seen_urls,
+            [
+                "https://subsunacs.net/subtitles/Dune-144478/",
+                "https://subsunacs.net/getentry.php?id=144478&ei=0",
+            ],
+        )
+        self.assertEqual(base64.b64decode(content["content_b64"]), b"1\n00:00:01,000 --> 00:00:02,000\nHello\n")
+
     def test_search_keeps_generic_resolution_file_for_other_episodes(self):
         # Without the fix, "720p" is parsed as S07E20 and the file is dropped for S01E05.
+        self.assertTrue(
+            self.mod._file_matches_video(
+                "Some.Show.720p.HDTV.x264.srt",
+                {"kind": "episode", "series": "Some Show", "season": 1, "episode": 5},
+                "episode",
+            )
+        )
         provider = self.mod.SubsUnacsProvider()
         provider._http_post = lambda url, data, timeout=10, referer=None: SEARCH_SHOW_S01E05_BG
-        provider._http_get = lambda url, timeout=10, referer=None: DETAIL_GENERIC_RESOLUTION_FILE
 
         results = provider.search(
             {"kind": "episode", "series": "Some Show", "season": 1, "episode": 5},
@@ -352,21 +394,100 @@ class SubsUnacsProviderTests(unittest.TestCase):
         )
 
         self.assertEqual(len(results), 1)
-        self.assertEqual(results[0]["filename"], "Some.Show.720p.HDTV.x264.srt")
+        self.assertEqual(results[0]["filename"], "Some Show S01E05")
 
-    def test_search_does_not_label_forced_file_for_normal_request(self):
-        # Without the fix, a normal request returns the _FORCED file as forced: false.
+    def test_variant_does_not_label_forced_file_for_normal_request(self):
+        # A normal request must reject a _FORCED filename and accept a normal filename.
+        self.assertFalse(
+            self.mod._variant_matches_entry(
+                {"forced": False, "hi": False},
+                "Dune.2021.1080p.WEBRip.DD5.1.x264-SHITBOX_FORCED.srt",
+            )
+        )
+        self.assertTrue(
+            self.mod._variant_matches_entry(
+                {"forced": True, "hi": False},
+                "Dune.2021.1080p.WEBRip.DD5.1.x264-SHITBOX_FORCED.srt",
+            )
+        )
+
+    def test_search_raises_on_browser_verification_challenge(self):
         provider = self.mod.SubsUnacsProvider()
-        provider._http_post = lambda url, data, timeout=10, referer=None: SEARCH_DUNE_EN
-        provider._http_get = lambda url, timeout=10, referer=None: DETAIL_FORCED_ONLY
+        challenge = b"<!DOCTYPE html><html><head><title>Browser verification</title></head><body><script>fetch('/verify_bot.php')</script></body></html>"
+        provider._http_post = lambda url, data, timeout=10, referer=None: challenge
 
-        results = provider.search(
-            {"kind": "movie", "title": "Dune", "year": 2021},
-            [{"alpha3": "eng", "alpha2": "en", "forced": False, "hi": False}],
+        with self.assertRaisesRegex(RuntimeError, "browser verification"):
+            provider.search(
+                {"kind": "movie", "title": "Dune", "year": 2021},
+                [{"alpha3": "bul", "alpha2": "bg"}],
+                {},
+            )
+
+    def test_download_legacy_bang_url_falls_back_to_direct_archive_on_bot_challenge(self):
+        provider = self.mod.SubsUnacsProvider()
+        challenge = b"<!DOCTYPE html><html><head><title>Browser verification</title></head><body><script>fetch('/verify_bot.php')</script></body></html>"
+        archive = _zip_body({"Dune.2021.srt": "1\n00:00:01,000 --> 00:00:02,000\nHi\n"})
+        calls = []
+
+        def get_stub(url, timeout=10, referer=None):
+            del timeout, referer
+            calls.append(url)
+            if url.endswith("/!"):
+                return challenge
+            return archive
+
+        provider._http_get = get_stub
+        content = provider.download(
+            {"download_url": "https://subsunacs.net/subtitles/Dune-144478/!"},
+            {"alpha3": "bul", "alpha2": "bg"},
             {},
         )
 
-        self.assertEqual(results, [])
+        self.assertEqual(
+            calls,
+            [
+                "https://subsunacs.net/subtitles/Dune-144478/!",
+                "https://subsunacs.net/subtitles/Dune-144478/",
+            ],
+        )
+        self.assertEqual(base64.b64decode(content["archive_b64"]), archive)
+
+    def test_download_raises_on_browser_verification_challenge(self):
+        provider = self.mod.SubsUnacsProvider()
+        challenge = b"<!DOCTYPE html><html><head><title>Browser verification</title></head><body><script>fetch('/verify_bot.php')</script></body></html>"
+        provider._http_get = lambda url, timeout=10, referer=None: challenge
+
+        with self.assertRaisesRegex(ValueError, "browser verification"):
+            provider.download(
+                {"download_url": "https://subsunacs.net/subtitles/Dune-144478/"},
+                {"alpha3": "bul", "alpha2": "bg"},
+                {},
+            )
+
+    def test_search_season_pack_row_carries_requested_season_and_episode(self):
+        provider = self.mod.SubsUnacsProvider()
+        pack_html = b"""
+        <!doctype html><html><body><table>
+          <tr onmouseover="this.style.backgroundColor='#454545'">
+            <td class="tdMovie">
+              <a href="/subtitles/Some_Show_Season_1-90909/" class="tooltip" title="Some Show Season 1">Some Show</a>
+              <span class="smGray">&nbsp;(2015)</span>
+            </td>
+            <td>1</td><td>23.976</td><td>----</td><td>0</td><td>subs</td>
+          </tr>
+        </table></body></html>
+        """
+        provider._http_post = lambda url, data, timeout=10, referer=None: pack_html
+
+        results = provider.search(
+            {"kind": "episode", "series": "Some Show", "season": 1, "episode": 5},
+            [{"alpha3": "bul", "alpha2": "bg"}],
+            {},
+        )
+
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["provider_payload"]["season"], 1)
+        self.assertEqual(results[0]["provider_payload"]["episode"], 5)
 
     def test_search_emits_single_archive_candidate_for_zip_download(self):
         # Members are no longer listed in the worker. A zip download becomes one candidate
