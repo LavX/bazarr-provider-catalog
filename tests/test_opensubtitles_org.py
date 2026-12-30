@@ -2017,9 +2017,17 @@ class AnubisClearanceTests(unittest.TestCase):
         cookie = next(iter(session.cookies))
         self.assertEqual((cookie.domain, cookie.path), ("www.opensubtitles.org", "/"))
 
+    def test_suffixed_auth_cookie_confirms_clearance(self):
+        # Anubis can append a hash of its cookie settings to the cookie name.
+        name = "techaro.lol-anubis-auth-347ddb4a"
+        session = self._session(self._response(cookie_name=name))
+        result = self.mod.solve_anubis_challenge(session, self.original, self.original)
+        self.assertEqual(result, {name: "issued"})
+
     def test_verification_and_expired_auth_are_not_clearance(self):
         cases = (("PHPSESSID", False), ("techaro.lol-anubis-cookie-verification", False),
-                 ("techaro.lol-anubis-auth", True))
+                 ("techaro.lol-anubis-cookie-verification-347ddb4a", False),
+                 ("techaro.lol-anubis-auth", True), ("techaro.lol-anubis-auth-347ddb4a", True))
         for name, expired in cases:
             with self.subTest(name=name, expired=expired):
                 session = self._session(self._response(cookie_name=name, expired=expired))
