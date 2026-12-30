@@ -39,7 +39,7 @@ RETRY_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 DEFAULT_FLARESOLVERR_TIMEOUT_MS = 25000
 MAX_FLARESOLVERR_TIMEOUT_MS = 25000
 MAX_FLARESOLVERR_BYTES = 8 * 1024 * 1024
-ANUBIS_MAX_POW_DIFFICULTY = 8
+ANUBIS_MAX_DIFFICULTY_BITS = 24
 ANUBIS_MAX_POW_ITERATIONS = 5_000_000
 ANUBIS_MAX_DELAY_SECONDS = 30.0
 _HASH_RE = re.compile(r"^[0-9a-fA-F]{32,64}$")
@@ -680,20 +680,32 @@ def _extract_anubis_challenge(html_text):
     }
 
 
+def _leading_zero_bits(digest):
+    count = 0
+    for char in str(digest or ""):
+        value = int(char, 16)
+        if value == 0:
+            count += 4
+            continue
+        for bit in (3, 2, 1, 0):
+            if value & (1 << bit):
+                return count
+            count += 1
+    return count
+
+
 def _solve_pow(random_data, difficulty, deadline=None, max_iterations=ANUBIS_MAX_POW_ITERATIONS):
     if isinstance(difficulty, bool):
         return None, None
     try:
-        target = int(difficulty)
+        target_bits = int(difficulty)
     except (TypeError, ValueError):
-        target = 4
-    if target < 0 or target > ANUBIS_MAX_POW_DIFFICULTY:
+        target_bits = 4
+    if target_bits < 0 or target_bits > ANUBIS_MAX_DIFFICULTY_BITS:
         return None, None
-    # Difficulty is the number of leading zero hex digits Anubis wants.
-    prefix = "0" * target
     for nonce in range(max_iterations):
         digest = _hashlib.sha256(f"{random_data}{nonce}".encode("utf-8")).hexdigest()
-        if digest.startswith(prefix):
+        if _leading_zero_bits(digest) >= target_bits:
             return nonce, digest
         if deadline is not None and time.monotonic() >= deadline:
             return None, None
@@ -751,8 +763,9 @@ def solve_anubis_challenge(session, challenge_url, original_url, timeout=HTTP_TI
         if getattr(solved, "cookies", None):
             session.cookies.update(solved.cookies)
     else:
+        # Anubis counts difficulty in leading zero hex digits, four bits each.
         nonce, digest = _solve_pow(
-            challenge["randomData"], challenge["difficulty"], deadline=started + timeout
+            challenge["randomData"], challenge["difficulty"] * 4, deadline=started + timeout
         )
         if digest is None:
             return None

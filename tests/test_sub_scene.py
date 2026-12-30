@@ -870,12 +870,26 @@ class TestCloudflareHttp(unittest.TestCase):
         self.assertEqual(solved_calls[0][1], "https://sub-scene.com/search?query=Dune")
         self.assertEqual(solved_calls[0][2], "https://sub-scene.com/search?query=Dune")
 
-    def test_solve_pow_counts_difficulty_in_leading_zero_hex_digits(self):
-        # Anubis checks strings.HasPrefix(response, strings.Repeat("0", difficulty)).
-        nonce, digest = subscene_module._solve_pow("random", 4)
+    def test_solve_pow_treats_difficulty_as_leading_zero_bits(self):
+        class FakeHash:
+            def __init__(self, digest):
+                self.digest = digest
 
-        self.assertTrue(digest.startswith("0000"))
-        self.assertEqual(digest, hashlib.sha256(f"random{nonce}".encode("utf-8")).hexdigest())
+            def hexdigest(self):
+                return self.digest
+
+        digests = ["04" + "f" * 62, "00000" + "f" * 59]
+        calls = []
+
+        def fake_sha256(data):
+            calls.append(data)
+            return FakeHash(digests[len(calls) - 1])
+
+        with patch("provider.hashlib.sha256", side_effect=fake_sha256):
+            nonce, digest = subscene_module._solve_pow("random", 5)
+
+        self.assertEqual(nonce, 0)
+        self.assertEqual(digest, "04" + "f" * 62)
 
     def test_extract_anubis_challenge_reads_rules_wrapper(self):
         challenge = subscene_module._extract_anubis_challenge(

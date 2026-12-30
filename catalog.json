@@ -3696,7 +3696,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "aa9979a6371cfd311c59fa01ab506a7d09998367f09d2a0c96b270013c864957",
+        "bundle_sha256": "461a11c7171455df27f066691b100741a53bbfbcba7f51248da5b6d5bfdfcc21",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -4021,7 +4021,7 @@
         "entry_class": "NapiProjektProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "21c20baab1cf04903e9de20c1861f0ab67fc24c69ab3930ea35e69ab2b6ce61d"
+          "provider.py": "2ce9e9b7e3a0125941b89e6764634df1b2328cb58bebba6ddfcd68e2e5ac2c64"
         },
         "flaresolverr": true,
         "languages": [
@@ -5572,7 +5572,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "0ab0f4f56d6671a022d4575fe3b9870ebbe526041cc4627aceb58fd1720cc5ee",
+        "bundle_sha256": "6e5e8fb14dde3110a464a1ad5a68e5e2fb8122b58dda6511266bedd51a856ed8",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -5887,7 +5887,7 @@
         "entry_class": "SubSceneProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "da60a4b0fdccc69b4a56e172066110609de23944cebe6bbe142eef952a126a12"
+          "provider.py": "977e6ffba49f5aaf91f3824b72066590b4f6248c03b5d86f25b6a696eed068fd"
         },
         "flaresolverr": true,
         "languages": [
@@ -9935,7 +9935,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "7f32e79073267634267864caac902af0a17c1551fbb097715e00cfa32af2d16e",
+        "bundle_sha256": "ead95f8398941183d8946edfc90e454e8ee3322d0efd0e1461ef657cf3918555",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -10250,7 +10250,7 @@
         "entry_class": "YavkaNetProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "a1fa50f51079fd699d9e99aaf8014e1f66a8c3fb3ec6bc96f9bda678229d553f"
+          "provider.py": "29c78eeee8c173aa6336e0eeb6c4337ffd3d87f0f19951bede7eb75f7e8fd1fb"
         },
         "flaresolverr": true,
         "languages": [

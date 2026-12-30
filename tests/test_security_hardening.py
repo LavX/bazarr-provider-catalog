@@ -1,10 +1,12 @@
 """Security hardening regression tests across catalog providers."""
 
+import hashlib
 import importlib.util
 import io
 import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
@@ -245,11 +247,58 @@ class UrlValidationHardeningTests(unittest.TestCase):
 
 
 class AnubisPowHardeningTests(unittest.TestCase):
+    def test_submitted_solution_has_the_requested_leading_zero_hex_digits(self):
+        # Anubis checks strings.HasPrefix(response, strings.Repeat("0", difficulty)).
+        page = (
+            '<script id="anubis_challenge" type="application/json">'
+            '{"challenge":{"id":"c-1","randomData":"seed","difficulty":4,"method":"fast"}}</script>'
+        ).encode("utf-8")
+
+        class Response:
+            status_code = 200
+            headers = {}
+            cookies = ()
+            text = page.decode("utf-8")
+            content = page
+
+            def __init__(self, url):
+                self.url = url
+
+            def iter_content(self, chunk_size=None):
+                yield page
+
+            def close(self):
+                pass
+
+        class Session:
+            cookies = ()
+
+            def __init__(self):
+                self.urls = []
+
+            def get(self, url, **_kwargs):
+                self.urls.append(url)
+                return Response(url)
+
+        for provider_id, site in (
+            ("napiprojekt", "https://www.napiprojekt.pl"),
+            ("sub_scene", "https://sub-scene.com"),
+            ("yavkanet", "https://yavka.net"),
+        ):
+            with self.subTest(provider=provider_id):
+                session = Session()
+                url = f"{site}/.within.website/?redir=/"
+                _load_provider(provider_id).solve_anubis_challenge(session, url, f"{site}/", timeout=30)
+                query = urllib.parse.parse_qs(urllib.parse.urlsplit(session.urls[-1]).query)
+                expected = hashlib.sha256(f"seed{query['nonce'][0]}".encode("utf-8")).hexdigest()
+                self.assertEqual(query["response"], [expected])
+                self.assertTrue(expected.startswith("0000"), expected)
+
     def test_pow_difficulty_iteration_and_deadline_caps(self):
         cases = [
             ("turkcealtyaziorg", 9),
-            ("yavkanet", 9),
-            ("sub_scene", 9),
+            ("yavkanet", 25),
+            ("sub_scene", 64),
         ]
         for provider_id, excessive_difficulty in cases:
             with self.subTest(provider=provider_id):

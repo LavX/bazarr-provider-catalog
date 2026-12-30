@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "0ab0f4f56d6671a022d4575fe3b9870ebbe526041cc4627aceb58fd1720cc5ee",
+  "bundle_sha256": "6e5e8fb14dde3110a464a1ad5a68e5e2fb8122b58dda6511266bedd51a856ed8",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -315,7 +315,7 @@
   "entry_class": "SubSceneProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "da60a4b0fdccc69b4a56e172066110609de23944cebe6bbe142eef952a126a12"
+    "provider.py": "977e6ffba49f5aaf91f3824b72066590b4f6248c03b5d86f25b6a696eed068fd"
   },
   "flaresolverr": true,
   "languages": [

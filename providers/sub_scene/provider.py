@@ -535,23 +535,35 @@ def _extract_anubis_challenge(html_text, headers=None):
     }
 
 
-ANUBIS_MAX_POW_DIFFICULTY = 8
+ANUBIS_MAX_POW_DIFFICULTY = 24
 ANUBIS_MAX_POW_ITERATIONS = 5_000_000
 ANUBIS_MAX_POW_SECONDS = 15.0
 ANUBIS_MAX_DELAY_SECONDS = 10.0
 
 
+def _leading_zero_bits(digest):
+    count = 0
+    for char in str(digest or ""):
+        value = int(char, 16)
+        if value == 0:
+            count += 4
+            continue
+        for bit in (3, 2, 1, 0):
+            if value & (1 << bit):
+                return count
+            count += 1
+    return count
+
+
 def _solve_pow(random_data, difficulty, deadline=None, max_iterations=ANUBIS_MAX_POW_ITERATIONS):
     try:
-        target = int(difficulty)
+        target_bits = int(difficulty)
     except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError("Invalid Anubis proof-of-work difficulty") from exc
-    if target < 0 or target > ANUBIS_MAX_POW_DIFFICULTY:
-        raise ValueError(f"Anubis proof-of-work difficulty {target} exceeds cap {ANUBIS_MAX_POW_DIFFICULTY}")
+    if target_bits < 0 or target_bits > ANUBIS_MAX_POW_DIFFICULTY:
+        raise ValueError(f"Anubis proof-of-work difficulty {target_bits} exceeds cap {ANUBIS_MAX_POW_DIFFICULTY}")
     if deadline is None:
         deadline = time.monotonic() + ANUBIS_MAX_POW_SECONDS
-    # Difficulty is the number of leading zero hex digits Anubis wants.
-    prefix = "0" * target
     nonce = 0
     while True:
         if nonce >= max_iterations:
@@ -559,7 +571,7 @@ def _solve_pow(random_data, difficulty, deadline=None, max_iterations=ANUBIS_MAX
         if time.monotonic() >= deadline:
             raise TimeoutError("Anubis proof-of-work timed out")
         digest = hashlib.sha256(f"{random_data}{nonce}".encode("utf-8")).hexdigest()
-        if digest.startswith(prefix):
+        if _leading_zero_bits(digest) >= target_bits:
             return nonce, digest
         nonce += 1
 
@@ -634,7 +646,8 @@ def solve_anubis_challenge(session, challenge_url, original_url, timeout=30):
         if getattr(solved, "cookies", None):
             session.cookies.update(solved.cookies)
     else:
-        nonce, digest = _solve_pow(challenge["randomData"], challenge["difficulty"], deadline=pow_deadline)
+        # Anubis counts difficulty in leading zero hex digits, four bits each.
+        nonce, digest = _solve_pow(challenge["randomData"], challenge["difficulty"] * 4, deadline=pow_deadline)
         params = {
             "id": challenge["id"],
             "response": digest,

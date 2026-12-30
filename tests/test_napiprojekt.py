@@ -545,11 +545,12 @@ class CloudflareTests(unittest.TestCase):
                     config={"flaresolverr_url": "http://127.0.0.1:8191/v1"},
                 )
 
-    def test_solve_pow_counts_difficulty_in_leading_zero_hex_digits(self):
-        # Anubis checks strings.HasPrefix(response, strings.Repeat("0", difficulty)).
-        nonce, digest = self.mod._solve_pow("seed", 4)
+    def test_solve_pow_treats_difficulty_as_leading_zero_bits(self):
+        nonce, digest = self.mod._solve_pow("seed", 8)
 
-        self.assertTrue(digest.startswith("0000"))
+        self.assertGreaterEqual(self.mod._leading_zero_bits(digest), 8)
+        # Eight leading zero bits, not eight zero hex nibbles (which would be 32 bits).
+        self.assertLess(self.mod._leading_zero_bits(digest), 32)
         self.assertEqual(
             hashlib.sha256(f"seed{nonce}".encode("utf-8")).hexdigest(), digest
         )

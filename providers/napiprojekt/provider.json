@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "aa9979a6371cfd311c59fa01ab506a7d09998367f09d2a0c96b270013c864957",
+  "bundle_sha256": "461a11c7171455df27f066691b100741a53bbfbcba7f51248da5b6d5bfdfcc21",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -325,7 +325,7 @@
   "entry_class": "NapiProjektProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "21c20baab1cf04903e9de20c1861f0ab67fc24c69ab3930ea35e69ab2b6ce61d"
+    "provider.py": "2ce9e9b7e3a0125941b89e6764634df1b2328cb58bebba6ddfcd68e2e5ac2c64"
   },
   "flaresolverr": true,
   "languages": [
