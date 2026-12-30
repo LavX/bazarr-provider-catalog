@@ -526,9 +526,25 @@ def select_subtitle_file(names, payload=None):
     return max(enumerate(candidates), key=score)[1]
 
 
+def _is_valid_hostname(host):
+    if not host or host.startswith((".", "-")) or host.endswith((".", "-")) or ".." in host:
+        return False
+    if not all(ch.isascii() and (ch.isalnum() or ch in ".-") for ch in host):
+        return False
+    return all(label and not label.startswith("-") and not label.endswith("-") for label in host.split("."))
+
+
 def _require_indexsubtitle_url(url):
+    raw = str(url or "")
+    if (
+        not raw
+        or raw != raw.strip()
+        or "\\" in raw
+        or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in raw)
+    ):
+        raise ValueError("indexsubtitle URL must use https://indexsubtitle.cc")
     try:
-        parts = urllib.parse.urlsplit(str(url or ""))
+        parts = urllib.parse.urlsplit(raw)
         port = parts.port
     except ValueError as exc:
         raise ValueError("indexsubtitle URL must use https://indexsubtitle.cc") from exc
@@ -536,20 +552,30 @@ def _require_indexsubtitle_url(url):
     if (
         parts.scheme.lower() != "https"
         or port not in (None, 443)
+        or "@" in parts.netloc
         or parts.username is not None
         or parts.password is not None
+        or not _is_valid_hostname(host)
         or not (host == "indexsubtitle.cc" or host.endswith(".indexsubtitle.cc"))
     ):
         raise ValueError("indexsubtitle URL must use https://indexsubtitle.cc")
-    return str(url)
+    return raw
 
 
 class _IndexSubtitleRedirectHandler(urllib.request.HTTPRedirectHandler):
     """Follow HTTPS redirects only within indexsubtitle.cc."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        raw_target = str(newurl or "")
         try:
+            if (
+                not raw_target
+                or raw_target != raw_target.strip()
+                or "\\" in raw_target
+                or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in raw_target)
+            ):
+                raise ValueError("indexsubtitle redirect target contains invalid characters")
+            resolved = urllib.parse.urljoin(req.full_url, raw_target)
             _require_indexsubtitle_url(resolved)
         except ValueError:
             if fp is not None:
@@ -1154,7 +1180,7 @@ def _is_supported_subtitle_name(name):
 
 
 def _looks_like_html(body):
-    sample = (body or b"").lstrip()[:1024].lower()
+    sample = (body or b"")[:1024].lstrip().lower()
     return (
         sample.startswith(b"<!doctype html")
         or sample.startswith(b"<html")

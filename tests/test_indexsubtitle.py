@@ -568,11 +568,23 @@ class IndexSubtitleSecurityAndPerformanceTests(unittest.TestCase):
     def test_url_allowlist_and_redirect_guard(self):
         provider = self.mod.IndexSubtitleProvider()
         for bad_url in (
+            "",
+            " https://indexsubtitle.cc/subtitles/the-matrix-1999",
+            "https://indexsubtitle.cc/subtitles/the-matrix-1999 ",
+            "https://indexsubtitle.cc/subtitles/a\r\nX-Injected: 1",
+            "https://indexsubtitle.cc/subtitles/a\x00b",
+            "https://indexsubtitle.cc/subtitles/a\tb",
+            "https://evil.example\\.indexsubtitle.cc/subtitles/the-matrix-1999",
+            "https://.indexsubtitle.cc/subtitles/the-matrix-1999",
+            "https://a..indexsubtitle.cc/subtitles/the-matrix-1999",
+            "https://indexsubtitle.cc./subtitles/the-matrix-1999",
+            "https://sub_bad.indexsubtitle.cc/subtitles/the-matrix-1999",
             "file:///etc/passwd",
             "http://indexsubtitle.cc/subtitles/the-matrix-1999",
             "https://evil.example/subtitles/the-matrix-1999",
             "https://indexsubtitle.cc.evil.example/subtitles/the-matrix-1999",
             "https://user:pass@indexsubtitle.cc/subtitles/the-matrix-1999",
+            "https://@indexsubtitle.cc/subtitles/the-matrix-1999",
             "https://indexsubtitle.cc:8443/subtitles/the-matrix-1999",
         ):
             with self.subTest(url=bad_url):
@@ -585,10 +597,18 @@ class IndexSubtitleSecurityAndPerformanceTests(unittest.TestCase):
         origin_req = urllib.request.Request("https://indexsubtitle.cc/subtitles/the-matrix-1999")
         allowed = handler.redirect_request(origin_req, None, 302, "Found", {}, "/subtitles/other")
         self.assertEqual(allowed.full_url, "https://indexsubtitle.cc/subtitles/other")
-        with self.assertRaises(ValueError):
-            handler.redirect_request(origin_req, None, 302, "Found", {}, "https://evil.example/steal")
-        with self.assertRaises(ValueError):
-            handler.redirect_request(origin_req, None, 302, "Found", {}, "file:///etc/passwd")
+
+        for bad_redirect in (
+            "https://evil.example/steal",
+            "https://evil.example\\.indexsubtitle.cc/steal",
+            "https://indexsubtitle.cc/subtitles/a\r\nb",
+            "file:///etc/passwd",
+        ):
+            fp = mock.Mock()
+            with self.subTest(redirect=bad_redirect):
+                with self.assertRaises(ValueError):
+                    handler.redirect_request(origin_req, fp, 302, "Found", {}, bad_redirect)
+                fp.close.assert_called_once()
 
     def test_bounded_reads_reject_oversized_response(self):
         provider = self.mod.IndexSubtitleProvider()
