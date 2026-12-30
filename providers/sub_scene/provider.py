@@ -646,7 +646,8 @@ def solve_anubis_challenge(session, challenge_url, original_url, timeout=30):
         if getattr(solved, "cookies", None):
             session.cookies.update(solved.cookies)
     else:
-        nonce, digest = _solve_pow(challenge["randomData"], challenge["difficulty"], deadline=pow_deadline)
+        # Anubis counts difficulty in leading zero hex digits, four bits each.
+        nonce, digest = _solve_pow(challenge["randomData"], challenge["difficulty"] * 4, deadline=pow_deadline)
         params = {
             "id": challenge["id"],
             "response": digest,

@@ -48,7 +48,7 @@ MAX_POW_DIFFICULTY = 8
 MAX_POW_ITERATIONS = 2_000_000
 MAX_ANUBIS_DELAY_SECONDS = 30
 # subs4free.info sits behind Anubis (itself behind Cloudflare). Every page answers 200 with
-# a proof-of-work challenge until the session holds a *-anubis-auth cookie. Solve inline,
+# a proof-of-work challenge until the session holds an Anubis auth cookie. Solve inline,
 # and on a failed solve renew the browser identity (UA + cookies) before trying again.
 CHALLENGE_RETRY_ATTEMPTS = 3
 # One site call, all attempts, solves and backoff included. Running out aborts the call;
@@ -117,6 +117,9 @@ _ANUBIS_CHALLENGE_OPEN_RE = re.compile(
     re.I,
 )
 _SCRIPT_CLOSE_RE = re.compile(r"</script>", re.I | re.ASCII)
+# Anubis can append a hash of its cookie settings to the name (DynamicCookieSuffix), as in
+# techaro.lol-anubis-auth-347ddb4a.
+_ANUBIS_AUTH_COOKIE_RE = re.compile(r"-anubis-auth(?:-[0-9a-f]+)?\Z")
 # getSub.php answers a flagged client with "Refresh timorias [1]" or "Polla alla isxiei
 # timoria..." (Greeklish for "punishment"): an anti-flood penalty on the client IP.
 _PENALTY_RE = re.compile(rb"^(?:Refresh\s+timorias\b|Polla\s+alla\s+isxiei\s+timoria\b)", re.I)
@@ -1347,7 +1350,7 @@ class Subs4FreeProvider:
     def _has_anubis_auth(self, host):
         host = (host or "").lower()
         for cookie in self._cookie_jar:
-            if not cookie.name.endswith("-anubis-auth") or not cookie.value or cookie.is_expired():
+            if not _ANUBIS_AUTH_COOKIE_RE.search(cookie.name) or not cookie.value or cookie.is_expired():
                 continue
             domain = (cookie.domain or "").lstrip(".").lower()
             if not domain or host == domain or host.endswith(f".{domain}"):
