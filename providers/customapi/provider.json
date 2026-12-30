@@ -1,0 +1,181 @@
+{
+  "api_version": "bazarr.provider-hub.v1",
+  "bundle_sha256": "4962295f795458366765df5d79334b7fe4f213e044d8c89d9a7202714b6e20e7",
+  "config_schema": {
+    "additionalProperties": false,
+    "properties": {
+      "api_key": {
+        "default": "",
+        "description": "Optional API key or token sent in the header named by Auth header.",
+        "secret": true,
+        "title": "API key (optional)",
+        "type": "string"
+      },
+      "auth_header": {
+        "default": "X-Api-Key",
+        "description": "HTTP header name used to send API key, for example X-Api-Key or Authorization.",
+        "title": "Auth header name",
+        "type": "string"
+      },
+      "auth_headers_json": {
+        "default": "",
+        "description": "Optional JSON object of extra secret request headers, for example {\"X-Token\": \"value\"}. Sent only to the Search URL origin.",
+        "secret": true,
+        "title": "Extra auth headers JSON (optional)",
+        "type": "string"
+      },
+      "auth_prefix": {
+        "default": "",
+        "description": "Optional prefix prepended to API key, for example \"Bearer \" (include trailing space if required).",
+        "title": "Auth value prefix (optional)",
+        "type": "string"
+      },
+      "extra_params": {
+        "default": "",
+        "description": "Optional JSON object or key=value pairs of extra query parameters to add to search requests. Supports placeholders like {imdb_id}, {tmdb_id}, {title}, {year}, {season}, {episode}, {language}, {languages}, and {type}.",
+        "title": "Extra query parameters (optional)",
+        "type": "string"
+      },
+      "field_map": {
+        "default": "",
+        "description": "Optional JSON object mapping standard fields (id, language, download_url, filename, release, hearing_impaired, forced, score, page_link, ai_translated, machine_translated) to dot-notation paths in each result item.",
+        "title": "Field map JSON (optional)",
+        "type": "string"
+      },
+      "results_path": {
+        "default": "results",
+        "description": "Dot-notation path to the array of subtitle items in the JSON response (for example results or data.items). Leave blank when the response root is already a JSON array.",
+        "title": "Results JSON path",
+        "type": "string"
+      },
+      "search_url": {
+        "description": "HTTP or HTTPS search endpoint URL of your custom JSON subtitle API. Supports optional path or query placeholders such as {imdb_id}, {title}, {season}, {episode}, and {language}. Loopback and link-local metadata addresses are blocked.",
+        "format": "uri",
+        "minLength": 1,
+        "title": "Search endpoint URL",
+        "type": "string"
+      },
+      "send_auth_on_download": {
+        "default": true,
+        "description": "Include configured auth headers when downloading from the same origin as Search endpoint URL. Auth headers are never sent to third-party origins.",
+        "title": "Send auth headers on same-origin downloads",
+        "type": "boolean"
+      },
+      "timeout_seconds": {
+        "default": 15,
+        "description": "Whole-request timeout in seconds for search and download calls.",
+        "maximum": 60,
+        "minimum": 5,
+        "title": "Request timeout (seconds)",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "search_url"
+    ],
+    "type": "object"
+  },
+  "dependencies": {
+    "requirements": []
+  },
+  "description": "Generic configurable HTTP/JSON REST subtitle provider for integrating self-hosted or private JSON subtitle APIs without writing a custom provider bundle.",
+  "entry_class": "CustomApiProvider",
+  "entry_module": "provider",
+  "files": {
+    "provider.py": "32069b7620c97dc383b8fc8f72578c2b27ab72839d46d540e95dd026c2eb1ff5"
+  },
+  "languages": [
+    "ara",
+    "aze",
+    "bel",
+    "ben",
+    "bos",
+    "bul",
+    "cat",
+    "ces",
+    "dan",
+    "deu",
+    "ell",
+    "eng",
+    "epo",
+    "est",
+    "eus",
+    "fas",
+    "fin",
+    "fra",
+    "heb",
+    "hin",
+    "hrv",
+    "hun",
+    "hye",
+    "ind",
+    "isl",
+    "ita",
+    "jpn",
+    "kan",
+    "kat",
+    "kaz",
+    "khm",
+    "kor",
+    "kur",
+    "lav",
+    "lit",
+    "mal",
+    "mar",
+    "mkd",
+    "mon",
+    "msa",
+    "mya",
+    "nep",
+    "nld",
+    "nor",
+    "pan",
+    "pol",
+    "por",
+    "por-BR",
+    "pus",
+    "ron",
+    "rus",
+    "sin",
+    "slk",
+    "slv",
+    "spa",
+    "spa-MX",
+    "sqi",
+    "srp",
+    "swa",
+    "swe",
+    "tam",
+    "tel",
+    "tgl",
+    "tha",
+    "tur",
+    "ukr",
+    "urd",
+    "uzb",
+    "vie",
+    "zho",
+    "zho-TW"
+  ],
+  "name": "Custom HTTP/JSON API",
+  "provider_id": "customapi",
+  "schema_version": 1,
+  "secret_fields": [
+    "api_key",
+    "auth_headers_json"
+  ],
+  "source": {
+    "catalog_url": "https://github.com/LavX/bazarr-provider-catalog/blob/main/catalog.json",
+    "commit": "0000000000000000000000000000000000000000",
+    "path": "providers/customapi",
+    "ref": "main",
+    "repo": "LavX/bazarr-provider-catalog",
+    "trusted": true,
+    "type": "github"
+  },
+  "supported_media": [
+    "movie",
+    "episode"
+  ],
+  "version": "0.1.0"
+}
