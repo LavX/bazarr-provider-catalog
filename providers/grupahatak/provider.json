@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "73b4228601946bd056a24746c6d5ce4c61c72f9a15ce6d2aad1b1c857044ed08",
+  "bundle_sha256": "a0b98e12bb314ca5dd74a5e89cec919625f9824908c59ce505b5c1e968c66e9e",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -22,7 +22,7 @@
   "entry_class": "GrupaHatakProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "de5fb8bebae1686b85b7f01d2096cf0919a4e770d74adbc13ef66f0beae5f1ad"
+    "provider.py": "4d288b58a4d84af2ea0bdc3be0cb2e090d73c38c1a3380fb27e5d3b2b5541037"
   },
   "languages": [
     "pol"

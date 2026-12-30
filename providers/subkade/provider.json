@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "203a6769038bf2b69c567719349b03729fa811fd4720568f43acf0206ae7ad3b",
+  "bundle_sha256": "199e013b365177eaef40fe8c99285287aecbdae66cd032109531087f3d2912ae",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -22,7 +22,7 @@
   "entry_class": "SubkadeProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "f193c47c8bbf641e6d291fea07c7873d40e30c239b3079f435c1ea49e1d4afd8"
+    "provider.py": "e222b9dac023e108de44b5d6e6e45481f3f09f076e725c8304b48d28fca8fc49"
   },
   "languages": [
     "ara",

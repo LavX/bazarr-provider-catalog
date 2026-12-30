@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "97536a6fe2ceaed959a2600d6ef173947125012aa38b0c2693eb6f6c0b417925",
+  "bundle_sha256": "fab298225808b95ec523f8e4eab3213826324ade93444baebae697a719b1ae60",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -22,7 +22,7 @@
   "entry_class": "GomLabProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "fa6945a0cf7dff9fbc6eddedd9fa42db71ee1559a9b34d17f63d09742388ef9f"
+    "provider.py": "19d09e2dfbb1f7088ba21b5a73f326bbfec3d39bd1a5321e4c6c26f66aca75e5"
   },
   "languages": [
     "eng",

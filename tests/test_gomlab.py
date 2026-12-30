@@ -326,6 +326,40 @@ class GomLabHardeningTests(unittest.TestCase):
         self.assertIn("Korean line", kr_srt)
         self.assertNotIn("English line", kr_srt)
 
+    def test_convert_sami_respects_declared_shift_jis_charset(self):
+        jp_text = "こんにちは世界"
+        sami_bytes = (
+            '<SAMI><HEAD><META http-equiv="Content-Type" content="text/html; charset=shift_jis"></HEAD>'
+            f"<BODY><SYNC Start=1000><P Class=JPCC>{jp_text}<SYNC Start=3000><P Class=JPCC>&nbsp;</BODY></SAMI>"
+        ).encode("shift_jis")
+        srt_text = self.mod.convert_sami_to_srt(sami_bytes, preferred_alpha3="jpn").decode("utf-8")
+        self.assertIn(jp_text, srt_text)
+
+    def test_convert_sami_rejects_multilingual_file_missing_requested_language(self):
+        multilingual_sami = (
+            b"<SAMI><BODY>"
+            b"<SYNC Start=1000><P Class=KRCC>Korean line<P Class=ENCC>English line"
+            b"<SYNC Start=3000><P Class=KRCC>&nbsp;<P Class=ENCC>&nbsp;"
+            b"</BODY></SAMI>"
+        )
+        with self.assertRaises(ValueError):
+            self.mod.convert_sami_to_srt(multilingual_sami, preferred_alpha3="jpn")
+
+    def test_multi_episode_list_input_does_not_raise(self):
+        matches = self.mod.derive_matches(
+            {"kind": "episode", "series": "Show", "season": [1], "episode": [2, 3]},
+            {"media_type": "episode", "title": "Show S01E02", "season": 1, "episode": 2},
+        )
+        self.assertIn("season", matches)
+        self.assertIn("episode", matches)
+        self.assertTrue(
+            self.mod._row_matches_video(
+                {"title": "Show S01E02", "season": 1, "episode": 2},
+                {"kind": "episode", "series": "Show", "season": [1], "episode": [2, 3]},
+                "episode",
+            )
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

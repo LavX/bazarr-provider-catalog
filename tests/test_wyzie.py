@@ -476,6 +476,42 @@ class WyzieProviderTests(unittest.TestCase):
         actual_sha = hashlib.sha256((PROVIDER_DIR / "provider.py").read_bytes()).hexdigest()
         self.assertEqual(manifest["files"]["provider.py"], actual_sha)
 
+    def test_ai_and_machine_flags_emitted_at_top_level(self):
+        rows = [
+            {
+                "id": "ai-1",
+                "url": "https://sub.wyzie.io/file/ai-1.srt",
+                "language": "en",
+                "format": "srt",
+                "release": "Film.2024",
+                "source": "subdl",
+                "ai": True,
+                "machine": False,
+            },
+            {
+                "id": "mt-2",
+                "url": "https://sub.wyzie.io/file/mt-2.srt",
+                "language": "en",
+                "format": "srt",
+                "release": "Film.2024",
+                "source": "subdl",
+                "ai": False,
+                "machine": True,
+            },
+        ]
+        provider = self.module.WyzieProvider()
+        provider.http_client.get = lambda *a, **k: (200, "application/json", {}, json.dumps(rows).encode("utf-8"))
+        results = provider.search(
+            {"kind": "movie", "title": "Film", "year": 2024, "imdb_id": "tt1234567"},
+            [{"alpha3": "eng", "alpha2": "en"}],
+            {"api_key": "test-key"},
+        )
+        by_id = {r["provider_payload"]["subtitle_id"]: r for r in results}
+        self.assertIs(by_id["ai-1"]["ai_translated"], True)
+        self.assertIs(by_id["ai-1"]["machine_translated"], False)
+        self.assertIs(by_id["mt-2"]["ai_translated"], False)
+        self.assertIs(by_id["mt-2"]["machine_translated"], True)
+
 
 if __name__ == "__main__":
     unittest.main()

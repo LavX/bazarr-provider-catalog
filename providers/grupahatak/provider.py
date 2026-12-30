@@ -250,11 +250,12 @@ def derive_matches(video, item):
     matches = []
     if _title_matches(video.get("series"), item.get("series_title")):
         matches.append("series")
-    if item.get("season") is not None and video.get("season") is not None:
-        if int(item["season"]) == int(video["season"]):
+    req_season = _safe_int(video.get("season"))
+    req_ep = _safe_int(video.get("episode"))
+    if item.get("season") is not None and req_season is not None:
+        if int(item["season"]) == req_season:
             matches.append("season")
-    if video.get("episode") is not None and item.get("episode_start") is not None:
-        req_ep = int(video["episode"])
+    if req_ep is not None and item.get("episode_start") is not None:
         if int(item["episode_start"]) <= req_ep <= int(item.get("episode_end") or item["episode_start"]):
             matches.append("episode")
 
@@ -312,8 +313,10 @@ class GrupaHatakProvider:
 
         config = dict(config or {})
         series_name = str(video["series"]).strip()
-        req_season = int(video["season"])
-        req_episode = int(video["episode"])
+        req_season = _safe_int(video.get("season"))
+        req_episode = _safe_int(video.get("episode"))
+        if req_season is None or req_episode is None:
+            return []
 
         _sleep(config)
         search_body = self._http_post(SEARCH_URL, {"szukaj": series_name}, referer=HOME_URL)
@@ -355,8 +358,8 @@ class GrupaHatakProvider:
                 score += points
 
         best_release = _pick_display_release(video, item)
-        req_season = int(video["season"])
-        req_episode = int(video["episode"])
+        req_season = _safe_int(video.get("season")) or 0
+        req_episode = _safe_int(video.get("episode")) or 0
         series_label = item.get("series_title") or video.get("series") or "Series"
         if best_release:
             release_name = f"{series_label} S{req_season:02d}E{req_episode:02d} {best_release}"
@@ -610,6 +613,14 @@ def _normalize_line_endings(content):
 
 
 def _safe_int(value):
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            parsed = _safe_int(item)
+            if parsed is not None:
+                return parsed
+        return None
     try:
         return int(value)
     except (TypeError, ValueError):

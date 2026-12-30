@@ -1059,7 +1059,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "3b2937eb0a44e864feb13c2cd96b922da3812a04c335323f3cb86a12deaa0dee",
+        "bundle_sha256": "e37b91c377a178ac27c9a8d4531067357c2669c547b2a3d81b43d27fc249a581",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -1081,7 +1081,7 @@
         "entry_class": "BanglaSubtitleProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "4282f06f3f59feb741dcf8cecfe8ed3c0e6473cd92b422638f8162c3c73f26b7"
+          "provider.py": "2cdea81931612b3f2647b1bc10ac16fd1223d5bf76866ac712bb6c6f006486bc"
         },
         "languages": [
           "ben"
@@ -2175,7 +2175,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "97536a6fe2ceaed959a2600d6ef173947125012aa38b0c2693eb6f6c0b417925",
+        "bundle_sha256": "fab298225808b95ec523f8e4eab3213826324ade93444baebae697a719b1ae60",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -2197,7 +2197,7 @@
         "entry_class": "GomLabProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "fa6945a0cf7dff9fbc6eddedd9fa42db71ee1559a9b34d17f63d09742388ef9f"
+          "provider.py": "19d09e2dfbb1f7088ba21b5a73f326bbfec3d39bd1a5321e4c6c26f66aca75e5"
         },
         "languages": [
           "eng",
@@ -2454,7 +2454,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "73b4228601946bd056a24746c6d5ce4c61c72f9a15ce6d2aad1b1c857044ed08",
+        "bundle_sha256": "a0b98e12bb314ca5dd74a5e89cec919625f9824908c59ce505b5c1e968c66e9e",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -2476,7 +2476,7 @@
         "entry_class": "GrupaHatakProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "de5fb8bebae1686b85b7f01d2096cf0919a4e770d74adbc13ef66f0beae5f1ad"
+          "provider.py": "4d288b58a4d84af2ea0bdc3be0cb2e090d73c38c1a3380fb27e5d3b2b5541037"
         },
         "languages": [
           "pol"
@@ -2752,7 +2752,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "605c762c56df887eac4b7cf7eb9d274f94a8a3282b6fe1d1b6c29825bb79060d",
+        "bundle_sha256": "0dda7444a1b30e2958088198b8d106a103bab697c336baa2e2b132c1615f1a68",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -2774,7 +2774,7 @@
         "entry_class": "IndexSubtitleProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "8e1fd2df21a3e536cf333fd8dddbbecc068929a53dba0b7eb4b257a632f01362"
+          "provider.py": "22250c3586980db277cdd48b6a8cfa9f2241bc86484cb5495564b2ff595fa0cd"
         },
         "languages": [
           "ara",
@@ -3800,7 +3800,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "e53df45f82e2f0a90a7a7729f0cada89abac70b5fc57df92eb0d1c280ac4ebac",
+        "bundle_sha256": "428ac16c39fa34ed1baebaa3ef29e70baf133b1897232cdc1c52d9d14e3fc9b0",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -3822,7 +3822,7 @@
         "entry_class": "LegendeiProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "9316ef3a49ff12f16863f1408b9f4a4e8e5614d3827a62f9cfb1808ffc2e893b"
+          "provider.py": "6ecc2fc5b27f5e57ccec2107536d9c321f3fadc8587af2a192f3c11bb6a1c13b"
         },
         "languages": [
           "por-BR"
@@ -5665,7 +5665,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "c8262c83a913a5dc65f4183d76669b028ccedda1c8fe9a585a4dd1104f11b22f",
+        "bundle_sha256": "6af0188acd798692410d125efba821f1f742e3a233a8b2c8aba51ce86b6c49af",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -5687,7 +5687,7 @@
         "entry_class": "R3SubProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "b062e9e21c3a4209abc0a5ec3521cb635212d034204150836cfa864bbbc474d7"
+          "provider.py": "ae98fd56e6a02409a59c154515183672bb0d57c8b3291e5769e5caef9a8ad77a"
         },
         "languages": [
           "zho",
@@ -5816,7 +5816,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "c8f7c3efee6b81c522ab1def0ac9aff389c87dffe24b93e18e988a64c2b54277",
+        "bundle_sha256": "3382e8a3c1757c0f4ebbbed738472e2aea7eb9529145a677a0af2d7a582faf46",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -5838,7 +5838,7 @@
         "entry_class": "SloPodnapisiProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "3869f05854c3dbcfd5a4433b833fe2a3fa8c4f5ef0114f10c38bf4e2e367cd26"
+          "provider.py": "d8191e7945cb5a174369ea0f65ff300bd4d81bf7a9f24bf5b701ccf46cac8e78"
         },
         "languages": [
           "eng",
@@ -6841,7 +6841,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "203a6769038bf2b69c567719349b03729fa811fd4720568f43acf0206ae7ad3b",
+        "bundle_sha256": "199e013b365177eaef40fe8c99285287aecbdae66cd032109531087f3d2912ae",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -6863,7 +6863,7 @@
         "entry_class": "SubkadeProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "f193c47c8bbf641e6d291fea07c7873d40e30c239b3079f435c1ea49e1d4afd8"
+          "provider.py": "e222b9dac023e108de44b5d6e6e45481f3f09f076e725c8304b48d28fca8fc49"
         },
         "languages": [
           "ara",
@@ -8246,7 +8246,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "d8d1c67a9c5abdacde500154a9bd1c7cef8c91b01ef5f081385ec64f993063f2",
+        "bundle_sha256": "89d23ee6a6209422c3f5c6bc645b4a8738a03b869c782999f7391c89616c2905",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -8276,7 +8276,7 @@
         "entry_class": "Subtitles4FreeProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "268031720b9ed1a0a6d7c5e79bfa2517c0050f0c16dfd2e07b99f11ec2f0bc39"
+          "provider.py": "9ce37da87773c7a118182c13def6a2ff4df3f28ef0e943f05a52399fe1e6a004"
         },
         "languages": [
           "abk",
@@ -10546,7 +10546,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "26c00ed4ec3717ea16f9ddfb99504516977c7758d33590f4191c02cf5020dc03",
+        "bundle_sha256": "f9286cf1f25c593885aa8667ffcfafc2e772c4688c1ec7e075ef2679501c022a",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -10588,7 +10588,7 @@
         "entry_class": "WyzieProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "b889032929a05d467ef5f302cb1db256ca45ff1616b94123053b5615367bde6a"
+          "provider.py": "44ce722b9740a8a137420716181a8735ad02205ca5ff99bf80bb99e502f07641"
         },
         "languages": [
           "afr",
@@ -11225,7 +11225,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "e8084d7dc82ad5a260445326b7dc5701d6fa2d1fabfc47581d170acb65d14499",
+        "bundle_sha256": "7daad038f739afa0e845ef490fcb2eb55b85ee2341e567601772a01e7ba49aea",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -11255,7 +11255,7 @@
         "entry_class": "YtsSubsProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "8c71320c71654283809ca7950c2a79124aef33ab09bd7ebc74efb70dc97ac9db"
+          "provider.py": "737757cade5fdde5ea7ed5ee9b2e4a736454719a42bb8a9213cbceccc32f4f34"
         },
         "languages": [
           "abk",
@@ -11448,7 +11448,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "fbc911a349cd3db0112fb56ac545804be6d738b1a237f81cd4453d8be37c4c8b",
+        "bundle_sha256": "daa4ea7c1b5f2e37cde644551b029923d64d080f1db438e93d9cf16ee55301d1",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -11470,7 +11470,7 @@
         "entry_class": "ZoomLkProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "d4bf63579fec05dfe8c4177ddba32c57e07111f584455f203cdba71c035b97e4"
+          "provider.py": "6781ff0ef87489de26ecd2c3b83c766e51bcc4d67a539ac7bb8e78ed6f335f37"
         },
         "languages": [
           "sin"

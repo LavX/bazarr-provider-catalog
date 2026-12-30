@@ -1036,6 +1036,12 @@ def _imdb_numeric_id(value):
 def _coerce_int(value):
     if value is None or isinstance(value, bool):
         return None
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            parsed = _coerce_int(item)
+            if parsed is not None:
+                return parsed
+        return None
     try:
         return int(str(value).strip())
     except (TypeError, ValueError):

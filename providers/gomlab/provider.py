@@ -1,6 +1,7 @@
 """GOM Lab Subtitle Archive provider for the Bazarr+ Provider Hub catalog."""
 
 import base64
+import codecs
 import hashlib
 import html
 import io
@@ -245,10 +246,10 @@ def _select_sami_track(raw_cues, preferred_alpha3):
                 cls_name for cls_name, lang in non_empty_classes.items() if lang == preferred_alpha3
             }
             return [(ms, txt) for ms, cls_name, txt in raw_cues if cls_name in target_classes or not cls_name]
-        if len(known_langs) == 1:
-            raise ValueError(
-                f"gomlab SAMI file language ({next(iter(known_langs))}) does not match requested {preferred_alpha3}"
-            )
+        found = ", ".join(sorted(known_langs))
+        raise ValueError(
+            f"gomlab SAMI file language ({found}) does not match requested {preferred_alpha3}"
+        )
     return [(ms, txt) for ms, _, txt in raw_cues]
 
 
@@ -270,13 +271,45 @@ def _format_srt_time(ms):
     return f"{hours:02d}:{minutes:02d}:{seconds:02d},{millis:03d}"
 
 
+_SAMI_CHARSET_RE = re.compile(rb"charset\s*=\s*['\"]?([A-Za-z0-9._-]{2,32})", re.IGNORECASE)
+
+
+def _declared_sami_encoding(raw_bytes):
+    match = _SAMI_CHARSET_RE.search((raw_bytes or b"")[:4096])
+    if not match:
+        return None
+    name = match.group(1).decode("ascii", errors="ignore").strip().lower()
+    aliases = {
+        "ks_c_5601-1987": "cp949",
+        "ks_c_5601": "cp949",
+        "windows-949": "cp949",
+        "x-sjis": "shift_jis",
+        "sjis": "shift_jis",
+        "shift-jis": "shift_jis",
+        "ms932": "cp932",
+        "windows-31j": "cp932",
+    }
+    candidate = aliases.get(name, name)
+    try:
+        return codecs.lookup(candidate).name
+    except LookupError:
+        return None
+
+
 def _decode_sami_text(raw_bytes):
     raw = raw_bytes or b""
     if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
         return raw.decode("utf-16", errors="replace")
     if raw.startswith(b"\xef\xbb\xbf"):
         return raw.decode("utf-8-sig", errors="replace")
+    encodings = []
+    declared = _declared_sami_encoding(raw)
+    if declared:
+        encodings.append(declared)
     for encoding in ("utf-8", "cp949", "euc-kr", "shift_jis", "cp1252"):
+        if encoding not in encodings:
+            encodings.append(encoding)
+    for encoding in encodings:
         try:
             return raw.decode(encoding)
         except UnicodeDecodeError:
@@ -290,18 +323,21 @@ def derive_matches(video, item):
     if item.get("media_type") == "episode":
         if _title_matches(video.get("series"), item.get("title")):
             matches.append("series")
-        season = item.get("season")
-        episode = item.get("episode")
-        if season is not None and video.get("season") is not None and int(season) == int(video["season"]):
+        season = _safe_int(item.get("season"))
+        episode = _safe_int(item.get("episode"))
+        req_season = _safe_int(video.get("season"))
+        req_episode = _safe_int(video.get("episode"))
+        if season is not None and req_season is not None and season == req_season:
             matches.append("season")
-        if episode is not None and video.get("episode") is not None and int(episode) == int(video["episode"]):
+        if episode is not None and req_episode is not None and episode == req_episode:
             matches.append("episode")
     else:
         if _title_matches(video.get("title"), item.get("title")):
             matches.append("title")
-        if video.get("year") is not None and item.get("year") is not None:
-            if int(video["year"]) == int(item["year"]):
-                matches.append("year")
+        req_year = _safe_int(video.get("year"))
+        item_year = _safe_int(item.get("year"))
+        if req_year is not None and item_year is not None and req_year == item_year:
+            matches.append("year")
     release_text = _normalize_release(item.get("title") or "")
     for match_name, key in (("release_group", "release_group"), ("source", "source"), ("resolution", "resolution")):
         value = _normalize_release(video.get(key))
@@ -343,11 +379,11 @@ class GomLabProvider:
             return []
 
         if video.get("kind") == "episode":
-            if not video.get("series") or video.get("season") is None or video.get("episode") is None:
+            season = _safe_int(video.get("season"))
+            episode = _safe_int(video.get("episode"))
+            if not video.get("series") or season is None or episode is None:
                 return []
             media_type = "episode"
-            season = int(video["season"])
-            episode = int(video["episode"])
             queries = [
                 f"{video['series']} S{season:02d}E{episode:02d}",
                 str(video["series"]),
@@ -706,17 +742,21 @@ def _row_matches_video(row, video, media_type):
             return False
         if row.get("season") is not None and row.get("episode") is not None:
             return False
-        if video.get("year") is not None and row.get("year") is not None:
-            if abs(int(video["year"]) - int(row["year"])) > 1:
+        req_year = _safe_int(video.get("year"))
+        row_year = _safe_int(row.get("year"))
+        if req_year is not None and row_year is not None:
+            if abs(req_year - row_year) > 1:
                 return False
         return True
     if not _title_matches(video.get("series"), title):
         return False
-    season = row.get("season")
-    episode = row.get("episode")
-    if season is None or episode is None:
+    season = _safe_int(row.get("season"))
+    episode = _safe_int(row.get("episode"))
+    req_season = _safe_int(video.get("season"))
+    req_episode = _safe_int(video.get("episode"))
+    if season is None or episode is None or req_season is None or req_episode is None:
         return False
-    return int(season) == int(video["season"]) and int(episode) == int(video["episode"])
+    return season == req_season and episode == req_episode
 
 
 def _season_episode_from_text(value):
@@ -797,6 +837,14 @@ def _normalize_line_endings(content):
 
 
 def _safe_int(value):
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            parsed = _safe_int(item)
+            if parsed is not None:
+                return parsed
+        return None
     try:
         return int(value)
     except (TypeError, ValueError):

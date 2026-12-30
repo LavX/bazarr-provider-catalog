@@ -748,7 +748,13 @@ def _sleep(config):
 
 
 def _safe_int(value):
-    if isinstance(value, bool):
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            parsed = _safe_int(item)
+            if parsed is not None:
+                return parsed
         return None
     try:
         return int(value)

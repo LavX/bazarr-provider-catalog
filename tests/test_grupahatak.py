@@ -269,6 +269,29 @@ class GrupaHatakHardeningTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             provider.download({"subtitle_id": "34115", "season": 1, "episode": 1, "forced": False}, {"alpha3": "pol"}, {})
 
+    def test_multi_episode_list_input_supported(self):
+        matches = self.mod.derive_matches(
+            {"kind": "episode", "series": "Show", "season": [1], "episode": [2, 3]},
+            {"series_title": "Show", "season": 1, "episode_start": 2, "episode_end": 2, "releases": []},
+        )
+        self.assertIn("season", matches)
+        self.assertIn("episode", matches)
+        provider = self.mod.GrupaHatakProvider()
+        res = provider._result(
+            {"kind": "episode", "series": "Show", "season": [1], "episode": [2, 3]},
+            {
+                "subtitle_id": "34115",
+                "series_title": "Show",
+                "season": 1,
+                "episode_start": 2,
+                "episode_end": 2,
+                "releases": [],
+                "page_url": "https://grupahatak.pl/napisy/1",
+                "download_url": "https://grupahatak.pl/pobierz/34115",
+            },
+        )
+        self.assertIn("S01E02", res["release_info"])
+
 
 if __name__ == "__main__":
     unittest.main()

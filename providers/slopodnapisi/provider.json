@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "c8f7c3efee6b81c522ab1def0ac9aff389c87dffe24b93e18e988a64c2b54277",
+  "bundle_sha256": "3382e8a3c1757c0f4ebbbed738472e2aea7eb9529145a677a0af2d7a582faf46",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -22,7 +22,7 @@
   "entry_class": "SloPodnapisiProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "3869f05854c3dbcfd5a4433b833fe2a3fa8c4f5ef0114f10c38bf4e2e367cd26"
+    "provider.py": "d8191e7945cb5a174369ea0f65ff300bd4d81bf7a9f24bf5b701ccf46cac8e78"
   },
   "languages": [
     "eng",

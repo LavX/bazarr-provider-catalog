@@ -1100,6 +1100,8 @@ class WyzieProvider:
                     "hash_verifiable": hash_matched,
                     "hearing_impaired_verifiable": hi_verifiable,
                     "hearing_impaired": is_hi,
+                    "ai_translated": bool(row.get("ai")),
+                    "machine_translated": bool(row.get("machine")),
                     "display": {
                         "source": source_name,
                         "media": row.get("media"),

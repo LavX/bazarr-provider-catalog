@@ -257,9 +257,10 @@ def derive_matches(video, item):
     else:
         if _title_matches(video.get("title"), item.get("en_title")):
             matches.append("title")
-        if video.get("year") is not None and item.get("year") is not None:
-            if int(video["year"]) == int(item["year"]):
-                matches.append("year")
+        req_year = _safe_int(video.get("year"))
+        item_year = _safe_int(item.get("year"))
+        if req_year is not None and item_year is not None and req_year == item_year:
+            matches.append("year")
 
     release_text = _normalize_release(
         f"{item.get('source_badge') or ''} {item.get('en_title') or ''} {item.get('zh_title') or ''}"
@@ -715,20 +716,26 @@ def _row_matches_media_and_video(row, video, media_type, wanted_imdb):
             wanted_title, row.get("zh_title")
         ):
             return False
-        if media_type == "movie" and video.get("year") is not None and row.get("year") is not None:
-            if abs(int(video["year"]) - int(row["year"])) > 1:
+        req_year = _safe_int(video.get("year"))
+        row_year = _safe_int(row.get("year"))
+        if media_type == "movie" and req_year is not None and row_year is not None:
+            if abs(req_year - row_year) > 1:
                 return False
 
     if media_type == "episode":
         # If the upload explicitly pins a specific season/episode that conflicts, reject it.
         combined = f"{row.get('zh_title') or ''} {row.get('en_title') or ''}"
+        req_season = _safe_int(video.get("season"))
+        req_episode = _safe_int(video.get("episode"))
         se_match = _SEASON_EP_SXXEXX_RE.search(combined)
         if se_match:
-            if int(se_match.group("season")) != int(video["season"]) or int(se_match.group("episode")) != int(video["episode"]):
+            if (req_season is not None and int(se_match.group("season")) != req_season) or (
+                req_episode is not None and int(se_match.group("episode")) != req_episode
+            ):
                 return False
         else:
             explicit_season = _explicit_single_season(combined)
-            if explicit_season is not None and explicit_season != int(video["season"]):
+            if explicit_season is not None and req_season is not None and explicit_season != req_season:
                 return False
     return True
 
@@ -821,6 +828,14 @@ def _normalize_line_endings(content):
 
 
 def _safe_int(value):
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            parsed = _safe_int(item)
+            if parsed is not None:
+                return parsed
+        return None
     try:
         return int(value)
     except (TypeError, ValueError):

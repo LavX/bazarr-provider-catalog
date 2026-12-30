@@ -257,18 +257,21 @@ def derive_matches(video, item):
     if item.get("media_type") == "episode":
         if _title_matches(video.get("series"), item.get("title")):
             matches.append("series")
-        if item.get("season") is not None and video.get("season") is not None:
-            if int(item["season"]) == int(video["season"]):
+        req_season = _safe_int(video.get("season"))
+        req_episode = _safe_int(video.get("episode"))
+        if item.get("season") is not None and req_season is not None:
+            if int(item["season"]) == req_season:
                 matches.append("season")
-        if item.get("episode") is not None and video.get("episode") is not None:
-            if int(item["episode"]) == int(video["episode"]):
+        if item.get("episode") is not None and req_episode is not None:
+            if int(item["episode"]) == req_episode:
                 matches.append("episode")
     else:
         if _title_matches(video.get("title"), item.get("title")):
             matches.append("title")
-        if video.get("year") is not None and item.get("year") is not None:
-            if int(video["year"]) == int(item["year"]):
-                matches.append("year")
+        req_year = _safe_int(video.get("year"))
+        item_year = _safe_int(item.get("year"))
+        if req_year is not None and item_year is not None and req_year == item_year:
+            matches.append("year")
 
     if item.get("fps") and video.get("fps"):
         try:
@@ -332,8 +335,12 @@ class SloPodnapisiProvider:
             _sleep(config)
             params = {"isci": query, "j": ALPHA3_TO_QUERY_ID[alpha3]}
             if media_type == "episode":
-                params["se"] = str(int(video["season"]))
-                params["ep"] = str(int(video["episode"]))
+                req_season = _safe_int(video.get("season"))
+                req_episode = _safe_int(video.get("episode"))
+                if req_season is None or req_episode is None:
+                    return []
+                params["se"] = str(req_season)
+                params["ep"] = str(req_episode)
             search_url = f"{SEARCH_URL}?{urllib.parse.urlencode(params)}"
             body = self._http_get(search_url, referer=SEARCH_URL, max_bytes=MAX_PAGE_BYTES)
             rows = parse_search_results(body)
@@ -573,15 +580,19 @@ def _row_matches_video(row, video, media_type):
             return False
         if not _title_matches(video.get("title"), row.get("title")):
             return False
-        if video.get("year") is not None and row.get("year") is not None:
-            if abs(int(video["year"]) - int(row["year"])) > 1:
+        req_year = _safe_int(video.get("year"))
+        row_year = _safe_int(row.get("year"))
+        if req_year is not None and row_year is not None:
+            if abs(req_year - row_year) > 1:
                 return False
         return True
     if not _title_matches(video.get("series"), row.get("title")):
         return False
-    if row.get("season") is None or row.get("episode") is None:
+    req_season = _safe_int(video.get("season"))
+    req_episode = _safe_int(video.get("episode"))
+    if row.get("season") is None or row.get("episode") is None or req_season is None or req_episode is None:
         return False
-    return int(row["season"]) == int(video["season"]) and int(row["episode"]) == int(video["episode"])
+    return int(row["season"]) == req_season and int(row["episode"]) == req_episode
 
 
 def _default_release_name(item):
@@ -668,6 +679,14 @@ def _normalize_line_endings(content):
 
 
 def _safe_int(value):
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            parsed = _safe_int(item)
+            if parsed is not None:
+                return parsed
+        return None
     try:
         return int(value)
     except (TypeError, ValueError):
