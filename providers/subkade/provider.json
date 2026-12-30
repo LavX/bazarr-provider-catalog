@@ -1,0 +1,50 @@
+{
+  "api_version": "bazarr.provider-hub.v1",
+  "bundle_sha256": "cd99a4600ccd91b03dde7e9b37ad22f16192df5292036501577bc5b6540f28b3",
+  "config_schema": {
+    "additionalProperties": false,
+    "properties": {
+      "request_delay_ms": {
+        "default": 0,
+        "description": "Optional politeness delay between HTTP calls to subkade.ir.",
+        "maximum": 5000,
+        "minimum": 0,
+        "title": "Delay between requests (ms)",
+        "type": "integer"
+      }
+    },
+    "type": "object"
+  },
+  "dependencies": {
+    "requirements": []
+  },
+  "description": "Searches Subkade (subkade.ir) via WordPress REST API and post pages for Persian, Arabic, and English movie and episode subtitles. Archives are extracted host-side.",
+  "entry_class": "SubkadeProvider",
+  "entry_module": "provider",
+  "files": {
+    "provider.py": "47077ea9df69ee40b644d1a8d961937cab18962a1bab317befd724231e3c55fa"
+  },
+  "languages": [
+    "ara",
+    "eng",
+    "fas"
+  ],
+  "name": "Subkade",
+  "provider_id": "subkade",
+  "schema_version": 1,
+  "secret_fields": [],
+  "source": {
+    "catalog_url": "https://github.com/LavX/bazarr-provider-catalog/blob/main/catalog.json",
+    "commit": "0000000000000000000000000000000000000000",
+    "path": "providers/subkade",
+    "ref": "main",
+    "repo": "LavX/bazarr-provider-catalog",
+    "trusted": true,
+    "type": "github"
+  },
+  "supported_media": [
+    "movie",
+    "episode"
+  ],
+  "version": "0.1.0"
+}

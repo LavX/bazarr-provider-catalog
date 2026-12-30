@@ -1,0 +1,48 @@
+{
+  "api_version": "bazarr.provider-hub.v1",
+  "bundle_sha256": "82b33d64711647ca24574c4adec2ff8de9b3fca8cd3ee7236353539eeb0dedcc",
+  "config_schema": {
+    "additionalProperties": false,
+    "properties": {
+      "request_delay_ms": {
+        "default": 0,
+        "description": "Optional politeness delay between HTTP calls to banglasubtitle.com.",
+        "maximum": 5000,
+        "minimum": 0,
+        "title": "Delay between requests (ms)",
+        "type": "integer"
+      }
+    },
+    "type": "object"
+  },
+  "dependencies": {
+    "requirements": []
+  },
+  "description": "Searches BanglaSubtitle (banglasubtitle.com) via WordPress REST API and WPDM packages for Bengali movie and episode subtitles. Archives are extracted host-side.",
+  "entry_class": "BanglaSubtitleProvider",
+  "entry_module": "provider",
+  "files": {
+    "provider.py": "aebd8850b7cbe695cf6a2b3c3cc27de261e013880384eccd1ca96dcba2da91d8"
+  },
+  "languages": [
+    "ben"
+  ],
+  "name": "BanglaSubtitle",
+  "provider_id": "banglasubtitle",
+  "schema_version": 1,
+  "secret_fields": [],
+  "source": {
+    "catalog_url": "https://github.com/LavX/bazarr-provider-catalog/blob/main/catalog.json",
+    "commit": "0000000000000000000000000000000000000000",
+    "path": "providers/banglasubtitle",
+    "ref": "main",
+    "repo": "LavX/bazarr-provider-catalog",
+    "trusted": true,
+    "type": "github"
+  },
+  "supported_media": [
+    "movie",
+    "episode"
+  ],
+  "version": "0.1.0"
+}
