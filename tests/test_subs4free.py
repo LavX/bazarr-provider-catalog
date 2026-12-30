@@ -625,8 +625,8 @@ class Subs4FreeProviderTests(unittest.TestCase):
         self.assertEqual(len(posts), 1)
 
 
-def _anubis_auth_cookie(host="www.subs4free.info"):
-    return Cookie(0, "techaro.lol-anubis-auth", "token", None, False, host, False, False,
+def _anubis_auth_cookie(host="www.subs4free.info", name="techaro.lol-anubis-auth"):
+    return Cookie(0, name, "token", None, False, host, False, False,
                   "/", True, True, None, False, None, None, {})
 
 
@@ -703,6 +703,41 @@ class Subs4FreeAnubisTests(unittest.TestCase):
         provider._fetch = fetch
         self.assertEqual(provider._http_get(url), SEARCH_HTML)
         self.assertEqual(len(calls), 3)
+
+    def test_get_accepts_the_suffixed_auth_cookie(self):
+        # Anubis can append a hash of its cookie settings to the cookie name, as the site
+        # does since v1.29.1. The clearance is valid, so one solve must be enough.
+        provider = self.mod.Subs4FreeProvider()
+        jar = provider._cookie_jar
+        calls = []
+
+        def fetch(request, timeout, opener=None):
+            del timeout, opener
+            calls.append(request.full_url)
+            if "pass-challenge" in request.full_url:
+                provider._cookie_jar.set_cookie(_anubis_auth_cookie(name="techaro.lol-anubis-auth-347ddb4a"))
+                return 302, request.full_url, b""
+            return 200, request.full_url, CHALLENGE_HTML if len(calls) == 1 else SEARCH_HTML
+
+        provider._fetch = fetch
+        self.assertEqual(provider._http_get("https://www.subs4free.info/"), SEARCH_HTML)
+        self.assertEqual(len(calls), 3)
+        self.assertIs(provider._cookie_jar, jar)
+
+    def test_only_an_auth_cookie_counts_as_clearance(self):
+        cases = {
+            "techaro.lol-anubis-auth": True,
+            "techaro.lol-anubis-auth-347ddb4a": True,
+            "techaro.lol-anubis-cookie-verification": False,
+            "techaro.lol-anubis-cookie-verification-347ddb4a": False,
+            "techaro.lol-anubis-auth-original-referer": False,
+            "PHPSESSID": False,
+        }
+        for name, expected in cases.items():
+            with self.subTest(name=name):
+                provider = self.mod.Subs4FreeProvider()
+                provider._cookie_jar.set_cookie(_anubis_auth_cookie(name=name))
+                self.assertEqual(provider._has_anubis_auth("www.subs4free.info"), expected)
 
     def test_post_is_resent_after_challenge(self):
         provider = self.mod.Subs4FreeProvider()

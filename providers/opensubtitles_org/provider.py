@@ -99,6 +99,9 @@ _ANUBIS_CHALLENGE_OPEN_RE = re.compile(
     re.I,
 )
 _SCRIPT_CLOSE_RE = re.compile(r"</script>", re.I | re.ASCII)
+# Anubis can append a hash of its cookie settings to the name (DynamicCookieSuffix), as in
+# techaro.lol-anubis-auth-347ddb4a.
+_ANUBIS_AUTH_COOKIE_RE = re.compile(r"-anubis-auth(?:-[0-9a-f]+)?\Z")
 _YEAR_PAREN_RE = re.compile(r"\(\d{4}\)")
 
 _ALPHA3_TO_ALPHA2 = {
@@ -1072,7 +1075,7 @@ def solve_anubis_challenge(session, challenge_url, original_url, timeout=DEFAULT
         (cookie.domain, cookie.path, cookie.name, cookie.value)
         for response in [*getattr(solved, "history", []), solved]
         for cookie in response.cookies
-        if cookie.name.endswith("-anubis-auth") and not cookie.is_expired()
+        if _ANUBIS_AUTH_COOKIE_RE.search(cookie.name) and not cookie.is_expired()
     }
     cookies = {
         cookie.name: cookie.value
