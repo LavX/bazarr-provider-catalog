@@ -23,10 +23,10 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Validate catalog and manifests
         run: python3 -B -m sdk validate
-      - name: catalog.json is up to date
+      - name: catalog.json and the README provider table are up to date
         run: |
           python3 -B -m sdk build-catalog
-          git diff --exit-code -- catalog.json providers
+          git diff --exit-code -- catalog.json README.md providers
       - name: Install pinned provider test dependencies
         # The ai-cloudscraper, smokehub, SubCentral and GreekSubs.pro (guessit) tests import real modules.
         # Pin to the versions and hashes locked in the manifests (derived here, single

@@ -39,6 +39,9 @@ _DEPENDENCY_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 _DEPENDENCY_VERSION_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.!+~-]*")
 _PROVIDER_ID_RE = re.compile(r"^[a-z][a-z0-9_]{1,63}$")
 _CONFIG_KEY_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+# A row of the README provider table: the folder it links to, the version, then the hand-written notes.
+_README_ROW_RE = re.compile(r"(\| \[`[^`]+`\]\(providers/(?P<folder>[^/)]+)/\) \| )[^|]*?( \| .*)")
+README_TABLE_HEADER = ("| Provider | Version | Notes |", "| --- | --- | --- |")
 _ENTRY_MODULE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 ALLOWED_MEDIA = {"movie", "episode"}
 SUPPORTED_CONFIG_TYPES = {"string", "boolean", "number", "integer"}
@@ -372,6 +375,40 @@ def build_catalog(root, write_manifests=False):
         "name": CATALOG_NAME,
         "providers": [{"manifest": manifest} for manifest in manifests],
     }
+
+
+def sync_readme_table(text, catalog):
+    """Return the README text with its provider table matching the catalog.
+
+    Versions come from the manifests and rows are sorted by provider folder. The notes of an existing row
+    are kept; a new provider starts with its manifest description, and a removed one loses its row.
+    """
+    lines = text.split("\n")
+    start = next((i for i in range(len(lines)) if tuple(lines[i:i + 2]) == README_TABLE_HEADER), None)
+    if start is None:
+        raise CatalogError("README.md has no provider table (| Provider | Version | Notes |)")
+    start += len(README_TABLE_HEADER)
+    end = start
+    rows = {}
+    while end < len(lines) and lines[end].startswith("|"):
+        match = _README_ROW_RE.fullmatch(lines[end])
+        if match is None:
+            raise CatalogError(f"README.md line {end + 1} is not a provider table row: {lines[end][:80]}")
+        if match["folder"] in rows:
+            raise CatalogError(f"README.md lists providers/{match['folder']}/ twice")
+        rows[match["folder"]] = match
+        end += 1
+    table = {}
+    for item in catalog["providers"]:
+        manifest = item["manifest"]
+        folder = PurePosixPath(manifest["source"]["path"]).name
+        row = rows.get(folder)
+        if row is not None:
+            table[folder] = f"{row[1]}{manifest['version']}{row[3]}"
+        else:
+            notes = " ".join(manifest["description"].split()).replace("|", "\\|")
+            table[folder] = f"| [`{manifest['provider_id']}`](providers/{folder}/) | {manifest['version']} | {notes} |"
+    return "\n".join(lines[:start] + [table[folder] for folder in sorted(table)] + lines[end:])
 
 
 def validate_catalog(root):
@@ -1227,6 +1264,14 @@ def command_build_catalog(args):
         except ValueError:
             display_path = output_path
         print(f"wrote {display_path}")
+        # validate does not check the table: it also gates feed signing, which a README must never block.
+        readme_path = root / "README.md"
+        if readme_path.is_file():
+            readme = readme_path.read_text(encoding="utf-8")
+            synced = sync_readme_table(readme, catalog)
+            if synced != readme:
+                readme_path.write_text(synced, encoding="utf-8")
+                print("wrote README.md")
     return 0
 
 
@@ -1373,7 +1418,7 @@ def build_parser():
     hash_command.add_argument("provider_dir", help="provider directory to hash")
     hash_command.set_defaults(func=command_hash)
 
-    build = subparsers.add_parser("build-catalog", help="build catalog.json from providers/*/provider.json")
+    build = subparsers.add_parser("build-catalog", help="build catalog.json and the README provider table from providers/*/provider.json")
     build.add_argument("root", nargs="?", default=".", help="catalog root directory")
     build.add_argument("--output", default="catalog.json", help="output path relative to root")
     build.add_argument("--stdout", action="store_true", help="write generated catalog to stdout")

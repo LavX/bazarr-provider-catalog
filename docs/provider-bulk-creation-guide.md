@@ -284,6 +284,6 @@ For each provider:
 8. Run `python3 -B -m sdk build-catalog`.
 9. Stage the provider on a test Bazarr+ server and restart it.
 10. Verify compat search, download, stream bytes, and logs.
-11. Commit only provider files, fixtures, tests, catalog changes, and docs that belong to that provider.
+11. Commit only provider files, fixtures, tests, catalog changes, the README table row, and docs that belong to that provider.
 
 This keeps each provider independently reviewable and prevents one weak scraper from blocking the whole batch.
