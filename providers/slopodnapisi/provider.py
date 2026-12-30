@@ -33,48 +33,37 @@ SUBTITLE_EXTENSIONS = (".srt", ".sub", ".ass", ".ssa", ".vtt", ".txt")
 _TAG_RE = re.compile(r"<[^<>]+>")
 _WS_RE = re.compile(r"\s+")
 _NON_ALNUM_RE = re.compile(r"[\W_]+", re.UNICODE)
-_TITLE_LINK_RE = re.compile(
-    r'<span\b[^<>]*\bclass=["\']podnapisi_podnapis_text_levo["\'][^<>]*>\s*'
-    r'<a\b[^<>]*\bhref=["\'](?P<href>[^"\']+/info/p/(?P<id>\d+)/[^"\']+)["\'][^<>]*>(?P<title>[^<]+)</a>',
-    re.I,
-)
-_FLAG_RE = re.compile(r'class=["\']podnapisi_jezik_slikca["\'][^<>]*\bsrc=["\'][^"\']*/(?P<flag>[a-z]+\.png)["\']', re.I)
-_FPS_RE = re.compile(r'class=["\']podnapisi_naslov_text_fps["\'][^<>]*>(?P<val>[^<]+)</span>', re.I)
-_CDS_RE = re.compile(r'class=["\']podnapisi_naslov_text_st_cd["\'][^<>]*>(?P<val>[^<]+)</span>', re.I)
-_DOWNLOADS_RE = re.compile(r'class=["\']podnapisi_naslov_text_prenosi["\'][^<>]*>(?P<val>[^<]+)</span>', re.I)
-_UPLOADER_RE = re.compile(
-    r'class=["\']podnapisi_naslov_text_poslal["\'][^<>]*><b>[^<]*</b><span[^<>]*>(?:<a[^<>]*>)?(?P<val>[^<]+)',
-    re.I,
-)
-_SEASON_RE = re.compile(
-    r'class=["\']podnapisi_naslov_text_sezona["\'][^<>]*><b>[^<]*</b><span[^<>]*>(?P<val>[^<]+)</span>',
-    re.I,
-)
-_EPISODE_RE = re.compile(
-    r'class=["\']podnapisi_naslov_text_epizoda["\'][^<>]*><b>[^<]*</b><span[^<>]*>(?P<val>[^<]+)</span>',
-    re.I,
-)
-_RELEASE_ROW_RE = re.compile(
-    r'class=["\']podnapisi_naslov_text_relese[^"\']*["\'][^<>]*><b>[^<]*</b><span[^<>]*>(?P<val>[^<]+)</span>',
-    re.I,
-)
+_ANCHOR_OPEN_RE = re.compile(r"<a\b(?P<attrs>[^<>]*)>", re.I)
+_ANCHOR_CLOSE_RE = re.compile(r"</a>", re.I | re.ASCII)
+_SPAN_OPEN_RE = re.compile(r"<span\b(?P<attrs>[^<>]*)>", re.I)
+_SPAN_CLOSE_RE = re.compile(r"</span>", re.I | re.ASCII)
+_IMG_TAG_RE = re.compile(r"<img\b(?P<attrs>[^<>]*)>", re.I)
+_ATTR_HREF_RE = re.compile(r"(?<![A-Za-z0-9_-])href=['\"](?P<val>[^'\"]+)['\"]", re.I)
+_ATTR_CLASS_RE = re.compile(r"(?<![A-Za-z0-9_-])class=['\"](?P<val>[^'\"]+)['\"]", re.I)
+_ATTR_SRC_RE = re.compile(r"(?<![A-Za-z0-9_-])src=['\"](?P<val>[^'\"]+)['\"]", re.I)
+_INFO_ID_RE = re.compile(r"/info/p/(?P<id>\d+)/", re.I)
 _YEAR_PARENS_RE = re.compile(r"\((19\d{2}|20\d{2})\)\s*$")
-_DETAIL_DOWNLOAD_RE = re.compile(
-    r'<a\b[^<>]*\bhref=["\'](?P<href>[^"\']*prenesi-podnapis/prenos/[^"\']+)["\']',
-    re.I,
-)
-_DETAIL_RELEASE_RE = re.compile(r'class=["\']info_podnapisi_text_relse["\'][^<>]*>(?P<val>[^<]+)</span>', re.I)
+_MEMBER_SXXEXX_RE = re.compile(r"(?<![a-z0-9])s0*(?P<season>\d{1,2})[\s._-]{0,3}e0*(?P<episode>\d{1,3})(?!\d)", re.I)
+_MEMBER_X_RE = re.compile(r"(?<!\d)(?P<season>\d{1,2})x0*(?P<episode>\d{1,3})(?!\d)", re.I)
 
 
 def _verify_slopodnapisi_url(url):
-    raw = str(url or "").strip()
+    raw = str(url or "")
+    if not raw or raw != raw.strip() or "\\" in raw or any(ord(ch) < 32 or ch.isspace() for ch in raw):
+        raise ValueError("slopodnapisi URL contains disallowed whitespace, backslash, or control characters")
     split = urllib.parse.urlsplit(raw)
     if split.username is not None or split.password is not None or "@" in split.netloc:
         raise ValueError("slopodnapisi URL must not contain credentials")
     host, _, port = split.netloc.lower().partition(":")
     if split.scheme.lower() != "https" or port not in ("", "443"):
         raise ValueError("slopodnapisi URL must target https://www.slo-podnapisi.net")
-    if not host or not all(ch.isalnum() or ch in ".-" for ch in host):
+    if (
+        not host
+        or host.startswith(".")
+        or host.endswith(".")
+        or ".." in host
+        or not all(("a" <= ch <= "z") or ("0" <= ch <= "9") or ch in ".-" for ch in host)
+    ):
         raise ValueError("slopodnapisi URL must target https://www.slo-podnapisi.net")
     if host != "slo-podnapisi.net" and not host.endswith(".slo-podnapisi.net"):
         raise ValueError("slopodnapisi URL must target https://www.slo-podnapisi.net")
@@ -101,23 +90,20 @@ def parse_search_results(body):
     rows = []
     for chunk in parts[1:]:
         block = chunk[:4000]
-        title_match = _TITLE_LINK_RE.search(block)
-        if not title_match:
+        title_info = _extract_title_link(block)
+        if not title_info:
             continue
-        href = html.unescape(title_match.group("href"))
-        subtitle_id = title_match.group("id")
-        raw_title = _strip_tags(title_match.group("title"))
+        subtitle_id, href, raw_title = title_info
         title, year = _parse_title_year(raw_title)
-        flag_match = _FLAG_RE.search(block)
-        lang_alpha3 = FLAG_TO_ALPHA3.get(flag_match.group("flag").lower()) if flag_match else None
-        fps = _parse_float(_first_group(_FPS_RE, block))
-        num_cds = _parse_int(_first_group(_CDS_RE, block))
-        downloads = _parse_int(_first_group(_DOWNLOADS_RE, block))
-        uploader_raw = _strip_tags(_first_group(_UPLOADER_RE, block))
-        uploader = _clean_uploader(uploader_raw)
-        season = _parse_int(_first_group(_SEASON_RE, block))
-        episode = _parse_int(_first_group(_EPISODE_RE, block))
-        release_preview = _strip_tags(_first_group(_RELEASE_ROW_RE, block))
+        lang_alpha3 = _extract_flag_lang(block)
+        spans = _extract_span_fields(block)
+        fps = _parse_float(spans.get("podnapisi_naslov_text_fps", ""))
+        num_cds = _parse_int(spans.get("podnapisi_naslov_text_st_cd", ""))
+        downloads = _parse_int(spans.get("podnapisi_naslov_text_prenosi", ""))
+        uploader = _clean_uploader(spans.get("podnapisi_naslov_text_poslal", ""))
+        season = _parse_int(spans.get("podnapisi_naslov_text_sezona", ""))
+        episode = _parse_int(spans.get("podnapisi_naslov_text_epizoda", ""))
+        release_preview = _clean_release_label(spans.get("release", ""))
         rows.append(
             {
                 "subtitle_id": subtitle_id,
@@ -139,16 +125,130 @@ def parse_search_results(body):
 
 def parse_detail_page(body, page_url=BASE_URL):
     text = _decode_html(body)
-    dl_match = _DETAIL_DOWNLOAD_RE.search(text)
-    download_url = urllib.parse.urljoin(page_url or BASE_URL + "/", html.unescape(dl_match.group("href"))) if dl_match else None
-    rel_match = _DETAIL_RELEASE_RE.search(text)
-    release = _strip_tags(rel_match.group("val")) if rel_match else ""
+    download_url = None
+    for a_open in _ANCHOR_OPEN_RE.finditer(text):
+        href_match = _ATTR_HREF_RE.search(a_open.group("attrs"))
+        if not href_match:
+            continue
+        href = html.unescape(href_match.group("val")).strip()
+        if "prenesi-podnapis/prenos/" in href.lower():
+            download_url = urllib.parse.urljoin(page_url or BASE_URL + "/", href)
+            break
+
+    release = ""
+    pos = 0
+    while True:
+        s_open = _SPAN_OPEN_RE.search(text, pos)
+        if not s_open:
+            break
+        s_close = _SPAN_CLOSE_RE.search(text, s_open.end())
+        if not s_close:
+            break
+        pos = s_close.end()
+        cls_match = _ATTR_CLASS_RE.search(s_open.group("attrs"))
+        if cls_match and "info_podnapisi_text_relse" in cls_match.group("val").split():
+            release = _strip_tags(text[s_open.end():s_close.start()])
+            break
     if release.lower() in ("ni podatka", "n/a", "-"):
         release = ""
     return {
         "download_url": download_url,
         "release": release,
     }
+
+
+def _extract_title_link(block):
+    pos = 0
+    while True:
+        s_open = _SPAN_OPEN_RE.search(block, pos)
+        if not s_open:
+            return None
+        s_close = _SPAN_CLOSE_RE.search(block, s_open.end())
+        if not s_close:
+            return None
+        pos = s_close.end()
+        cls_match = _ATTR_CLASS_RE.search(s_open.group("attrs"))
+        if not cls_match or "podnapisi_podnapis_text_levo" not in cls_match.group("val").split():
+            continue
+        inner = block[s_open.end():s_close.start()]
+        a_open = _ANCHOR_OPEN_RE.search(inner)
+        if not a_open:
+            return None
+        a_close = _ANCHOR_CLOSE_RE.search(inner, a_open.end())
+        if not a_close:
+            return None
+        href_match = _ATTR_HREF_RE.search(a_open.group("attrs"))
+        if not href_match:
+            return None
+        href = html.unescape(href_match.group("val")).strip()
+        id_match = _INFO_ID_RE.search(href)
+        if not id_match:
+            return None
+        return id_match.group("id"), href, _strip_tags(inner[a_open.end():a_close.start()])
+
+
+def _extract_flag_lang(block):
+    for img in _IMG_TAG_RE.finditer(block):
+        attrs = img.group("attrs")
+        cls_match = _ATTR_CLASS_RE.search(attrs)
+        if not cls_match or "podnapisi_jezik_slikca" not in cls_match.group("val").split():
+            continue
+        src_match = _ATTR_SRC_RE.search(attrs)
+        if not src_match:
+            continue
+        basename = os.path.basename(urllib.parse.urlsplit(src_match.group("val")).path).lower()
+        return FLAG_TO_ALPHA3.get(basename)
+    return None
+
+
+def _extract_span_fields(block):
+    fields = {}
+    simple_classes = {
+        "podnapisi_naslov_text_fps",
+        "podnapisi_naslov_text_st_cd",
+        "podnapisi_naslov_text_prenosi",
+    }
+    nested_classes = {
+        "podnapisi_naslov_text_poslal",
+        "podnapisi_naslov_text_sezona",
+        "podnapisi_naslov_text_epizoda",
+    }
+    pos = 0
+    while True:
+        s_open = _SPAN_OPEN_RE.search(block, pos)
+        if not s_open:
+            break
+        cls_match = _ATTR_CLASS_RE.search(s_open.group("attrs"))
+        cls_tokens = cls_match.group("val").split() if cls_match else []
+        s_close = _SPAN_CLOSE_RE.search(block, s_open.end())
+        if not s_close:
+            break
+        matched_simple = next((c for c in cls_tokens if c in simple_classes), None)
+        if matched_simple:
+            if matched_simple not in fields:
+                fields[matched_simple] = _strip_tags(block[s_open.end():s_close.start()])
+            pos = s_close.end()
+            continue
+        matched_nested = next((c for c in cls_tokens if c in nested_classes), None)
+        is_release = any(c.startswith("podnapisi_naslov_text_relese") for c in cls_tokens)
+        if matched_nested or is_release:
+            # These wrappers contain <b>Label:</b><span class="crna_barva">VALUE</span></span>
+            inner_open = _SPAN_OPEN_RE.search(block, s_open.end(), s_close.start())
+            if inner_open:
+                val = _strip_tags(block[inner_open.end():s_close.start()])
+            else:
+                val = _strip_tags(block[s_open.end():s_close.start()])
+            key = matched_nested if matched_nested else "release"
+            if key not in fields:
+                fields[key] = val
+            pos = s_close.end()
+            continue
+        pos = s_open.end()
+    return fields
+
+
+def _clean_release_label(value):
+    return re.sub(r"^Release:\s*", "", value or "", flags=re.I).strip()
 
 
 def derive_matches(video, item):
@@ -404,14 +504,46 @@ def _select_zip_member(body, payload):
             and name.lower().endswith(SUBTITLE_EXTENSIONS)
             and not os.path.basename(name).startswith(".")
         ]
-    if len(members) < 2:
+    if not members:
         return None
+    want_forced = bool(payload.get("forced"))
+    eligible = [name for name in members if _entry_flags(name)[0] == want_forced]
+    if not eligible:
+        raise ValueError("slopodnapisi archive contains no subtitle matching requested forced variant")
+
     season = _safe_int(payload.get("season"))
     episode = _safe_int(payload.get("episode"))
-    if season is None or episode is None:
+    if season is not None and episode is not None:
+        matches = [name for name in eligible if _member_has_episode(name, season, episode)]
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            return None
+        non_conflicting = [name for name in eligible if _member_episode_compatible(name, season, episode)]
+        if not non_conflicting:
+            raise ValueError(f"slopodnapisi archive contains no subtitle matching S{season:02d}E{episode:02d}")
+        if len(non_conflicting) == 1 and len(non_conflicting) < len(members):
+            return non_conflicting[0]
         return None
-    matches = [name for name in members if _member_has_episode(name, season, episode)]
-    return matches[0] if len(matches) == 1 else None
+    if len(eligible) == 1 and len(eligible) < len(members):
+        return eligible[0]
+    return None
+
+
+def _entry_flags(text):
+    normalized = _normalize_release(text)
+    forced = bool(re.search(r"(?:^|\.)forced(?:\.|$)", normalized))
+    hi = bool(re.search(r"(?:^|\.)(?:hi|sdh|cc)(?:\.|$)", normalized))
+    return forced, hi
+
+
+def _member_episode_compatible(name, season, episode):
+    text = (name or "").lower()
+    for pat in (_MEMBER_SXXEXX_RE, _MEMBER_X_RE):
+        match = pat.search(text)
+        if match:
+            return int(match.group("season")) == season and int(match.group("episode")) == episode
+    return True
 
 
 def _member_has_episode(name, season, episode):

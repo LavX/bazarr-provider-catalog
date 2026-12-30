@@ -34,27 +34,27 @@ BITMAP_MARKERS = (".sup", "-sup", "_sup", "sups.")
 _TAG_RE = re.compile(r"<[^<>]+>")
 _WS_RE = re.compile(r"\s+")
 _NON_ALNUM_RE = re.compile(r"[\W_]+", re.UNICODE)
-_SHOW_LINK_RE = re.compile(
-    r'<a\b[^<>]*\bhref=["\']/?show\.php\?id=(?P<id>[A-Za-z0-9_-]+)["\'][^<>]*>(?P<title>[^<]*)</a>',
-    re.I,
-)
-_MOVIE_OPTION_RE = re.compile(r'<p\b[^<>]*\bclass=["\']movie__option["\'][^<>]*>(?P<body>[^<]+)</p>', re.I)
+_ANCHOR_OPEN_RE = re.compile(r"<a\b(?P<attrs>[^<>]*)>", re.I)
+_ANCHOR_CLOSE_RE = re.compile(r"</a>", re.I | re.ASCII)
+_P_OPEN_RE = re.compile(r"<p\b(?P<attrs>[^<>]*)>", re.I)
+_P_CLOSE_RE = re.compile(r"</p>", re.I | re.ASCII)
+_SPAN_OPEN_RE = re.compile(r"<span\b(?P<attrs>[^<>]*)>", re.I)
+_SPAN_CLOSE_RE = re.compile(r"</span>", re.I | re.ASCII)
+_META_TAG_RE = re.compile(r"<meta\b(?P<attrs>[^<>]*)>", re.I)
+_ATTR_HREF_RE = re.compile(r"(?<![A-Za-z0-9_-])href=['\"](?P<val>[^'\"]+)['\"]", re.I)
+_ATTR_CLASS_RE = re.compile(r"(?<![A-Za-z0-9_-])class=['\"](?P<val>[^'\"]+)['\"]", re.I)
+_ATTR_CONTENT_RE = re.compile(r"(?<![A-Za-z0-9_-])content=['\"](?P<val>[^'\"]*)['\"]", re.I)
+_SHOW_HREF_RE = re.compile(r"^/?show\.php\?id=(?P<id>[A-Za-z0-9_-]+)$", re.I)
 _IMDB_RE = re.compile(r"\b(tt\d{6,9})\b", re.I)
 _YEAR_PARENS_RE = re.compile(r"\((19\d{2}|20\d{2})\)")
-_SIZE_RE = re.compile(r"fa-hdd-o[^>]*></span>\s*([0-9.]+)\s*(KB|MB|GB|B)", re.I)
-_DOWNLOADS_RE = re.compile(r"fa-download[^>]*></span>\s*(\d+)", re.I)
-_BADGE_SLOW_RE = re.compile(r'btn--slow["\'][^>]*>(?:<a[^<>]*>)?(?P<val>[^<]+)', re.I)
-_BADGE_INFO_RE = re.compile(r'btn--info["\'][^>]*>(?P<val>[^<]+)', re.I)
-_BADGE_SHINE_RE = re.compile(r'btn--shine["\'][^>]*>(?P<val>[^<]+)', re.I)
-_BADGE_WARNING_RE = re.compile(r'btn--warning["\'][^>]*>(?P<val>[^<]+)', re.I)
-_UPLOADER_RE = re.compile(r'href=["\']/search\.php\?[^"\']*type=user[^"\']*["\'][^<>]*>(?P<val>[^<]+)</a>', re.I)
+_SIZE_RE = re.compile(r"fa-hdd-o[^<>]*></span>\s*([0-9.]+)\s*(KB|MB|GB|B)", re.I)
+_DOWNLOADS_RE = re.compile(r"fa-download[^<>]*></span>\s*(\d+)", re.I)
 _FORM_OPEN_RE = re.compile(r"<form\b(?P<attrs>[^<>]*)>", re.I)
 _FORM_CLOSE_RE = re.compile(r"</form>", re.I | re.ASCII)
-_ACTION_RE = re.compile(r"\baction=['\"](?P<action>[^'\"]+)['\"]", re.I)
+_ACTION_RE = re.compile(r"(?<![A-Za-z0-9_-])action=['\"](?P<action>[^'\"]+)['\"]", re.I)
 _INPUT_TAG_RE = re.compile(r"<input\b(?P<attrs>[^<>]*)>", re.I)
-_ATTR_NAME_RE = re.compile(r"\bname=['\"](?P<val>[^'\"]+)['\"]", re.I)
-_ATTR_VALUE_RE = re.compile(r"\bvalue=['\"](?P<val>[^'\"]*)['\"]", re.I)
-_META_DESC_RE = re.compile(r'<meta\b[^<>]*\bname=["\']description["\'][^<>]*\bcontent=["\'](?P<val>[^"\']+)["\']', re.I)
+_ATTR_NAME_RE = re.compile(r"(?<![A-Za-z0-9_-])name=['\"](?P<val>[^'\"]+)['\"]", re.I)
+_ATTR_VALUE_RE = re.compile(r"(?<![A-Za-z0-9_-])value=['\"](?P<val>[^'\"]*)['\"]", re.I)
 _SEASON_EP_SXXEXX_RE = re.compile(r"(?<![a-z0-9])s0*(?P<season>\d{1,2})[\s._-]{0,3}e0*(?P<episode>\d{1,3})(?!\d)", re.I)
 _SEASON_ONLY_EN_RE = re.compile(r"(?<![a-z0-9])(?:season\s{0,3}|s)0*(?P<season>\d{1,2})(?!\d)", re.I)
 _SEASON_CN_RE = re.compile(r"第\s{0,3}([0-9一二三四五六七八九十]{1,3})\s{0,3}季")
@@ -62,14 +62,22 @@ _CN_NUM = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7,
 
 
 def _verify_r3sub_url(url):
-    raw = str(url or "").strip()
+    raw = str(url or "")
+    if not raw or raw != raw.strip() or "\\" in raw or any(ord(ch) < 32 or ch.isspace() for ch in raw):
+        raise ValueError("r3sub URL contains disallowed whitespace, backslash, or control characters")
     split = urllib.parse.urlsplit(raw)
     if split.username is not None or split.password is not None or "@" in split.netloc:
         raise ValueError("r3sub URL must not contain credentials")
     host, _, port = split.netloc.lower().partition(":")
     if split.scheme.lower() != "https" or port not in ("", "443"):
         raise ValueError("r3sub URL must target https://r3sub.com")
-    if not host or not all(ch.isalnum() or ch in ".-" for ch in host):
+    if (
+        not host
+        or host.startswith(".")
+        or host.endswith(".")
+        or ".." in host
+        or not all(("a" <= ch <= "z") or ("0" <= ch <= "9") or ch in ".-" for ch in host)
+    ):
         raise ValueError("r3sub URL must target https://r3sub.com")
     if host not in ("r3sub.com", "www.r3sub.com"):
         raise ValueError("r3sub URL must target https://r3sub.com")
@@ -97,21 +105,14 @@ def parse_search_results(body):
     for chunk in parts[1:]:
         end_idx = chunk.find('<div class="clearfix">')
         block = chunk[:end_idx] if end_idx >= 0 else chunk[:4000]
-        show_match = _SHOW_LINK_RE.search(block)
-        if not show_match:
+        sub_id, zh_title, uploader = _extract_card_links(block)
+        if not sub_id:
             continue
-        sub_id = show_match.group("id")
-        zh_title = _strip_tags(show_match.group("title"))
-        option_match = _MOVIE_OPTION_RE.search(block)
-        raw_option = _strip_tags(option_match.group("body")) if option_match else ""
+        raw_option = _extract_movie_option(block)
         en_title, year = _parse_title_year(raw_option)
         imdb_match = _IMDB_RE.search(block)
         imdb_id = imdb_match.group(1).lower() if imdb_match else None
-        media_badge = _first_group(_BADGE_SLOW_RE, block)
-        source_badge = _first_group(_BADGE_INFO_RE, block)
-        lang_badge = _first_group(_BADGE_SHINE_RE, block)
-        format_badge = _first_group(_BADGE_WARNING_RE, block)
-        uploader = _first_group(_UPLOADER_RE, block)
+        badges = _extract_card_badges(block)
         size_kb = _parse_size_kb(block)
         downloads = _parse_downloads(block)
         rows.append(
@@ -122,16 +123,81 @@ def parse_search_results(body):
                 "en_title": en_title,
                 "year": year,
                 "imdb_id": imdb_id,
-                "media_badge": media_badge,
-                "source_badge": source_badge,
-                "lang_badge": lang_badge,
-                "format_badge": format_badge,
+                "media_badge": badges.get("btn--slow", ""),
+                "source_badge": badges.get("btn--info", ""),
+                "lang_badge": badges.get("btn--shine", ""),
+                "format_badge": badges.get("btn--warning", ""),
                 "uploader": uploader or None,
                 "size_kb": size_kb,
                 "downloads": downloads,
             }
         )
     return rows
+
+
+def _extract_card_links(block):
+    sub_id = None
+    zh_title = ""
+    uploader = ""
+    pos = 0
+    while True:
+        a_open = _ANCHOR_OPEN_RE.search(block, pos)
+        if not a_open:
+            break
+        a_close = _ANCHOR_CLOSE_RE.search(block, a_open.end())
+        if not a_close:
+            break
+        pos = a_close.end()
+        href_match = _ATTR_HREF_RE.search(a_open.group("attrs"))
+        if not href_match:
+            continue
+        href = html.unescape(href_match.group("val")).strip()
+        if sub_id is None:
+            show_match = _SHOW_HREF_RE.match(href)
+            if show_match:
+                sub_id = show_match.group("id")
+                zh_title = _strip_tags(block[a_open.end():a_close.start()])
+                continue
+        if not uploader and "search.php?" in href.lower() and "type=user" in href.lower():
+            uploader = _strip_tags(block[a_open.end():a_close.start()])
+    return sub_id, zh_title, uploader
+
+
+def _extract_movie_option(block):
+    pos = 0
+    while True:
+        p_open = _P_OPEN_RE.search(block, pos)
+        if not p_open:
+            break
+        p_close = _P_CLOSE_RE.search(block, p_open.end())
+        if not p_close:
+            break
+        pos = p_close.end()
+        cls_match = _ATTR_CLASS_RE.search(p_open.group("attrs"))
+        if cls_match and cls_match.group("val").strip().lower() == "movie__option":
+            return _strip_tags(block[p_open.end():p_close.start()])
+    return ""
+
+
+def _extract_card_badges(block):
+    badges = {}
+    pos = 0
+    while True:
+        s_open = _SPAN_OPEN_RE.search(block, pos)
+        if not s_open:
+            break
+        s_close = _SPAN_CLOSE_RE.search(block, s_open.end())
+        if not s_close:
+            break
+        pos = s_close.end()
+        cls_match = _ATTR_CLASS_RE.search(s_open.group("attrs"))
+        if not cls_match:
+            continue
+        classes = set(cls_match.group("val").split())
+        for key in ("btn--slow", "btn--info", "btn--shine", "btn--warning"):
+            if key in classes and key not in badges:
+                badges[key] = _strip_tags(block[s_open.end():s_close.start()])
+    return badges
 
 
 def parse_show_download_form(body):
@@ -476,14 +542,44 @@ def _select_zip_member(body, payload):
             and name.lower().endswith(SUBTITLE_EXTENSIONS)
             and not os.path.basename(name).startswith(".")
         ]
-    if len(members) < 2:
+    if not members:
         return None
+    want_forced = bool(payload.get("forced"))
+    eligible = [name for name in members if _entry_flags(name)[0] == want_forced]
+    if not eligible:
+        raise ValueError("r3sub archive contains no subtitle matching requested forced variant")
+
     season = _safe_int(payload.get("season"))
     episode = _safe_int(payload.get("episode"))
-    if season is None or episode is None:
+    if season is not None and episode is not None:
+        matches = [name for name in eligible if _member_has_episode(name, season, episode)]
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            return None
+        non_conflicting = [name for name in eligible if _member_episode_compatible(name, season, episode)]
+        if not non_conflicting:
+            raise ValueError(f"r3sub archive contains no subtitle matching S{season:02d}E{episode:02d}")
+        if len(non_conflicting) == 1 and len(non_conflicting) < len(members):
+            return non_conflicting[0]
         return None
-    matches = [name for name in members if _member_has_episode(name, season, episode)]
-    return matches[0] if len(matches) == 1 else None
+    if len(eligible) == 1 and len(eligible) < len(members):
+        return eligible[0]
+    return None
+
+
+def _entry_flags(text):
+    normalized = _normalize_release(text)
+    forced = bool(re.search(r"(?:^|\.)forced(?:\.|$)", normalized))
+    hi = bool(re.search(r"(?:^|\.)(?:hi|sdh|cc)(?:\.|$)", normalized))
+    return forced, hi
+
+
+def _member_episode_compatible(name, season, episode):
+    match = _SEASON_EP_SXXEXX_RE.search(name or "")
+    if not match:
+        return True
+    return int(match.group("season")) == season and int(match.group("episode")) == episode
 
 
 def _member_has_episode(name, season, episode):
@@ -537,12 +633,19 @@ def _extract_forms(text, target_action):
 
 
 def _filename_from_meta(text):
-    meta = _META_DESC_RE.search(text or "")
-    if not meta:
-        return ""
-    desc = html.unescape(meta.group("val"))
-    match = re.search(r"字幕檔名:([^,]+)", desc)
-    return match.group(1).strip() if match else ""
+    for tag in _META_TAG_RE.finditer(text or ""):
+        attrs = tag.group("attrs")
+        name_match = _ATTR_NAME_RE.search(attrs)
+        if not name_match or name_match.group("val").strip().lower() != "description":
+            continue
+        content_match = _ATTR_CONTENT_RE.search(attrs)
+        if not content_match:
+            continue
+        desc = html.unescape(content_match.group("val"))
+        match = re.search(r"字幕檔名:([^,]+)", desc)
+        if match:
+            return match.group(1).strip()
+    return ""
 
 
 def _parse_title_year(raw_option):

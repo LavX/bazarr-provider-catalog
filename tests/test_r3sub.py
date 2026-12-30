@@ -233,11 +233,19 @@ class R3SubHardeningTests(unittest.TestCase):
     def test_url_guard_and_redirect_handler_block_disallowed_targets(self):
         provider = self.mod.R3SubProvider()
         for bad_url in (
+            "",
+            " https://r3sub.com/search.php?s=test",
             "file:///etc/passwd",
             "http://r3sub.com/search.php?s=test",
             "https://evil.example/search.php",
             "https://user:pass@r3sub.com/search.php",
             "https://r3sub.com.evil.example/search.php",
+            "https://evil.example\\.r3sub.com/search.php",
+            "https://.r3sub.com/search.php",
+            "https://a..r3sub.com/search.php",
+            "https://r3sub.com./search.php",
+            "https://r3sub.com/search.php\r\nX-Injected: 1",
+            "https://r3sub.com/search.php\x00",
         ):
             with self.subTest(url=bad_url):
                 with self.assertRaises(ValueError):
@@ -251,11 +259,42 @@ class R3SubHardeningTests(unittest.TestCase):
             handler.redirect_request(req, None, 302, "Found", {}, "file:///etc/passwd")
 
     def test_parsers_stay_linear_on_adversarial_inputs(self):
-        bad_html = '<div class="movie movie--preview">' * 3000 + '<form action="/download.php">' * 3000
+        bad_html = (
+            '<div class="movie movie--preview">'
+            + "<a " + "a" * 30000 + ">"
+            + "<p " + "b" * 30000 + ">"
+            + '<meta name="description" ' + "c" * 30000 + ">"
+            + '<form action="/download.php">' * 2000
+        )
         start = time.perf_counter()
         self.mod.parse_search_results(bad_html)
         self.mod.parse_show_download_form(bad_html)
         self.assertLess(time.perf_counter() - start, 0.1)
+
+    def test_select_zip_member_excludes_forced_for_normal_requests(self):
+        provider = self.mod.R3SubProvider()
+        provider._http_get = lambda *a, **kw: SHOW_INTERSTELLAR
+
+        forced_ep1 = _zip_bytes({
+            "Show.S01E01.forced.srt": b"1\n00:00:01,000 --> 00:00:02,000\nForced\n",
+            "Show.S01E02.srt": b"1\n00:00:01,000 --> 00:00:02,000\nEp2\n",
+        })
+        provider._http_post = lambda url, *a, **kw: DOWNLOAD_STEP2_HTML if url.endswith("/download.php") else forced_ep1
+        with self.assertRaises(ValueError):
+            provider.download({"sub_id": "e346a95772", "season": 1, "episode": 1, "forced": False}, {"alpha3": "zho"}, {})
+
+        mixed = _zip_bytes({
+            "Show.S01E01.forced.srt": b"1\n00:00:01,000 --> 00:00:02,000\nForced\n",
+            "Show.S01E01.srt": b"1\n00:00:01,000 --> 00:00:02,000\nNormal\n",
+        })
+        provider._http_post = lambda url, *a, **kw: DOWNLOAD_STEP2_HTML if url.endswith("/download.php") else mixed
+        res = provider.download({"sub_id": "e346a95772", "season": 1, "episode": 1, "forced": False}, {"alpha3": "zho"}, {})
+        self.assertEqual(res["member"], "Show.S01E01.srt")
+
+        forced_only = _zip_bytes({"Movie.2014.forced.srt": b"1\n00:00:01,000 --> 00:00:02,000\nForced\n"})
+        provider._http_post = lambda url, *a, **kw: DOWNLOAD_STEP2_HTML if url.endswith("/download.php") else forced_only
+        with self.assertRaises(ValueError):
+            provider.download({"sub_id": "e346a95772", "forced": False}, {"alpha3": "zho"}, {})
 
 
 if __name__ == "__main__":

@@ -53,7 +53,7 @@ _TD_OPEN_RE = re.compile(r"<td\b(?P<attrs>[^<>]*)>", re.I)
 _TD_CLOSE_RE = re.compile(r"</td>", re.I | re.ASCII)
 _ANCHOR_OPEN_RE = re.compile(r"<a\b(?P<attrs>[^<>]*)>", re.I)
 _ANCHOR_CLOSE_RE = re.compile(r"</a>", re.I | re.ASCII)
-_HREF_RE = re.compile(r"\bhref=['\"](?P<href>[^'\"]+)['\"]", re.I)
+_HREF_RE = re.compile(r"(?<![A-Za-z0-9_-])href=['\"](?P<href>[^'\"]+)['\"]", re.I)
 _INTSEQ_RE = re.compile(r"(?:\?|&|&amp;)intseq=(?P<id>\d+)", re.I)
 _TAG_RE = re.compile(r"<[^<>]+>")
 _WS_RE = re.compile(r"\s+")
@@ -62,8 +62,10 @@ _YEAR_RE = re.compile(r"(?<!\d)(19\d{2}|20\d{2})(?!\d)")
 _CD_FILENAME_STAR_RE = re.compile(r"filename\*\s*=\s*(?:UTF-8|utf-8)''([^;\r\n]+)")
 _CD_FILENAME_QUOTED_RE = re.compile(r'filename\s*=\s*"([^"\r\n]+)"')
 _CD_FILENAME_PLAIN_RE = re.compile(r"filename\s*=\s*([^;\r\n]+)")
-_SYNC_TAG_RE = re.compile(r"<sync\b[^<>]*\bstart\s*=\s*['\"]?(?P<ms>\d+)['\"]?[^<>]*>", re.I)
-_P_CLASS_RE = re.compile(r"<p\b[^<>]*\bclass\s*=\s*['\"]?(?P<cls>[A-Za-z0-9_-]+)['\"]?[^<>]*>", re.I)
+_SYNC_OPEN_RE = re.compile(r"<sync\b(?P<attrs>[^<>]*)>", re.I)
+_START_ATTR_RE = re.compile(r"(?<![A-Za-z0-9_-])start\s*=\s*['\"]?(?P<ms>\d+)['\"]?", re.I)
+_P_OPEN_RE = re.compile(r"<p\b(?P<attrs>[^<>]*)>", re.I)
+_CLASS_ATTR_RE = re.compile(r"(?<![A-Za-z0-9_-])class\s*=\s*['\"]?(?P<cls>[A-Za-z0-9_-]+)['\"]?", re.I)
 _BR_RE = re.compile(r"<br\s*/?>", re.I)
 _SAMI_END_RE = re.compile(r"</(?:body|sami)>", re.I)
 _HANGUL_RE = re.compile(r"[\uac00-\ud7a3]")
@@ -74,14 +76,22 @@ _EPISODE_WORDS_RE = re.compile(r"\bseason\s+0*(?P<season>\d{1,2})\s+episode\s+0*
 
 
 def _verify_gomlab_url(url):
-    raw = str(url or "").strip()
+    raw = str(url or "")
+    if not raw or raw != raw.strip() or "\\" in raw or any(ord(ch) < 32 or ch.isspace() for ch in raw):
+        raise ValueError("gomlab URL contains disallowed whitespace, backslash, or control characters")
     split = urllib.parse.urlsplit(raw)
     if split.username is not None or split.password is not None or "@" in split.netloc:
         raise ValueError("gomlab URL must not contain credentials")
     host, _, port = split.netloc.lower().partition(":")
     if split.scheme.lower() != "https" or port not in ("", "443"):
         raise ValueError("gomlab URL must target https://www.gomlab.com")
-    if not host or not all(ch.isalnum() or ch in ".-" for ch in host):
+    if (
+        not host
+        or host.startswith(".")
+        or host.endswith(".")
+        or ".." in host
+        or not all(("a" <= ch <= "z") or ("0" <= ch <= "9") or ch in ".-" for ch in host)
+    ):
         raise ValueError("gomlab URL must target https://www.gomlab.com")
     if host != "gomlab.com" and not host.endswith(".gomlab.com"):
         raise ValueError("gomlab URL must target https://www.gomlab.com")
@@ -162,17 +172,23 @@ def convert_sami_to_srt(raw_bytes, preferred_alpha3=None):
         text = text[:end_marker.start()]
 
     raw_cues = []
-    matches = list(_SYNC_TAG_RE.finditer(text))
-    if not matches:
+    sync_tokens = []
+    for match in _SYNC_OPEN_RE.finditer(text):
+        start_match = _START_ATTR_RE.search(match.group("attrs"))
+        if start_match:
+            sync_tokens.append((match.start(), match.end(), int(start_match.group("ms"))))
+    if not sync_tokens:
         raise ValueError("gomlab SAMI file contains no SYNC cues")
 
-    for index, match in enumerate(matches):
-        start_ms = int(match.group("ms"))
-        seg_start = match.end()
-        seg_end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
+    for index, (_, seg_start, start_ms) in enumerate(sync_tokens):
+        seg_end = sync_tokens[index + 1][0] if index + 1 < len(sync_tokens) else len(text)
         segment = text[seg_start:seg_end]
-        p_match = _P_CLASS_RE.search(segment)
-        cls_name = p_match.group("cls").upper() if p_match else ""
+        cls_name = ""
+        p_open = _P_OPEN_RE.search(segment)
+        if p_open:
+            cls_match = _CLASS_ATTR_RE.search(p_open.group("attrs"))
+            if cls_match:
+                cls_name = cls_match.group("cls").upper()
         cue_text = _clean_sami_segment(segment)
         raw_cues.append((start_ms, cls_name, cue_text))
 
@@ -578,14 +594,37 @@ def _select_zip_member(body, payload):
             and name.lower().endswith((".srt", ".ass", ".ssa", ".sub", ".vtt"))
             and not os.path.basename(name).startswith(".")
         ]
-    if len(members) < 2:
+    if not members:
         return None
+    want_forced = bool(payload.get("forced"))
+    eligible = [name for name in members if _entry_flags(name)[0] == want_forced]
+    if not eligible:
+        raise ValueError("gomlab archive contains no subtitle matching requested forced variant")
+
     season = _safe_int(payload.get("season"))
     episode = _safe_int(payload.get("episode"))
-    if season is None or episode is None:
+    if season is not None and episode is not None:
+        matches = [name for name in eligible if _member_has_episode(name, season, episode)]
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            return None
+        non_conflicting = [name for name in eligible if _member_episode_compatible(name, season, episode)]
+        if not non_conflicting:
+            raise ValueError(f"gomlab archive contains no subtitle matching S{season:02d}E{episode:02d}")
+        if len(non_conflicting) == 1 and len(non_conflicting) < len(members):
+            return non_conflicting[0]
         return None
-    matches = [name for name in members if _member_has_episode(name, season, episode)]
-    return matches[0] if len(matches) == 1 else None
+    if len(eligible) == 1 and len(eligible) < len(members):
+        return eligible[0]
+    return None
+
+
+def _member_episode_compatible(name, season, episode):
+    found_s, found_e = _season_episode_from_text(name)
+    if found_s is None or found_e is None:
+        return True
+    return found_s == season and found_e == episode
 
 
 def _member_has_episode(name, season, episode):

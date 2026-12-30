@@ -30,34 +30,43 @@ SUBTITLE_EXTENSIONS = (".srt", ".txt", ".ass", ".ssa", ".sub", ".vtt")
 _TAG_RE = re.compile(r"<[^<>]+>")
 _WS_RE = re.compile(r"\s+")
 _NON_ALNUM_RE = re.compile(r"[\W_]+", re.UNICODE)
-_SERIES_LINK_RE = re.compile(
-    r'<a\b[^<>]*\bhref=["\'](?P<href>/napisy/(?P<id>\d+)/[^"\']+)["\'][^<>]*>(?P<title>[^<]+)</a>',
-    re.I,
-)
+_ANCHOR_OPEN_RE = re.compile(r"<a\b(?P<attrs>[^<>]*)>", re.I)
+_ANCHOR_CLOSE_RE = re.compile(r"</a>", re.I | re.ASCII)
+_TD_OPEN_RE = re.compile(r"<td\b(?P<attrs>[^<>]*)>", re.I)
+_TD_CLOSE_RE = re.compile(r"</td>", re.I | re.ASCII)
+_P_OPEN_RE = re.compile(r"<p\b[^<>]*>", re.I)
+_P_CLOSE_RE = re.compile(r"</p>", re.I | re.ASCII)
+_ATTR_HREF_RE = re.compile(r"(?<![A-Za-z0-9_-])href=['\"](?P<val>[^'\"]+)['\"]", re.I)
+_ATTR_CLASS_RE = re.compile(r"(?<![A-Za-z0-9_-])class=['\"](?P<val>[^'\"]+)['\"]", re.I)
+_SERIES_HREF_RE = re.compile(r"^/napisy/(?P<id>\d+)/[^/]+/?$", re.I)
+_POBIERZ_HREF_RE = re.compile(r"^/napisy/pobierz/(?P<id>\d+)/?$", re.I)
 _TR_OPEN_RE = re.compile(r"<tr\b[^<>]*>", re.I)
 _TR_CLOSE_RE = re.compile(r"</tr>", re.I | re.ASCII)
-_NUM_CELL_RE = re.compile(r'<td\b[^<>]*\bclass=["\']num_released["\'][^<>]*>(?P<val>[^<]+)</td>', re.I)
 _EP_CODE_RE = re.compile(r"(?P<season>\d{1,2})x(?P<ep_start>\d{1,3})(?:-(?P<ep_end>\d{1,3}))?", re.I)
-_POBIERZ_LINK_RE = re.compile(
-    r'<a\b[^<>]*\bhref=["\'](?P<href>/napisy/pobierz/(?P<id>\d+)/?)["\'][^<>]*>(?P<title>[^<]*)</a>',
-    re.I,
-)
-_TRANSLATOR_RE = re.compile(r"<p>\s*Tłumaczenie:\s*(?P<val>[^<]+)</p>", re.I)
 _RELEASES_OPEN_RE = re.compile(r"Pasujące wydania:\s*</b>\s*(?:<br\s*/?>\s*)?", re.I)
-_P_CLOSE_RE = re.compile(r"</p>", re.I | re.ASCII)
 _BR_RE = re.compile(r"<br\s*/?>", re.I)
 _DIVIDER_RE = re.compile(r"^-{2,}$")
+_MEMBER_SXXEXX_RE = re.compile(r"(?<![a-z0-9])s0*(?P<season>\d{1,2})[\s._-]{0,3}e0*(?P<episode>\d{1,3})(?!\d)", re.I)
+_MEMBER_X_RE = re.compile(r"(?<!\d)(?P<season>\d{1,2})x0*(?P<episode>\d{1,3})(?!\d)", re.I)
 
 
 def _verify_grupahatak_url(url):
-    raw = str(url or "").strip()
+    raw = str(url or "")
+    if not raw or raw != raw.strip() or "\\" in raw or any(ord(ch) < 32 or ch.isspace() for ch in raw):
+        raise ValueError("grupahatak URL contains disallowed whitespace, backslash, or control characters")
     split = urllib.parse.urlsplit(raw)
     if split.username is not None or split.password is not None or "@" in split.netloc:
         raise ValueError("grupahatak URL must not contain credentials")
     host, _, port = split.netloc.lower().partition(":")
     if split.scheme.lower() != "https" or port not in ("", "443"):
         raise ValueError("grupahatak URL must target https://grupahatak.pl")
-    if not host or not all(ch.isalnum() or ch in ".-" for ch in host):
+    if (
+        not host
+        or host.startswith(".")
+        or host.endswith(".")
+        or ".." in host
+        or not all(("a" <= ch <= "z") or ("0" <= ch <= "9") or ch in ".-" for ch in host)
+    ):
         raise ValueError("grupahatak URL must target https://grupahatak.pl")
     if host not in ("grupahatak.pl", "www.grupahatak.pl"):
         raise ValueError("grupahatak URL must target https://grupahatak.pl")
@@ -88,13 +97,27 @@ def parse_series_results(body):
     text = _main_content_slice(_decode_html(body))
     series = []
     seen = set()
-    for match in _SERIES_LINK_RE.finditer(text):
-        series_id = match.group("id")
+    pos = 0
+    while True:
+        a_open = _ANCHOR_OPEN_RE.search(text, pos)
+        if not a_open:
+            break
+        a_close = _ANCHOR_CLOSE_RE.search(text, a_open.end())
+        if not a_close:
+            break
+        pos = a_close.end()
+        href_match = _ATTR_HREF_RE.search(a_open.group("attrs"))
+        if not href_match:
+            continue
+        href = html.unescape(href_match.group("val")).strip()
+        series_match = _SERIES_HREF_RE.match(href)
+        if not series_match:
+            continue
+        series_id = series_match.group("id")
         if series_id in seen:
             continue
         seen.add(series_id)
-        href = html.unescape(match.group("href"))
-        title = _strip_tags(match.group("title"))
+        title = _strip_tags(text[a_open.end():a_close.start()])
         if not title:
             continue
         series.append(
@@ -120,23 +143,21 @@ def parse_series_episodes(body, series_title="", page_url=""):
             break
         pos = tr_close.end()
         row = text[tr_open.end():tr_close.start()]
-        num_match = _NUM_CELL_RE.search(row)
-        if not num_match:
+        num_text = _extract_td_by_class(row, "num_released")
+        if not num_text:
             continue
-        code_match = _EP_CODE_RE.search(_strip_tags(num_match.group("val")))
+        code_match = _EP_CODE_RE.search(num_text)
         if not code_match:
             continue
-        dl_match = _POBIERZ_LINK_RE.search(row)
-        if not dl_match:
+        dl_info = _extract_pobierz_link(row)
+        if not dl_info:
             continue
         season = int(code_match.group("season"))
         ep_start = int(code_match.group("ep_start"))
         ep_end = int(code_match.group("ep_end")) if code_match.group("ep_end") else ep_start
-        pobierz_id = dl_match.group("id")
-        download_url = urllib.parse.urljoin(BASE_URL + "/", html.unescape(dl_match.group("href")))
-        ep_title = _strip_tags(dl_match.group("title"))
-        tr_match = _TRANSLATOR_RE.search(row)
-        translator = _strip_tags(tr_match.group("val")) if tr_match else None
+        pobierz_id, href, ep_title = dl_info
+        download_url = urllib.parse.urljoin(BASE_URL + "/", href)
+        translator = _extract_translator(row)
         releases = _parse_releases(row)
         episodes.append(
             {
@@ -153,6 +174,56 @@ def parse_series_episodes(body, series_title="", page_url=""):
             }
         )
     return episodes
+
+
+def _extract_td_by_class(row, wanted_class):
+    pos = 0
+    while True:
+        td_open = _TD_OPEN_RE.search(row, pos)
+        if not td_open:
+            return ""
+        td_close = _TD_CLOSE_RE.search(row, td_open.end())
+        if not td_close:
+            return ""
+        pos = td_close.end()
+        cls_match = _ATTR_CLASS_RE.search(td_open.group("attrs"))
+        if cls_match and wanted_class in cls_match.group("val").split():
+            return _strip_tags(row[td_open.end():td_close.start()])
+
+
+def _extract_pobierz_link(row):
+    pos = 0
+    while True:
+        a_open = _ANCHOR_OPEN_RE.search(row, pos)
+        if not a_open:
+            return None
+        a_close = _ANCHOR_CLOSE_RE.search(row, a_open.end())
+        if not a_close:
+            return None
+        pos = a_close.end()
+        href_match = _ATTR_HREF_RE.search(a_open.group("attrs"))
+        if not href_match:
+            continue
+        href = html.unescape(href_match.group("val")).strip()
+        pob_match = _POBIERZ_HREF_RE.match(href)
+        if pob_match:
+            return pob_match.group("id"), href, _strip_tags(row[a_open.end():a_close.start()])
+
+
+def _extract_translator(row):
+    pos = 0
+    while True:
+        p_open = _P_OPEN_RE.search(row, pos)
+        if not p_open:
+            return None
+        p_close = _P_CLOSE_RE.search(row, p_open.end())
+        if not p_close:
+            return None
+        pos = p_close.end()
+        text = _strip_tags(row[p_open.end():p_close.start()])
+        if text.lower().startswith("tłumaczenie:"):
+            val = text.split(":", 1)[1].strip()
+            return val or None
 
 
 def _parse_releases(row_html):
@@ -415,14 +486,46 @@ def _select_zip_member(body, payload):
             and name.lower().endswith(SUBTITLE_EXTENSIONS)
             and not os.path.basename(name).startswith(".")
         ]
-    if len(members) < 2:
+    if not members:
         return None
+    want_forced = bool(payload.get("forced"))
+    eligible = [name for name in members if _entry_flags(name)[0] == want_forced]
+    if not eligible:
+        raise ValueError("grupahatak archive contains no subtitle matching requested forced variant")
+
     season = _safe_int(payload.get("season"))
     episode = _safe_int(payload.get("episode"))
-    if season is None or episode is None:
+    if season is not None and episode is not None:
+        matches = [name for name in eligible if _member_has_episode(name, season, episode)]
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            return None
+        non_conflicting = [name for name in eligible if _member_episode_compatible(name, season, episode)]
+        if not non_conflicting:
+            raise ValueError(f"grupahatak archive contains no subtitle matching S{season:02d}E{episode:02d}")
+        if len(non_conflicting) == 1 and len(non_conflicting) < len(members):
+            return non_conflicting[0]
         return None
-    matches = [name for name in members if _member_has_episode(name, season, episode)]
-    return matches[0] if len(matches) == 1 else None
+    if len(eligible) == 1 and len(eligible) < len(members):
+        return eligible[0]
+    return None
+
+
+def _entry_flags(text):
+    normalized = _normalize_release(text)
+    forced = bool(re.search(r"(?:^|\.)forced(?:\.|$)", normalized))
+    hi = bool(re.search(r"(?:^|\.)(?:hi|sdh|cc)(?:\.|$)", normalized))
+    return forced, hi
+
+
+def _member_episode_compatible(name, season, episode):
+    text = (name or "").lower()
+    for pat in (_MEMBER_SXXEXX_RE, _MEMBER_X_RE):
+        match = pat.search(text)
+        if match:
+            return int(match.group("season")) == season and int(match.group("episode")) == episode
+    return True
 
 
 def _member_has_episode(name, season, episode):

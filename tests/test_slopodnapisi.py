@@ -203,11 +203,19 @@ class SloPodnapisiHardeningTests(unittest.TestCase):
     def test_url_guard_and_redirect_handler_block_disallowed_targets(self):
         provider = self.mod.SloPodnapisiProvider()
         for bad_url in (
+            "",
+            " https://www.slo-podnapisi.net/podnapisi/",
             "file:///etc/passwd",
             "http://www.slo-podnapisi.net/podnapisi/",
             "https://evil.example/podnapisi/",
             "https://user:pass@www.slo-podnapisi.net/podnapisi/",
             "https://slo-podnapisi.net.evil.example/podnapisi/",
+            "https://evil.example\\.slo-podnapisi.net/podnapisi/",
+            "https://.slo-podnapisi.net/podnapisi/",
+            "https://a..slo-podnapisi.net/podnapisi/",
+            "https://www.slo-podnapisi.net./podnapisi/",
+            "https://www.slo-podnapisi.net/podnapisi/\r\nX-Injected: 1",
+            "https://www.slo-podnapisi.net/podnapisi/\x00",
         ):
             with self.subTest(url=bad_url):
                 with self.assertRaises(ValueError):
@@ -221,10 +229,50 @@ class SloPodnapisiHardeningTests(unittest.TestCase):
             handler.redirect_request(req, None, 302, "Found", {}, "http://www.slo-podnapisi.net/podnapisi/")
 
     def test_parsers_stay_linear_on_adversarial_inputs(self):
-        bad_html = '<div id="podnapisi_okno_podatki"><span class="podnapisi_naslov_text_sezona">' * 3000
+        bad_html = (
+            '<div id="podnapisi_okno_podatki">'
+            + '<span class="podnapisi_podnapis_text_levo" ' + "a" * 60000 + ">"
+            + '<span class="podnapisi_naslov_text_sezona">' * 3000
+        )
         start = time.perf_counter()
         self.mod.parse_search_results(bad_html)
+        self.mod.parse_detail_page(bad_html)
         self.assertLess(time.perf_counter() - start, 0.1)
+
+    def test_select_zip_member_excludes_forced_for_normal_requests(self):
+        provider = self.mod.SloPodnapisiProvider()
+        forced_ep1 = _zip_bytes({
+            "Show.S01E01.forced.srt": b"1\n00:00:01,000 --> 00:00:02,000\nForced\n",
+            "Show.S01E02.srt": b"1\n00:00:01,000 --> 00:00:02,000\nEp2\n",
+        })
+        provider._http_get = lambda url, *a, **kw: DETAIL_INTERSTELLAR if "/info/p/" in url else forced_ep1
+        with self.assertRaises(ValueError):
+            provider.download(
+                {"page_url": "https://www.slo-podnapisi.net/info/p/19786/l/2014/i/interstellar/", "season": 1, "episode": 1, "forced": False},
+                {"alpha3": "slv"},
+                {},
+            )
+
+        mixed = _zip_bytes({
+            "Show.S01E01.forced.srt": b"1\n00:00:01,000 --> 00:00:02,000\nForced\n",
+            "Show.S01E01.srt": b"1\n00:00:01,000 --> 00:00:02,000\nNormal\n",
+        })
+        provider._http_get = lambda url, *a, **kw: DETAIL_INTERSTELLAR if "/info/p/" in url else mixed
+        res = provider.download(
+            {"page_url": "https://www.slo-podnapisi.net/info/p/19786/l/2014/i/interstellar/", "season": 1, "episode": 1, "forced": False},
+            {"alpha3": "slv"},
+            {},
+        )
+        self.assertEqual(res["member"], "Show.S01E01.srt")
+
+        forced_only = _zip_bytes({"Movie.2014.forced.srt": b"1\n00:00:01,000 --> 00:00:02,000\nForced\n"})
+        provider._http_get = lambda url, *a, **kw: DETAIL_INTERSTELLAR if "/info/p/" in url else forced_only
+        with self.assertRaises(ValueError):
+            provider.download(
+                {"page_url": "https://www.slo-podnapisi.net/info/p/19786/l/2014/i/interstellar/", "forced": False},
+                {"alpha3": "hrv"},
+                {},
+            )
 
 
 if __name__ == "__main__":

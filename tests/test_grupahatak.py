@@ -187,7 +187,7 @@ class GrupaHatakProviderTests(unittest.TestCase):
         )
         self.assertEqual(result["archive_sha256"], hashlib.sha256(zip_data).hexdigest())
         self.assertEqual(base64.b64decode(result["archive_b64"]), zip_data)
-        self.assertEqual(result["episode"], 1)
+        self.assertEqual(result["member"], "Tulsa.King.S01E01.srt")
         self.assertNotIn("encoding", result)
 
     def test_download_rejects_empty_and_html_responses(self):
@@ -208,11 +208,19 @@ class GrupaHatakHardeningTests(unittest.TestCase):
     def test_url_guard_and_redirect_handler_block_disallowed_targets(self):
         provider = self.mod.GrupaHatakProvider()
         for bad_url in (
+            "",
+            " https://grupahatak.pl/napisy/",
             "file:///etc/passwd",
             "http://grupahatak.pl/napisy/",
             "https://evil.example/napisy/",
             "https://user:pass@grupahatak.pl/napisy/",
             "https://grupahatak.pl.evil.example/napisy/",
+            "https://evil.example\\.grupahatak.pl/napisy/",
+            "https://.grupahatak.pl/napisy/",
+            "https://a..grupahatak.pl/napisy/",
+            "https://grupahatak.pl./napisy/",
+            "https://grupahatak.pl/napisy/\r\nX-Injected: 1",
+            "https://grupahatak.pl/napisy/\x00",
         ):
             with self.subTest(url=bad_url):
                 with self.assertRaises(ValueError):
@@ -226,10 +234,40 @@ class GrupaHatakHardeningTests(unittest.TestCase):
             handler.redirect_request(req, None, 302, "Found", {}, "http://grupahatak.pl/napisy/pobierz/34115/")
 
     def test_parsers_stay_linear_on_adversarial_inputs(self):
-        bad_html = 'role="main"' + ("<tr><td class='num_released'>01x01</td>Pasujące wydania:</b>" * 3000)
+        bad_html = (
+            'role="main"'
+            + "<a " + "a" * 30000 + ">"
+            + "<td " + "b" * 30000 + ">"
+            + "<p>" + " " * 30000 + "Tłumaczenie:" + " " * 20000
+            + "<tr><td class='num_released'>01x01</td>Pasujące wydania:</b>" * 2000
+        )
         start = time.perf_counter()
+        self.mod.parse_series_results(bad_html)
         self.mod.parse_series_episodes(bad_html)
         self.assertLess(time.perf_counter() - start, 0.1)
+
+    def test_select_zip_member_excludes_forced_for_normal_requests(self):
+        provider = self.mod.GrupaHatakProvider()
+        forced_ep1 = _zip_bytes({
+            "Show.S01E01.forced.srt": b"1\n00:00:01,000 --> 00:00:02,000\nForced\n",
+            "Show.S01E02.srt": b"1\n00:00:01,000 --> 00:00:02,000\nEp2\n",
+        })
+        provider._http_get = lambda *a, **kw: forced_ep1
+        with self.assertRaises(ValueError):
+            provider.download({"subtitle_id": "34115", "season": 1, "episode": 1, "forced": False}, {"alpha3": "pol"}, {})
+
+        mixed = _zip_bytes({
+            "Show.S01E01.forced.srt": b"1\n00:00:01,000 --> 00:00:02,000\nForced\n",
+            "Show.S01E01.srt": b"1\n00:00:01,000 --> 00:00:02,000\nNormal\n",
+        })
+        provider._http_get = lambda *a, **kw: mixed
+        res = provider.download({"subtitle_id": "34115", "season": 1, "episode": 1, "forced": False}, {"alpha3": "pol"}, {})
+        self.assertEqual(res["member"], "Show.S01E01.srt")
+
+        forced_only = _zip_bytes({"Show.S01E01.forced.srt": b"1\n00:00:01,000 --> 00:00:02,000\nForced\n"})
+        provider._http_get = lambda *a, **kw: forced_only
+        with self.assertRaises(ValueError):
+            provider.download({"subtitle_id": "34115", "season": 1, "episode": 1, "forced": False}, {"alpha3": "pol"}, {})
 
 
 if __name__ == "__main__":

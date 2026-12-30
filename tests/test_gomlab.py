@@ -248,11 +248,20 @@ class GomLabHardeningTests(unittest.TestCase):
     def test_url_guard_and_redirect_handler_block_disallowed_targets(self):
         provider = self.mod.GomLabProvider()
         for bad_url in (
+            "",
+            " https://www.gomlab.com/en/subtitle",
+            "https://www.gomlab.com/en/subtitle ",
             "file:///etc/passwd",
             "http://www.gomlab.com/en/subtitle",
             "https://evil.example/en/subtitle",
             "https://user:pass@www.gomlab.com/en/subtitle",
             "https://gomlab.com.evil.example/en/subtitle",
+            "https://evil.example\\.gomlab.com/en/subtitle",
+            "https://.gomlab.com/en/subtitle",
+            "https://a..gomlab.com/en/subtitle",
+            "https://www.gomlab.com./en/subtitle",
+            "https://www.gomlab.com/en/subtitle\r\nX-Injected: 1",
+            "https://www.gomlab.com/en/subtitle\x00",
         ):
             with self.subTest(url=bad_url):
                 with self.assertRaises(ValueError):
@@ -266,10 +275,42 @@ class GomLabHardeningTests(unittest.TestCase):
             handler.redirect_request(req, None, 302, "Found", {}, "http://www.gomlab.com/en/subtitle")
 
     def test_parsers_stay_linear_on_adversarial_inputs(self):
-        bad_html = ("<tr><td>" * 5000 + "subtitle-info")
+        bad_html = "<tr><td>" * 5000 + "subtitle-info"
         start = time.perf_counter()
         self.mod.parse_search_results(bad_html)
         self.assertLess(time.perf_counter() - start, 0.1)
+
+        bad_sami = (b"<SYNC " + b"a" * 30000 + b"><P " + b"b" * 30000 + b">")
+        start = time.perf_counter()
+        with self.assertRaises(ValueError):
+            self.mod.convert_sami_to_srt(bad_sami)
+        self.assertLess(time.perf_counter() - start, 0.1)
+
+    def test_select_zip_member_excludes_forced_for_normal_requests(self):
+        provider = self.mod.GomLabProvider()
+        # Forced S01E01 + normal S01E02 must fail for normal S01E01 request.
+        forced_ep1 = _zip_bytes({
+            "Show.S01E01.forced.srt": b"1\n00:00:01,000 --> 00:00:02,000\nForced\n",
+            "Show.S01E02.srt": b"1\n00:00:01,000 --> 00:00:02,000\nEp2\n",
+        })
+        provider._http_get = lambda *a, **kw: (forced_ep1, 'attachment; filename="Show.zip"')
+        with self.assertRaises(ValueError):
+            provider.download({"intseq": "1", "season": 1, "episode": 1, "forced": False}, {"alpha3": "kor"}, {})
+
+        # Normal + forced siblings pin the normal member for normal requests.
+        mixed = _zip_bytes({
+            "Show.S01E01.forced.srt": b"1\n00:00:01,000 --> 00:00:02,000\nForced\n",
+            "Show.S01E01.srt": b"1\n00:00:01,000 --> 00:00:02,000\nNormal\n",
+        })
+        provider._http_get = lambda *a, **kw: (mixed, 'attachment; filename="Show.zip"')
+        res = provider.download({"intseq": "1", "season": 1, "episode": 1, "forced": False}, {"alpha3": "kor"}, {})
+        self.assertEqual(res["member"], "Show.S01E01.srt")
+
+        # Forced-only archive rejected for normal movie request.
+        forced_only = _zip_bytes({"Movie.2014.forced.srt": b"1\n00:00:01,000 --> 00:00:02,000\nForced\n"})
+        provider._http_get = lambda *a, **kw: (forced_only, 'attachment; filename="Movie.zip"')
+        with self.assertRaises(ValueError):
+            provider.download({"intseq": "1", "forced": False}, {"alpha3": "eng"}, {})
 
 
 if __name__ == "__main__":
