@@ -1,0 +1,47 @@
+{
+  "api_version": "bazarr.provider-hub.v1",
+  "bundle_sha256": "f203d2054e37b4f6dca103195aed38ca9f2a298c352c4704cf71be3adf4201fc",
+  "config_schema": {
+    "additionalProperties": false,
+    "properties": {
+      "request_delay_ms": {
+        "default": 0,
+        "description": "Optional politeness delay between HTTP calls to grupahatak.pl.",
+        "maximum": 5000,
+        "minimum": 0,
+        "title": "Delay between requests (ms)",
+        "type": "integer"
+      }
+    },
+    "type": "object"
+  },
+  "dependencies": {
+    "requirements": []
+  },
+  "description": "Scrapes GrupaHatak (grupahatak.pl) for Polish TV series episode subtitles. Matches episode releases and hands downloaded ZIP archives to the host for extraction.",
+  "entry_class": "GrupaHatakProvider",
+  "entry_module": "provider",
+  "files": {
+    "provider.py": "0affbd7750232316ef1a4126886a218cfe14f82b3d16ccf5c5b75ec683629081"
+  },
+  "languages": [
+    "pol"
+  ],
+  "name": "GrupaHatak",
+  "provider_id": "grupahatak",
+  "schema_version": 1,
+  "secret_fields": [],
+  "source": {
+    "catalog_url": "https://github.com/LavX/bazarr-provider-catalog/blob/main/catalog.json",
+    "commit": "0000000000000000000000000000000000000000",
+    "path": "providers/grupahatak",
+    "ref": "main",
+    "repo": "LavX/bazarr-provider-catalog",
+    "trusted": true,
+    "type": "github"
+  },
+  "supported_media": [
+    "episode"
+  ],
+  "version": "0.1.0"
+}

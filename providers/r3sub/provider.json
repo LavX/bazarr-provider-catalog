@@ -1,0 +1,49 @@
+{
+  "api_version": "bazarr.provider-hub.v1",
+  "bundle_sha256": "2f5be814c61e2ff31187ff8006a5e17db035d5859946476d888fe676050cbe67",
+  "config_schema": {
+    "additionalProperties": false,
+    "properties": {
+      "request_delay_ms": {
+        "default": 0,
+        "description": "Optional politeness delay between HTTP calls to r3sub.com.",
+        "maximum": 5000,
+        "minimum": 0,
+        "title": "Delay between requests (ms)",
+        "type": "integer"
+      }
+    },
+    "type": "object"
+  },
+  "dependencies": {
+    "requirements": []
+  },
+  "description": "Scrapes R3Sub (r3sub.com) for Traditional Chinese movie and episode subtitles using IMDb ID and title search. Direct subtitle files and RAR/ZIP archives (extracted host-side) are supported.",
+  "entry_class": "R3SubProvider",
+  "entry_module": "provider",
+  "files": {
+    "provider.py": "bee8e9377331bcd77decb7551a994094a234a503b7cea17177810578c69f5b04"
+  },
+  "languages": [
+    "zho",
+    "zho-TW"
+  ],
+  "name": "R3Sub",
+  "provider_id": "r3sub",
+  "schema_version": 1,
+  "secret_fields": [],
+  "source": {
+    "catalog_url": "https://github.com/LavX/bazarr-provider-catalog/blob/main/catalog.json",
+    "commit": "0000000000000000000000000000000000000000",
+    "path": "providers/r3sub",
+    "ref": "main",
+    "repo": "LavX/bazarr-provider-catalog",
+    "trusted": true,
+    "type": "github"
+  },
+  "supported_media": [
+    "movie",
+    "episode"
+  ],
+  "version": "0.1.0"
+}
