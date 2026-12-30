@@ -291,7 +291,9 @@ class _DeadlineRedirectHandler(urllib.request.HTTPRedirectHandler):
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         try:
-            target = _require_greeksubtitles_url(urllib.parse.urljoin(req.full_url, str(newurl or "")))
+            target = _require_greeksubtitles_url(
+                _upgrade_to_https(urllib.parse.urljoin(req.full_url, str(newurl or "")))
+            )
         except ValueError:
             if fp is not None:
                 fp.close()
@@ -617,6 +619,13 @@ def _sleep(config, max_seconds=None):
             delay = min(delay, max_seconds)
         if delay > 0:
             time.sleep(delay)
+
+
+def _upgrade_to_https(url):
+    # getp.php redirects to http:// on its own host, which serves the same file over HTTPS.
+    # The result still has to pass _require_greeksubtitles_url.
+    scheme, separator, rest = url.partition("://")
+    return f"https://{rest}" if separator and scheme.lower() == "http" else url
 
 
 def _require_greeksubtitles_url(url):

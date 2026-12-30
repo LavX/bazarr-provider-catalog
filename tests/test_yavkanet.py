@@ -1176,26 +1176,12 @@ class YavkaNetCodexFixTests(unittest.TestCase):
 
         self.assertEqual(results, [])
 
-    def test_solve_pow_counts_difficulty_in_bits(self):
-        # Difficulty 12 means 12 leading zero bits, i.e. only three leading zero
-        # hex characters. The previous implementation treated difficulty as a
-        # count of leading zero hex characters and would never accept this digest
-        # (it would loop until the worker timed out). A fast, finite solve that
-        # yields fewer leading zero hex chars than the difficulty proves the bit
-        # interpretation is used.
-        nonce, digest = self.mod._solve_pow("randomdata", 12)
+    def test_solve_pow_counts_difficulty_in_leading_zero_hex_digits(self):
+        # Anubis checks strings.HasPrefix(response, strings.Repeat("0", difficulty)).
+        nonce, digest = self.mod._solve_pow("randomdata", 4)
 
-        digest_bytes = bytes.fromhex(digest)
-        self.assertGreaterEqual(self.mod._leading_zero_bits(digest_bytes), 12)
-        leading_zero_hex_chars = len(digest) - len(digest.lstrip("0"))
-        self.assertLess(leading_zero_hex_chars, 12)
-        expected = hashlib.sha256(f"randomdata{nonce}".encode("utf-8")).hexdigest()
-        self.assertEqual(digest, expected)
-
-    def test_leading_zero_bits_counts_bits_not_hex_chars(self):
-        self.assertEqual(self.mod._leading_zero_bits(bytes([0x0f, 0xff])), 4)
-        self.assertEqual(self.mod._leading_zero_bits(bytes([0x00, 0x0f])), 12)
-        self.assertEqual(self.mod._leading_zero_bits(bytes([0x00, 0x00, 0xff])), 16)
+        self.assertTrue(digest.startswith("0000"))
+        self.assertEqual(digest, hashlib.sha256(f"randomdata{nonce}".encode("utf-8")).hexdigest())
 
     def test_requested_languages_drops_forced_only_requests(self):
         rows = self.mod._requested_languages([{"alpha3": "bul", "alpha2": "bg", "forced": True}])

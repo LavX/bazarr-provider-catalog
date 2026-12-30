@@ -811,41 +811,32 @@ def _extract_anubis_challenge(html_text):
     }
 
 
-ANUBIS_MAX_POW_DIFFICULTY = 24
+ANUBIS_MAX_POW_DIFFICULTY = 8
 ANUBIS_MAX_POW_ITERATIONS = 5_000_000
 ANUBIS_MAX_POW_SECONDS = 15.0
 ANUBIS_MAX_DELAY_SECONDS = 10.0
 
 
-def _leading_zero_bits(digest_bytes):
-    bits = 0
-    for byte in digest_bytes:
-        if byte == 0:
-            bits += 8
-            continue
-        bits += 8 - byte.bit_length()
-        break
-    return bits
-
-
 def _solve_pow(random_data, difficulty, deadline=None, max_iterations=ANUBIS_MAX_POW_ITERATIONS):
     try:
-        target_bits = int(difficulty)
+        target = int(difficulty)
     except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError("Invalid Anubis proof-of-work difficulty") from exc
-    if target_bits < 0 or target_bits > ANUBIS_MAX_POW_DIFFICULTY:
-        raise ValueError(f"Anubis proof-of-work difficulty {target_bits} exceeds cap {ANUBIS_MAX_POW_DIFFICULTY}")
+    if target < 0 or target > ANUBIS_MAX_POW_DIFFICULTY:
+        raise ValueError(f"Anubis proof-of-work difficulty {target} exceeds cap {ANUBIS_MAX_POW_DIFFICULTY}")
     if deadline is None:
         deadline = time.monotonic() + ANUBIS_MAX_POW_SECONDS
+    # Difficulty is the number of leading zero hex digits Anubis wants.
+    prefix = "0" * target
     nonce = 0
     while True:
         if nonce >= max_iterations:
             raise TimeoutError("Anubis proof-of-work iteration limit exceeded")
         if time.monotonic() >= deadline:
             raise TimeoutError("Anubis proof-of-work timed out")
-        digest = hashlib.sha256(f"{random_data}{nonce}".encode("utf-8")).digest()
-        if _leading_zero_bits(digest) >= target_bits:
-            return nonce, digest.hex()
+        digest = hashlib.sha256(f"{random_data}{nonce}".encode("utf-8")).hexdigest()
+        if digest.startswith(prefix):
+            return nonce, digest
         nonce += 1
 
 

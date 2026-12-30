@@ -1161,7 +1161,13 @@ class GreekSubtitlesTimeBudgetTests(unittest.TestCase):
 
         handler = self.mod._DeadlineRedirectHandler(self.clock)
         req = urllib.request.Request("https://www.greeksubtitles.info/getp.php?id=1")
-        for bad_target in ("https://evil.example/x.zip", "http://www.greeksubtitles.info/x.zip", "file:///etc/passwd"):
+        for bad_target in (
+            "https://evil.example/x.zip",
+            "http://evil.example/x.zip",
+            "http://www.greeksubtitles.info:8080/x.zip",
+            "http://user:pass@www.greeksubtitles.info/x.zip",
+            "file:///etc/passwd",
+        ):
             with self.subTest(target=bad_target):
                 fp = io.BytesIO(b"moved")
                 with self.assertRaises(ValueError):
@@ -1169,6 +1175,19 @@ class GreekSubtitlesTimeBudgetTests(unittest.TestCase):
                 self.assertTrue(fp.closed)
         ok_req = handler.redirect_request(req, io.BytesIO(b""), 302, "Found", {}, "https://subtitles.gr/files/1.zip")
         self.assertEqual(ok_req.full_url, "https://subtitles.gr/files/1.zip")
+
+    def test_download_upgrades_the_sites_plain_http_redirect(self):
+        # getp.php redirects to http:// on its own host, which serves the file over HTTPS too.
+        url = self.DOWNLOAD["download_url"]
+        location = "http://www.greeksubtitles.info/subs/Dune 2021 greek.srt.srt - 1.srt"
+        target = "https://www.greeksubtitles.info/subs/Dune%202021%20greek.srt.srt%20-%201.srt"
+        body = b"1\n00:00:01,000 --> 00:00:02,000\nLine\n"
+        host = _TimedHost(self.clock, {url: (0.4, 302, location), target: (0.4, 200, body)})
+
+        content = self._provider_behind(host).download(self.DOWNLOAD, self.GREEK[0], {})
+
+        self.assertEqual(base64.b64decode(content["content_b64"]), body)
+        self.assertEqual(host.urls(), [url, target])
 
     def test_read_and_deadline_read_enforce_byte_cap(self):
         provider = self.mod.GreekSubtitlesProvider()

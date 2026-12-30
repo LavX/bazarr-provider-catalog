@@ -248,8 +248,8 @@ class AnubisPowHardeningTests(unittest.TestCase):
     def test_pow_difficulty_iteration_and_deadline_caps(self):
         cases = [
             ("turkcealtyaziorg", 9),
-            ("yavkanet", 25),
-            ("sub_scene", 64),
+            ("yavkanet", 9),
+            ("sub_scene", 9),
         ]
         for provider_id, excessive_difficulty in cases:
             with self.subTest(provider=provider_id):
