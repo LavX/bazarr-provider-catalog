@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "b262ffcff19a2ccff8c982cfb9da0ecfb65bbdbb172943e4fb10ff66d06c82cb",
+  "bundle_sha256": "e8084d7dc82ad5a260445326b7dc5701d6fa2d1fabfc47581d170acb65d14499",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -30,7 +30,7 @@
   "entry_class": "YtsSubsProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "ddb8f81ee00fe09f8370ab3691f9db522e7617c55a2d3150353f6d0d543ce9f6"
+    "provider.py": "8c71320c71654283809ca7950c2a79124aef33ab09bd7ebc74efb70dc97ac9db"
   },
   "languages": [
     "abk",

@@ -135,7 +135,10 @@ _SMALL_OPEN_RE = re.compile(r"<small\b(?P<attrs>[^<>]*)>", re.I)
 _SMALL_CLOSE_RE = re.compile(r"</small>", re.I | re.ASCII)
 _SPAN_OPEN_RE = re.compile(r"<span\b(?P<attrs>[^<>]*)>", re.I)
 _SPAN_CLOSE_RE = re.compile(r"</span>", re.I | re.ASCII)
-_ATTR_RE = re.compile(r"([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^'\"\s>]+))")
+_ATTR_RE = re.compile(
+    r"(?<![-A-Za-z0-9_:.])([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^'\"\s>]+))"
+)
+_HOST_CHARS_RE = re.compile(r"^[a-z0-9.-]+$")
 _SUBTITLE_ID_RE = re.compile(r"-s(\d+)-subtitles\.htm$", re.I | re.ASCII)
 _EPISODE_CODE_RE = re.compile(r"^\s*S(\d{1,3})E(\d{1,3})\s*$", re.I | re.ASCII)
 _DOWNLOAD_PATH_RE = re.compile(r"^/download/(\d+)/?$", re.I | re.ASCII)
@@ -387,7 +390,7 @@ def derive_matches(video, row, matched_imdb_id=False, matched_episode=False, mat
 
 def extract_download(body, payload=None, content_disposition=None):
     payload = payload or {}
-    if not body:
+    if not body or not body.strip():
         raise ValueError("subtitles4free download returned an empty response")
     if _looks_like_html(body):
         raise ValueError("subtitles4free download returned HTML instead of subtitle content")
@@ -481,8 +484,16 @@ def _matches_season_episode(name, season, episode):
 
 
 def _require_subtitles4free_url(url):
+    raw = str(url or "")
+    if (
+        not raw
+        or raw != raw.strip()
+        or "\\" in raw
+        or any(ord(ch) < 32 for ch in raw)
+    ):
+        raise ValueError("subtitles4free URL must use https://subtitles4free.net")
     try:
-        parts = urllib.parse.urlsplit(str(url or ""))
+        parts = urllib.parse.urlsplit(raw)
         port = parts.port
     except ValueError as exc:
         raise ValueError("subtitles4free URL must use https://subtitles4free.net") from exc
@@ -490,12 +501,18 @@ def _require_subtitles4free_url(url):
     if (
         parts.scheme.lower() != "https"
         or port not in (None, 443)
+        or "@" in parts.netloc
         or parts.username is not None
         or parts.password is not None
+        or not host
+        or host.startswith(".")
+        or host.endswith(".")
+        or ".." in host
+        or not _HOST_CHARS_RE.fullmatch(host)
         or not (host == "subtitles4free.net" or host.endswith(".subtitles4free.net"))
     ):
         raise ValueError("subtitles4free URL must use https://subtitles4free.net")
-    return str(url)
+    return raw
 
 
 class _Subtitles4FreeRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -503,7 +520,12 @@ class _Subtitles4FreeRedirectHandler(urllib.request.HTTPRedirectHandler):
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
-        _require_subtitles4free_url(resolved)
+        try:
+            _require_subtitles4free_url(resolved)
+        except ValueError:
+            if fp is not None:
+                fp.close()
+            raise
         return super().redirect_request(req, fp, code, msg, headers, resolved)
 
 
@@ -977,7 +999,7 @@ def _is_supported_subtitle_name(name):
 
 
 def _looks_like_html(body):
-    sample = (body or b"").lstrip()[:1024].lower()
+    sample = (body or b"")[:1024].lstrip().lower()
     return sample.startswith(b"<!doctype html") or b"<html" in sample or b"<body" in sample
 
 

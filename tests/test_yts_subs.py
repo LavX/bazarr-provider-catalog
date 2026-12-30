@@ -289,6 +289,7 @@ class YtsSubsSearchAndDownloadTests(unittest.TestCase):
 
         for bad in (
             b"",
+            b"   \r\n\t  ",
             b"<!DOCTYPE html><html><body>Error</body></html>",
             b"PK\x03\x04corrupt-zip",
             _zip_with({"readme.txt": b"no subs"}),
@@ -307,11 +308,22 @@ class YtsSubsHardeningTests(unittest.TestCase):
 
     def test_url_allowlist_and_redirect_handler(self):
         for bad_url in (
+            "",
+            " https://yts-subs.com/movie-imdb/tt0133093",
+            "https://yts-subs.com/movie-imdb/tt0133093 ",
             "file:///etc/passwd",
             "http://yts-subs.com/movie-imdb/tt0133093",
             "https://evil.example/sub.zip",
             "https://yts-subs.com.evil.example/sub.zip",
+            r"https://evil.example\.yts-subs.com/sub.zip",
+            "https://.yts-subs.com/sub.zip",
+            "https://a..yts-subs.com/sub.zip",
+            "https://yts-subs.com./sub.zip",
+            "https://bad_host.yts-subs.com/sub.zip",
+            "https://yts-subs.com/sub\r\nX-Injected: 1",
+            "https://yts-subs.com/sub\x00.zip",
             "https://user:pass@yts-subs.com/sub.zip",
+            "https://@yts-subs.com/sub.zip",
             "https://yts-subs.com:8443/sub.zip",
         ):
             with self.subTest(url=bad_url):
@@ -324,10 +336,14 @@ class YtsSubsHardeningTests(unittest.TestCase):
             req, None, 302, "Found", {}, "https://subtitles.yts-subs.com/subtitles/a.zip"
         )
         self.assertIsNotNone(allowed)
+        fp = io.BytesIO(b"redirect")
         with self.assertRaises(ValueError):
-            handler.redirect_request(req, None, 302, "Found", {}, "https://evil.example/a.zip")
+            handler.redirect_request(req, fp, 302, "Found", {}, "https://evil.example/a.zip")
+        self.assertTrue(fp.closed)
+        fp2 = io.BytesIO(b"redirect")
         with self.assertRaises(ValueError):
-            handler.redirect_request(req, None, 302, "Found", {}, "file:///etc/passwd")
+            handler.redirect_request(req, fp2, 302, "Found", {}, "file:///etc/passwd")
+        self.assertTrue(fp2.closed)
 
     def test_transient_503_retries_once_and_response_size_is_bounded(self):
         opener = _FakeOpener(self.mod, [503, 200], body=b"ok")
@@ -347,6 +363,10 @@ class YtsSubsHardeningTests(unittest.TestCase):
         start = time.perf_counter()
         self.assertEqual(self.mod.parse_movie_page(adversarial), [])
         self.assertLess(time.perf_counter() - start, 0.2)
+
+        start = time.perf_counter()
+        self.assertEqual(self.mod._attrs("a" * 20000 + "!"), {})
+        self.assertLess(time.perf_counter() - start, 0.1)
 
     def test_manifest_is_valid(self):
         from sdk import cli

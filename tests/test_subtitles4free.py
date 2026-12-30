@@ -336,6 +336,7 @@ class Subtitles4FreeSearchAndDownloadTests(unittest.TestCase):
 
         for bad in (
             b"",
+            b"   \r\n\t  ",
             b"<!doctype html><html><body>Rate limited</body></html>",
             b"PK\x03\x04broken",
             _zip_with({"Show.S01E01.srt": b"<html><body>Error</body></html>"}),
@@ -351,11 +352,22 @@ class Subtitles4FreeHardeningTests(unittest.TestCase):
 
     def test_url_allowlist_and_redirect_handler(self):
         for bad_url in (
+            "",
+            " https://subtitles4free.net/download/13181197/",
+            "https://subtitles4free.net/download/13181197/ ",
             "file:///etc/passwd",
             "http://subtitles4free.net/download/13181197/",
             "https://evil.example/download/13181197/",
             "https://subtitles4free.net.evil.example/download/13181197/",
+            r"https://evil.example\.subtitles4free.net/download/13181197/",
+            "https://.subtitles4free.net/download/13181197/",
+            "https://a..subtitles4free.net/download/13181197/",
+            "https://subtitles4free.net./download/13181197/",
+            "https://bad_host.subtitles4free.net/download/13181197/",
+            "https://subtitles4free.net/download/1\r\nX-Injected: 1",
+            "https://subtitles4free.net/download/1\x00/",
             "https://user:pass@subtitles4free.net/download/13181197/",
+            "https://@subtitles4free.net/download/13181197/",
             "https://subtitles4free.net:8443/download/13181197/",
         ):
             with self.subTest(url=bad_url):
@@ -368,10 +380,14 @@ class Subtitles4FreeHardeningTests(unittest.TestCase):
             req, None, 301, "Moved", {}, "/search-subtitles-The-Matrix-1999-133093-eng-all-1.htm"
         )
         self.assertIsNotNone(allowed)
+        fp = io.BytesIO(b"redirect")
         with self.assertRaises(ValueError):
-            handler.redirect_request(req, None, 302, "Found", {}, "https://evil.example/a.srt")
+            handler.redirect_request(req, fp, 302, "Found", {}, "https://evil.example/a.srt")
+        self.assertTrue(fp.closed)
+        fp2 = io.BytesIO(b"redirect")
         with self.assertRaises(ValueError):
-            handler.redirect_request(req, None, 302, "Found", {}, "file:///etc/passwd")
+            handler.redirect_request(req, fp2, 302, "Found", {}, "file:///etc/passwd")
+        self.assertTrue(fp2.closed)
 
     def test_transient_502_retries_once_and_response_size_is_bounded(self):
         opener = _FakeOpener(self.mod, [502, 200], body=b"ok")
@@ -396,6 +412,10 @@ class Subtitles4FreeHardeningTests(unittest.TestCase):
         start = time.perf_counter()
         self.assertIsNone(self.mod._parse_listing_path(adversarial_url))
         self.assertLess(time.perf_counter() - start, 0.05)
+
+        start = time.perf_counter()
+        self.assertEqual(self.mod._attrs("a" * 20000 + "!"), {})
+        self.assertLess(time.perf_counter() - start, 0.1)
 
     def test_manifest_is_valid(self):
         from sdk import cli

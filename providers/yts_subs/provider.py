@@ -142,7 +142,10 @@ _SPAN_OPEN_RE = re.compile(r"<span\b(?P<attrs>[^<>]*)>", re.I)
 _SPAN_CLOSE_RE = re.compile(r"</span>", re.I | re.ASCII)
 _ANCHOR_OPEN_RE = re.compile(r"<a\b(?P<attrs>[^<>]*)>", re.I)
 _ANCHOR_CLOSE_RE = re.compile(r"</a>", re.I | re.ASCII)
-_ATTR_RE = re.compile(r"([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^'\"\s>]+))")
+_ATTR_RE = re.compile(
+    r"(?<![-A-Za-z0-9_:.])([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^'\"\s>]+))"
+)
+_HOST_CHARS_RE = re.compile(r"^[a-z0-9.-]+$")
 _SUBTITLES_PATH_RE = re.compile(r"/subtitles/", re.I | re.ASCII)
 _MOVIE_IMDB_PATH_RE = re.compile(r"/movie-imdb/(tt\d+)", re.I | re.ASCII)
 _YEAR_LABEL_RE = re.compile(r"\b((?:19|20)\d{2})\s*<small>\s*year\s*</small>", re.I)
@@ -331,7 +334,7 @@ def derive_matches(video, row, matched_imdb_id=False, matched_year=False):
 def extract_download(body, payload=None):
     payload = payload or {}
     filename = payload.get("filename") or ""
-    if not body:
+    if not body or not body.strip():
         raise ValueError("yts_subs download returned an empty response")
     if _looks_like_html(body):
         raise ValueError("yts_subs download returned HTML instead of a subtitle archive")
@@ -394,8 +397,16 @@ def select_subtitle_file(names, payload=None):
 
 
 def _require_yts_subs_url(url):
+    raw = str(url or "")
+    if (
+        not raw
+        or raw != raw.strip()
+        or "\\" in raw
+        or any(ord(ch) < 32 for ch in raw)
+    ):
+        raise ValueError("yts_subs URL must use https://yts-subs.com")
     try:
-        parts = urllib.parse.urlsplit(str(url or ""))
+        parts = urllib.parse.urlsplit(raw)
         port = parts.port
     except ValueError as exc:
         raise ValueError("yts_subs URL must use https://yts-subs.com") from exc
@@ -403,12 +414,18 @@ def _require_yts_subs_url(url):
     if (
         parts.scheme.lower() != "https"
         or port not in (None, 443)
+        or "@" in parts.netloc
         or parts.username is not None
         or parts.password is not None
+        or not host
+        or host.startswith(".")
+        or host.endswith(".")
+        or ".." in host
+        or not _HOST_CHARS_RE.fullmatch(host)
         or not (host == "yts-subs.com" or host.endswith(".yts-subs.com"))
     ):
         raise ValueError("yts_subs URL must use https://yts-subs.com")
-    return str(url)
+    return raw
 
 
 class _YtsSubsRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -416,7 +433,12 @@ class _YtsSubsRedirectHandler(urllib.request.HTTPRedirectHandler):
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
-        _require_yts_subs_url(resolved)
+        try:
+            _require_yts_subs_url(resolved)
+        except ValueError:
+            if fp is not None:
+                fp.close()
+            raise
         return super().redirect_request(req, fp, code, msg, headers, resolved)
 
 
@@ -748,7 +770,7 @@ def _is_supported_subtitle_name(name):
 
 
 def _looks_like_html(body):
-    sample = (body or b"").lstrip()[:1024].lower()
+    sample = (body or b"")[:1024].lstrip().lower()
     return sample.startswith(b"<!doctype html") or b"<html" in sample or b"<body" in sample
 
 
