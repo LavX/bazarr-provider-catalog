@@ -3,9 +3,11 @@
 import base64
 from collections import OrderedDict
 import hashlib
+import io
 import json
 import os
 import subprocess
+import tempfile
 import threading
 import urllib.parse
 import urllib.request
@@ -14,6 +16,7 @@ import uuid
 PROVIDER_ID = "whisperai"
 PCM_MIME_TYPE = "application/octet-stream"
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+STREAM_CHUNK_BYTES = 64 * 1024
 # whisper-asr-webservice /detect-language uses only the first 30 s of audio, or
 # the first 30 s of speech when its VAD filter is on, so language detection
 # encodes a bounded window instead of the whole track.
@@ -325,12 +328,13 @@ class WhisperHttpClient:
         query = urllib.parse.urlencode(params or {})
         if query:
             url = f"{url}?{query}"
-        body, content_type = _multipart_body({}, files)
+        body, content_type, content_length = _prepare_multipart_body({}, files)
         request = urllib.request.Request(
             url,
             data=body,
             headers={
                 "Content-Type": content_type,
+                "Content-Length": str(content_length),
                 "User-Agent": "BazarrProviderHub/WhisperAI/1.0",
             },
             method="POST",
@@ -399,13 +403,31 @@ def plan_transcription(video, language, detected_language=None):
     return None
 
 
-def extract_audio(path, ffmpeg_path, audio_stream_language=None, timeout_seconds=120, max_duration_seconds=None):
-    command = [str(ffmpeg_path), "-nostdin", "-i", str(path)]
+def _ffmpeg_command(
+    path,
+    ffmpeg_path,
+    audio_stream_language=None,
+    timeout_seconds=120,
+    max_duration_seconds=None,
+):
+    command = [
+        str(ffmpeg_path),
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-nostdin",
+        "-i",
+        str(path),
+    ]
     if audio_stream_language:
-        stream_index = _audio_stream_index(path, ffmpeg_path, audio_stream_language, timeout_seconds)
+        stream_index = _audio_stream_index(
+            path, ffmpeg_path, audio_stream_language, timeout_seconds
+        )
         command.extend(["-map", f"0:{stream_index}"])
     command.extend([
         "-vn",
+        "-sn",
+        "-dn",
         "-f",
         "s16le",
         "-acodec",
@@ -420,6 +442,17 @@ def extract_audio(path, ffmpeg_path, audio_stream_language=None, timeout_seconds
         # multi-hour file into memory; Whisper /detect-language only reads the head.
         command.extend(["-t", str(int(max_duration_seconds))])
     command.append("-")
+    return command
+
+
+def extract_audio(path, ffmpeg_path, audio_stream_language=None, timeout_seconds=120, max_duration_seconds=None):
+    command = _ffmpeg_command(
+        path,
+        ffmpeg_path,
+        audio_stream_language=audio_stream_language,
+        timeout_seconds=timeout_seconds,
+        max_duration_seconds=max_duration_seconds,
+    )
     result = subprocess.run(
         command,
         stdout=subprocess.PIPE,
@@ -433,9 +466,44 @@ def extract_audio(path, ffmpeg_path, audio_stream_language=None, timeout_seconds
     return result.stdout
 
 
+def extract_audio_to_file(
+    path,
+    ffmpeg_path,
+    audio_stream_language=None,
+    timeout_seconds=120,
+    max_duration_seconds=None,
+):
+    command = _ffmpeg_command(
+        path,
+        ffmpeg_path,
+        audio_stream_language=audio_stream_language,
+        timeout_seconds=timeout_seconds,
+        max_duration_seconds=max_duration_seconds,
+    )
+    # Write PCM directly to an unlinked temporary file in TMPDIR so long tracks
+    # do not buffer hundreds of MiB inside the provider worker process.
+    tmp_file = tempfile.TemporaryFile(prefix="whisperai-", suffix=".raw")
+    try:
+        result = subprocess.run(
+            command,
+            stdout=tmp_file,
+            stderr=subprocess.PIPE,
+            check=False,
+            timeout=int(timeout_seconds),
+        )
+        if result.returncode != 0:
+            message = result.stderr.decode("utf-8", errors="replace").strip()
+            raise WhisperAIError(message or "ffmpeg failed to extract audio")
+        tmp_file.seek(0)
+        return tmp_file
+    except BaseException:
+        tmp_file.close()
+        raise
+
+
 class WhisperAIProvider:
     def __init__(self, audio_runner=None, http_client_factory=None, path_exists=None):
-        self.audio_runner = audio_runner or extract_audio
+        self.audio_runner = audio_runner or extract_audio_to_file
         self.http_client_factory = http_client_factory or WhisperHttpClient
         self.path_exists = path_exists or os.path.isfile
 
@@ -478,20 +546,23 @@ class WhisperAIProvider:
             payload.get("audio_stream_language"),
             int(config["transcription_timeout_seconds"]),
         )
-        params = {
-            "task": task,
-            "language": alpha3_to_alpha2(input_language) or "en",
-            "output": "srt",
-            "encode": "false",
-        }
-        if _as_bool(config.get("pass_video_name")):
-            params["video_file"] = path
-        body, _content_type = self.http_client_factory(config).post_multipart(
-            "/asr",
-            params,
-            {"audio_file": ("audio.raw", audio, PCM_MIME_TYPE)},
-            timeout=int(config["transcription_timeout_seconds"]),
-        )
+        try:
+            params = {
+                "task": task,
+                "language": alpha3_to_alpha2(input_language) or "en",
+                "output": "srt",
+                "encode": "false",
+            }
+            if _as_bool(config.get("pass_video_name")):
+                params["video_file"] = path
+            body, _content_type = self.http_client_factory(config).post_multipart(
+                "/asr",
+                params,
+                {"audio_file": ("audio.raw", audio, PCM_MIME_TYPE)},
+                timeout=int(config["transcription_timeout_seconds"]),
+            )
+        finally:
+            _close_audio(audio)
         return _download_response(body or b"")
 
     @staticmethod
@@ -520,15 +591,18 @@ class WhisperAIProvider:
         )
         if audio is None:
             return None
-        params = {"encode": "false"}
-        if _as_bool(config.get("pass_video_name")):
-            params["video_file"] = path
-        body, _content_type = self.http_client_factory(config).post_multipart(
-            "/detect-language",
-            params,
-            {"audio_file": ("audio.raw", audio, PCM_MIME_TYPE)},
-            timeout=int(config["response_timeout_seconds"]),
-        )
+        try:
+            params = {"encode": "false"}
+            if _as_bool(config.get("pass_video_name")):
+                params["video_file"] = path
+            body, _content_type = self.http_client_factory(config).post_multipart(
+                "/detect-language",
+                params,
+                {"audio_file": ("audio.raw", audio, PCM_MIME_TYPE)},
+                timeout=int(config["response_timeout_seconds"]),
+            )
+        finally:
+            _close_audio(audio)
         try:
             payload = json.loads(body.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -751,27 +825,108 @@ def _download_response(content):
     }
 
 
-def _multipart_body(params, files):
+class _MultipartStream:
+    """Rewindable chunked iterable over multipart sections and binary streams."""
+
+    def __init__(self, parts, chunk_size=STREAM_CHUNK_BYTES):
+        self._parts = parts
+        self._chunk_size = chunk_size
+
+    def __iter__(self):
+        for raw, stream, start_pos, size in self._parts:
+            if stream is None:
+                if raw:
+                    yield raw
+                continue
+            stream.seek(start_pos)
+            remaining = size
+            while remaining > 0:
+                chunk = stream.read(min(self._chunk_size, remaining))
+                if not chunk:
+                    raise WhisperAIError("Whisper audio upload stream ended unexpectedly")
+                if not isinstance(chunk, (bytes, bytearray, memoryview)):
+                    raise TypeError("multipart stream must yield bytes")
+                data = bytes(chunk)
+                if len(data) > remaining:
+                    data = data[:remaining]
+                remaining -= len(data)
+                yield data
+
+
+def _close_audio(audio):
+    close = getattr(audio, "close", None)
+    if callable(close):
+        close()
+
+
+def _measure_stream(content):
+    try:
+        start_pos = content.tell()
+        content.seek(0, os.SEEK_END)
+        end_pos = content.tell()
+        content.seek(start_pos)
+    except (AttributeError, OSError, io.UnsupportedOperation):
+        raw = content.read()
+        if raw is None:
+            return b""
+        if not isinstance(raw, (bytes, bytearray, memoryview)):
+            raise TypeError("multipart stream must yield bytes")
+        return bytes(raw)
+    if end_pos < start_pos:
+        raise WhisperAIError("Whisper audio stream reported an invalid size")
+    return start_pos, end_pos - start_pos
+
+
+def _prepare_multipart_body(params, files):
     boundary = "----BazarrProviderHub" + uuid.uuid4().hex
-    chunks = []
+    parts = []
+    has_stream = False
     for name, value in (params or {}).items():
-        chunks.append(f"--{boundary}\r\n".encode("ascii"))
-        chunks.append(f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode("utf-8"))
-        chunks.append(str(value).encode("utf-8"))
-        chunks.append(b"\r\n")
+        section = (
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="{name}"\r\n\r\n'
+            f"{value}\r\n"
+        ).encode("utf-8")
+        parts.append((section, None, None, len(section)))
     for name, file_info in (files or {}).items():
         filename, content, content_type = file_info
-        chunks.append(f"--{boundary}\r\n".encode("ascii"))
-        chunks.append(
-            (
-                f'Content-Disposition: form-data; name="{name}"; filename="{filename}"\r\n'
-                f"Content-Type: {content_type or PCM_MIME_TYPE}\r\n\r\n"
-            ).encode("utf-8")
-        )
-        chunks.append(content or b"")
-        chunks.append(b"\r\n")
-    chunks.append(f"--{boundary}--\r\n".encode("ascii"))
-    return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
+        prefix = (
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="{name}"; filename="{filename}"\r\n'
+            f"Content-Type: {content_type or PCM_MIME_TYPE}\r\n\r\n"
+        ).encode("utf-8")
+        parts.append((prefix, None, None, len(prefix)))
+        if content is None:
+            parts.append((b"", None, None, 0))
+        elif isinstance(content, (bytes, bytearray, memoryview)):
+            raw = bytes(content)
+            parts.append((raw, None, None, len(raw)))
+        elif hasattr(content, "read"):
+            measured = _measure_stream(content)
+            if isinstance(measured, bytes):
+                parts.append((measured, None, None, len(measured)))
+            else:
+                start_pos, size = measured
+                has_stream = True
+                parts.append((None, content, start_pos, size))
+        else:
+            raise TypeError("multipart file content must be bytes or a readable binary stream")
+        parts.append((b"\r\n", None, None, 2))
+    trailer = f"--{boundary}--\r\n".encode("ascii")
+    parts.append((trailer, None, None, len(trailer)))
+    content_type = f"multipart/form-data; boundary={boundary}"
+    total_length = sum(size for _raw, _stream, _start, size in parts)
+    if not has_stream:
+        body = b"".join(raw for raw, _stream, _start, _size in parts)
+        return body, content_type, total_length
+    return _MultipartStream(parts), content_type, total_length
+
+
+def _multipart_body(params, files):
+    body, content_type, _length = _prepare_multipart_body(params, files)
+    if isinstance(body, _MultipartStream):
+        body = b"".join(body)
+    return body, content_type
 
 
 def _as_bool(value):
