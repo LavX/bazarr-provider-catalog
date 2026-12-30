@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "e3105de8157420e345e6bc5c6e83bde25861397ca039189794ac568b74e15fa1",
+  "bundle_sha256": "26c00ed4ec3717ea16f9ddfb99504516977c7758d33590f4191c02cf5020dc03",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -42,7 +42,7 @@
   "entry_class": "WyzieProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "9bd88987e86080fbdfeb9f78e4f88a041afc1a35fec92301b858f88c88fbf045"
+    "provider.py": "b889032929a05d467ef5f302cb1db256ca45ff1616b94123053b5615367bde6a"
   },
   "languages": [
     "afr",

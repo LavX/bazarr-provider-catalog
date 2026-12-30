@@ -371,6 +371,12 @@ class XunleiProviderTests(unittest.TestCase):
             "https://subtitle.v.geilijiasu.com:8443/sub.srt",
             "https://user:pass@subtitle.v.geilijiasu.com/sub.srt",
             "https://subtitle.v.geilijiasu.com/sub.srt\n",
+            "https://.geilijiasu.com/sub.srt",
+            "https://a..geilijiasu.com/sub.srt",
+            "https://subtitle.v.geilijiasu.com./sub.srt",
+            "https://evil.example\\.geilijiasu.com/sub.srt",
+            "https://sub_bad.geilijiasu.com/sub.srt",
+            "https://subtitle.v.geilijiasu.com/sub\r\n.srt",
         ):
             with self.subTest(url=bad_url):
                 with self.assertRaises(ValueError):

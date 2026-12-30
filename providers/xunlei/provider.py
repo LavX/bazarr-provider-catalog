@@ -27,6 +27,7 @@ _CID_SLICE_BYTES = 0x5000  # 20 KB
 _CID_SMALL_FILE_THRESHOLD = 0xF000  # 60 KB
 _ARCHIVE_SIGNATURES = (b"Rar!\x1a\x07\x00", b"Rar!\x1a\x07\x01\x00", b"7z\xbc\xaf\x27\x1c")
 _CID_HEX_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+_VALID_HOST_RE = re.compile(r"^[a-z0-9.-]+$")
 _RELEASE_TOKEN_RE = re.compile(r"[a-z0-9]+")
 _SXXEYY_RE = re.compile(r"(?<![a-z0-9])s0*(?P<season>\d{1,2})[\s._-]*e0*(?P<episode>\d{1,3})(?![a-z0-9])", re.I)
 _X_EPISODE_RE = re.compile(r"(?<![a-z0-9])0*(?P<season>\d{1,2})x0*(?P<episode>\d{1,3})(?![a-z0-9])", re.I)
@@ -111,7 +112,14 @@ def _validate_xunlei_url(url):
     except ValueError as exc:
         raise ValueError("Xunlei URL must use an allowed HTTPS host") from exc
     host = (parsed.hostname or "").lower()
-    allowed_host = (
+    valid_host_syntax = (
+        bool(host)
+        and bool(_VALID_HOST_RE.fullmatch(host))
+        and not host.startswith(".")
+        and not host.endswith(".")
+        and ".." not in host
+    )
+    allowed_host = valid_host_syntax and (
         host == "api-shoulei-ssl.xunlei.com"
         or host == "subtitle.v.geilijiasu.com"
         or host.endswith(".geilijiasu.com")

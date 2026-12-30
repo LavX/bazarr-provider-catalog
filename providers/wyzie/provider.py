@@ -28,6 +28,7 @@ _ARCHIVE_SIGNATURES = (b"Rar!\x1a\x07\x00", b"Rar!\x1a\x07\x01\x00", b"7z\xbc\xa
 
 _IMDB_ID_RE = re.compile(r"^tt\d{7,10}$")
 _OSHASH_RE = re.compile(r"^[0-9a-f]{16}$")
+_VALID_HOST_RE = re.compile(r"^[a-z0-9.-]+$")
 _SOURCE_TOKEN_RE = re.compile(r"^[a-z0-9_-]{1,32}$")
 _KEY_QUERY_RE = re.compile(r"([?&]key=)[^&\s]+", re.I)
 _RELEASE_TOKEN_RE = re.compile(r"[a-z0-9]+")
@@ -188,11 +189,11 @@ _WYZIE_TO_LANGUAGE.update(
         "zh-hk": ("zho", "zh", "HK"),
         "yue": ("zho", "zh", "HK"),
         "pt-br": ("por", "pt", "BR"),
-        "pt-pt": ("por", "pt", None),
+        "pt-pt": ("por", "pt", "PT"),
         "pt": ("por", "pt", None),
         "es-419": ("spa", "es", "MX"),
         "es-mx": ("spa", "es", "MX"),
-        "es-es": ("spa", "es", None),
+        "es-es": ("spa", "es", "ES"),
         "es": ("spa", "es", None),
         "en-us": ("eng", "en", None),
         "en-gb": ("eng", "en", None),
@@ -254,7 +255,16 @@ def _validate_wyzie_url(url):
     except ValueError as exc:
         raise ValueError("Wyzie URL must use an allowed HTTPS host") from exc
     host = (parsed.hostname or "").lower()
-    allowed_host = host == "sub.wyzie.io" or host == "wyzie.io" or host.endswith(".wyzie.io")
+    valid_host_syntax = (
+        bool(host)
+        and bool(_VALID_HOST_RE.fullmatch(host))
+        and not host.startswith(".")
+        and not host.endswith(".")
+        and ".." not in host
+    )
+    allowed_host = valid_host_syntax and (
+        host == "sub.wyzie.io" or host == "wyzie.io" or host.endswith(".wyzie.io")
+    )
     if (
         parsed.scheme.lower() != "https"
         or port not in (None, 443)
@@ -470,41 +480,31 @@ def map_wyzie_language(code, requested_entries):
     if mapped is None:
         return None
 
-    alpha3, alpha2, country = mapped
+    alpha3, _alpha2, country = mapped
 
-    # Exact (alpha3, country) match first, then base alpha3 match when the
-    # returned language is not a distinct regional variant (e.g. pt-BR must not
-    # silently satisfy plain pt-PT, and zh-TW must not satisfy plain Simplified zh).
+    # Exact (alpha3, country) match first.
     for req in requested_entries:
-        if req["alpha3"] != alpha3:
-            continue
-        req_country = req.get("country_alpha2")
-        if req_country == country:
-            return dict(req)
-        if alpha3 == "zho" and req_country == "CN" and country is None:
-            return dict(req)
-        if alpha3 == "zho" and req_country is None and country == "CN":
-            return dict(req)
-        if country is None and req_country is None:
+        if req["alpha3"] == alpha3 and req.get("country_alpha2") == country:
             return dict(req)
 
-    # Allow plain Portuguese/Spanish fallback only if caller requested generic (no country)
-    # and the variant is compatible (never return pt-BR as plain por without country_alpha2="BR").
-    if country is not None:
+    # Canonical base-country equivalences (plain por <-> pt-PT, plain spa <-> es-ES,
+    # plain zho <-> zh-CN) while keeping distinct regional variants (pt-BR, es-419/MX,
+    # zh-TW, zh-HK, fr-CA) strictly isolated from generic base requests.
+    base_default_countries = {
+        "por": "PT",
+        "spa": "ES",
+        "zho": "CN",
+    }
+    default_country = base_default_countries.get(alpha3)
+    if default_country:
         for req in requested_entries:
-            if req["alpha3"] == alpha3 and req.get("country_alpha2") is None:
-                if alpha3 == "por" and country == "BR":
-                    return None
-                if alpha3 == "zho" and country in ("TW", "HK"):
-                    return None
-                out = {
-                    "alpha3": alpha3,
-                    "alpha2": alpha2,
-                    "country_alpha2": country,
-                    "hi": req["hi"],
-                    "forced": False,
-                }
-                return out
+            if req["alpha3"] != alpha3:
+                continue
+            req_country = req.get("country_alpha2")
+            if (req_country == default_country and country is None) or (
+                req_country is None and country == default_country
+            ):
+                return dict(req)
     return None
 
 

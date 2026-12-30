@@ -153,6 +153,33 @@ class WyzieProviderTests(unittest.TestCase):
         # Legacy code "pb" also maps to por-BR
         self.assertEqual(self.module.map_wyzie_language("pb", [lang_br])["country_alpha2"], "BR")
 
+        # por-PT and spa-ES match pt-PT/pt and es-ES/es respectively, never pt-BR or es-419
+        code_pt, lang_pt = self.module._normalize_requested_language({"alpha3": "por", "country_alpha2": "PT"})
+        self.assertEqual(code_pt, "pt-PT")
+        self.assertEqual(self.module.map_wyzie_language("pt-PT", [lang_pt])["country_alpha2"], "PT")
+        self.assertEqual(self.module.map_wyzie_language("pt", [lang_pt])["country_alpha2"], "PT")
+        self.assertIsNone(self.module.map_wyzie_language("pt-BR", [lang_pt]))
+        self.assertEqual(
+            self.module.map_wyzie_language("pt-PT", [{"alpha3": "por", "alpha2": "pt", "hi": False, "forced": False}]),
+            {"alpha3": "por", "alpha2": "pt", "hi": False, "forced": False},
+        )
+
+        code_es, lang_es = self.module._normalize_requested_language({"alpha3": "spa", "country_alpha2": "ES"})
+        self.assertEqual(code_es, "es-ES")
+        self.assertEqual(self.module.map_wyzie_language("es-ES", [lang_es])["country_alpha2"], "ES")
+        self.assertEqual(self.module.map_wyzie_language("es", [lang_es])["country_alpha2"], "ES")
+        self.assertIsNone(self.module.map_wyzie_language("es-419", [lang_es]))
+
+        plain_spa = {"alpha3": "spa", "alpha2": "es", "hi": False, "forced": False}
+        self.assertIsNone(self.module.map_wyzie_language("es-419", [plain_spa]))
+        self.assertIsNone(self.module.map_wyzie_language("es-MX", [plain_spa]))
+        self.assertEqual(self.module.map_wyzie_language("es-ES", [plain_spa]), plain_spa)
+
+        code_mx, lang_mx = self.module._normalize_requested_language({"alpha3": "spa", "country_alpha2": "MX"})
+        self.assertEqual(code_mx, "es-419")
+        self.assertEqual(self.module.map_wyzie_language("es-419", [lang_mx])["country_alpha2"], "MX")
+        self.assertEqual(self.module.map_wyzie_language("es-MX", [lang_mx])["country_alpha2"], "MX")
+
         # Traditional Chinese
         code_tw, lang_tw = self.module._normalize_requested_language({"alpha3": "zho", "country_alpha2": "TW"})
         self.assertEqual(code_tw, "zh-TW")
@@ -395,6 +422,12 @@ class WyzieProviderTests(unittest.TestCase):
             "https://sub.wyzie.io.evil.example/sub.srt",
             "https://sub.wyzie.io:8443/c/1/id/2",
             "https://user:pass@sub.wyzie.io/c/1/id/2",
+            "https://.wyzie.io/c/1/id/2",
+            "https://a..wyzie.io/c/1/id/2",
+            "https://sub.wyzie.io./c/1/id/2",
+            "https://evil.example\\.wyzie.io/c/1/id/2",
+            "https://sub_bad.wyzie.io/c/1/id/2",
+            "https://sub.wyzie.io/c/1\r\n/id/2",
         ):
             with self.subTest(url=bad_url):
                 with self.assertRaises(ValueError):
