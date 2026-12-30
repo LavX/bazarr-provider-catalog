@@ -1024,12 +1024,21 @@ def _detect_subtitle_encoding(body):
 
 def _dedupe_results(results):
     deduped = []
-    seen = set()
+    seen = {}
     for item in results:
         video_hash = item.get("provider_payload", {}).get("hash")
-        if not video_hash or video_hash in seen:
+        if not video_hash:
             continue
-        seen.add(video_hash)
+        existing = seen.get(video_hash)
+        if existing is not None:
+            # Preserve MT/AI provenance discovered in catalog rows when the
+            # hash lookup won deduplication without author metadata.
+            if item.get("machine_translated"):
+                existing["machine_translated"] = True
+            if item.get("ai_translated"):
+                existing["ai_translated"] = True
+            continue
+        seen[video_hash] = item
         deduped.append(item)
     deduped.sort(key=lambda item: item["score"], reverse=True)
     return deduped

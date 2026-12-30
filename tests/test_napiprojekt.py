@@ -890,6 +890,42 @@ class NapiProjektHardeningTests(unittest.TestCase):
         self.assertIs(by_hash["33333333333333333333333333333333"]["machine_translated"], False)
         self.assertIs(by_hash["33333333333333333333333333333333"]["ai_translated"], False)
 
+    def test_dedupe_merges_catalog_mt_and_ai_flags_onto_hash_candidate(self):
+        provider = self.mod.NapiProjektProvider()
+        search_html = (
+            b'<div class="greyBoxCatcher">'
+            b'<a href="https://www.imdb.com/title/tt0133093/">IMDb</a>'
+            b'<a class="movieTitleCat" href="napisy-matrix">The Matrix (1999)</a>'
+            b'</div>'
+        )
+        rows_html = (
+            b'<table>'
+            b'<tr title="<b>Autor:</b> automat"><a class="tableA" href="napiprojekt:11111111111111111111111111111111">x</a>'
+            b'<p>a</p><p>10 KB</p><p>c</p><p>1:00</p><p>automat</p><p>2025</p></tr>'
+            b'</table>'
+        )
+        provider._http_post = lambda *a, **k: search_html
+        provider._http_get = lambda url, **k: (
+            b"1\n00:00:01,000 --> 00:00:02,000\nCzesc\n"
+            if "dl.php" in url
+            else rows_html
+        )
+        results = provider.search(
+            {
+                "kind": "movie",
+                "title": "The Matrix",
+                "year": 1999,
+                "imdb_id": "tt0133093",
+                "hashes": {"napiprojekt": "11111111111111111111111111111111"},
+            },
+            [{"alpha3": "pol", "alpha2": "pl"}],
+            {},
+        )
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["provider_payload"]["source"], "hash")
+        self.assertIs(results[0]["machine_translated"], True)
+        self.assertIs(results[0]["ai_translated"], False)
+
 
 class _FakeUrlOpenResponse:
     def __init__(self, body):
