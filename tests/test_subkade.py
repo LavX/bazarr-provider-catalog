@@ -256,6 +256,13 @@ class SubkadeTests(unittest.TestCase):
             self.assertEqual(self.mod._verify_subkade_url(ok_url), ok_url)
 
         for bad_url in (
+            "",
+            " https://dl2.subkade.ir/a.zip",
+            "https://dl2.subkade.ir/a\r\nb",
+            "https://dl2.subkade.ir/a\x00b",
+            "https://evil.example\\.subkade.ir/a.zip",
+            "https://.subkade.ir/a.zip",
+            "https://a..subkade.ir/a.zip",
             "http://dl2.subkade.ir/a.zip",
             "https://subkade.ir.evil.example/a.zip",
             "https://evilsubkade.ir/a.zip",
@@ -281,7 +288,37 @@ class SubkadeTests(unittest.TestCase):
         adversarial = ('<div class="sk-download-list farsi"><div class="body">' + ("<li>" * 5000)).encode("utf-8")
         start = time.perf_counter()
         self.mod.parse_post_page(adversarial, {"page_url": "https://subkade.ir/x/"})
+        self.mod._extract_season_episode("s" + ("0" * 30000) + "e")
         self.assertLess(time.perf_counter() - start, 0.1)
+
+    def test_forced_only_zip_rejected_for_normal_request(self):
+        provider = self.mod.SubkadeProvider()
+        forced_only_zip = _zip_bytes(
+            {
+                "Show.S01E01.forced.srt": b"1\n00:00:01,000 --> 00:00:02,000\nF1\n",
+                "Show.S01E02.forced.srt": b"1\n00:00:01,000 --> 00:00:02,000\nF2\n",
+            }
+        )
+        with mock.patch.object(provider, "_http_get", return_value=forced_only_zip):
+            with self.assertRaises(ValueError):
+                provider.download(
+                    {"download_url": "https://dl2.subkade.ir/show.zip", "season": 1, "episode": 1, "forced": False},
+                    {"alpha3": "fas", "forced": False},
+                    {},
+                )
+        mixed_zip = _zip_bytes(
+            {
+                "Show.S01E01.forced.srt": b"1\n00:00:01,000 --> 00:00:02,000\nF1\n",
+                "Show.S01E01.srt": b"1\n00:00:01,000 --> 00:00:02,000\nN1\n",
+            }
+        )
+        with mock.patch.object(provider, "_http_get", return_value=mixed_zip):
+            dl = provider.download(
+                {"download_url": "https://dl2.subkade.ir/show.zip", "season": 1, "episode": 1, "forced": False},
+                {"alpha3": "fas", "forced": False},
+                {},
+            )
+        self.assertEqual(dl["member"], "Show.S01E01.srt")
 
 
 if __name__ == "__main__":

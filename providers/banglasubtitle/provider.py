@@ -36,29 +36,40 @@ _WS_RE = re.compile(r"\s+")
 _NON_ALNUM_RE = re.compile(r"[\W_]+", re.UNICODE)
 _IMDB_RE = re.compile(r"\btt\d{6,9}\b", re.I)
 _YEAR_RE = re.compile(r"(?:^|[^0-9])(19\d{2}|20\d{2})(?:[^0-9]|$)")
-_WPDM_ATTR_RE = re.compile(r"""(?:data-downloadurl|href)=["']([^"']*wpdmdl=\d+[^"']*)["']""", re.I)
-_PKG_TITLE_RE = re.compile(r"""<h3\b[^<>]*package-title[^<>]*>(.*?)</h3>""", re.I | re.S)
-_HREF_RE = re.compile(r"""\bhref=["']([^"']+)["']""", re.I)
-_SE_RE = re.compile(r"(?<![a-z0-9])s0*(\d{1,2})[\s._:-]*e0*(\d{1,3})(?!\d)", re.I)
-_NX_RE = re.compile(r"(?<!\d)(\d{1,2})x0*(\d{1,3})(?!\d)", re.I)
+_URL_ATTR_RE = re.compile(r"""(?<![a-z0-9_-])(?:data-downloadurl|href)=(?:"([^"]*)"|'([^']*)')""", re.I)
+_HREF_RE = re.compile(r"""(?<![a-z0-9_-])href=(?:"([^"]*)"|'([^']*)')""", re.I)
+_WPDMDL_PARAM_RE = re.compile(r"(?:\?|&)wpdmdl=\d+", re.I)
+_SE_RE = re.compile(r"(?<![a-z0-9])s0{0,2}(\d{1,2})[\s._:-]{0,3}e0{0,2}(\d{1,3})(?!\d)", re.I)
+_NX_RE = re.compile(r"(?<!\d)(\d{1,2})x0{0,2}(\d{1,3})(?!\d)", re.I)
 _SEASON_ALL_RE = re.compile(
-    r"(?:(?<![a-z0-9])s0*(\d{1,2})[\s._-]*(?:e[\s._-]*all|all|complete)\b"
-    r"|(?<![a-z0-9])s0*(\d{1,2})(?![a-z0-9])"
-    r"|\bseason[\s._-]*0*(\d{1,2})\b)",
+    r"(?:(?<![a-z0-9])s0{0,2}(\d{1,2})[\s._-]{0,3}(?:e[\s._-]{0,3}all|all|complete)\b"
+    r"|(?<![a-z0-9])s0{0,2}(\d{1,2})(?![a-z0-9])"
+    r"|\bseason[\s._-]{0,3}0{0,2}(\d{1,2})\b)",
     re.I,
 )
-_BANGLA_SUFFIX_RE = re.compile(r"\bbangla\s+subtitles?\b.*$", re.I)
+_BANGLA_SUFFIX_RE = re.compile(r"\bbangla[ \t]+subtitles?\b.*$", re.I)
 _FORCED_RE = re.compile(r"(?:^|\.)forced(?:\.|$)")
 _HI_RE = re.compile(r"(?:^|\.)(?:hi|sdh|cc)(?:\.|$)")
+_HOST_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789.-")
 
 
 def _verify_banglasubtitle_url(url):
-    raw = str(url or "").strip()
+    raw = str(url or "")
+    if not raw or raw != raw.strip() or "\\" in raw or any(ord(ch) < 32 or ord(ch) == 127 or ch.isspace() for ch in raw):
+        raise ValueError("banglasubtitle URL contains disallowed characters")
     split = urllib.parse.urlsplit(raw)
     if split.scheme.lower() != "https" or "@" in split.netloc:
         raise ValueError("banglasubtitle URL must target https://banglasubtitle.com")
     host, _, port = split.netloc.lower().partition(":")
-    if port not in ("", "443") or host not in _ALLOWED_HOSTS:
+    if (
+        port not in ("", "443")
+        or not host
+        or host.startswith(".")
+        or host.endswith(".")
+        or ".." in host
+        or not all(ch in _HOST_CHARS for ch in host)
+        or host not in _ALLOWED_HOSTS
+    ):
         raise ValueError("banglasubtitle URL must target https://banglasubtitle.com")
     return raw
 
@@ -211,6 +222,35 @@ def parse_wpdmpro_posts(posts):
     return rows
 
 
+def _iter_wpdm_attr_urls(html_text):
+    for match in _URL_ATTR_RE.finditer(html_text or ""):
+        raw = match.group(1) if match.group(1) is not None else match.group(2)
+        if _WPDMDL_PARAM_RE.search(raw):
+            yield raw
+
+
+def _extract_package_title_inner(chunk):
+    lower = chunk.lower()
+    pos = 0
+    while True:
+        start = lower.find("<h3", pos)
+        if start == -1:
+            return None
+        after = start + 3
+        if after < len(chunk) and lower[after] not in (" ", "\t", "\r", "\n", ">"):
+            pos = after
+            continue
+        open_end = lower.find(">", after)
+        if open_end == -1:
+            return None
+        if "package-title" in lower[after:open_end]:
+            close = lower.find("</h3>", open_end + 1)
+            if close == -1:
+                return None
+            return chunk[open_end + 1 : close]
+        pos = open_end + 1
+
+
 def _extract_wpdm_packages(content_html, page_url, fallback_title):
     packages = []
     seen = set()
@@ -224,11 +264,11 @@ def _extract_wpdm_packages(content_html, page_url, fallback_title):
         next_start = text.find(marker, start + len(marker))
         chunk = text[start:next_start] if next_start != -1 else text[start : start + 4000]
         pos = next_start if next_start != -1 else len(text)
-        dl_match = _WPDM_ATTR_RE.search(chunk)
-        if not dl_match:
+        raw_dl_url = next(_iter_wpdm_attr_urls(chunk), None)
+        if not raw_dl_url:
             continue
         try:
-            canonical_url, wpdmdl_id = _canonical_wpdmdl_url(dl_match.group(1), page_url)
+            canonical_url, wpdmdl_id = _canonical_wpdmdl_url(raw_dl_url, page_url)
         except ValueError:
             continue
         if not canonical_url or canonical_url in seen:
@@ -236,17 +276,17 @@ def _extract_wpdm_packages(content_html, page_url, fallback_title):
         seen.add(canonical_url)
         pkg_title = fallback_title
         pkg_page_url = None
-        title_match = _PKG_TITLE_RE.search(chunk)
-        if title_match:
-            inner = title_match.group(1)
+        inner = _extract_package_title_inner(chunk)
+        if inner is not None:
             extracted = _strip_tags(inner)
             if extracted:
                 pkg_title = extracted
             href_match = _HREF_RE.search(inner)
             if href_match:
+                raw_href = href_match.group(1) if href_match.group(1) is not None else href_match.group(2)
                 try:
                     pkg_page_url = _verify_banglasubtitle_url(
-                        urllib.parse.urljoin(page_url, html.unescape(href_match.group(1)).strip())
+                        urllib.parse.urljoin(page_url, html.unescape(raw_href).strip())
                     )
                 except ValueError:
                     pkg_page_url = None
@@ -263,9 +303,9 @@ def _extract_wpdm_packages(content_html, page_url, fallback_title):
         return packages
 
     # Fallback: pick up any bare wpdmdl links in content if template class changed.
-    for dl_match in _WPDM_ATTR_RE.finditer(text):
+    for raw_dl_url in _iter_wpdm_attr_urls(text):
         try:
-            canonical_url, wpdmdl_id = _canonical_wpdmdl_url(dl_match.group(1), page_url)
+            canonical_url, wpdmdl_id = _canonical_wpdmdl_url(raw_dl_url, page_url)
         except ValueError:
             continue
         if not canonical_url or canonical_url in seen:
@@ -652,8 +692,8 @@ class BanglaSubtitleProvider:
 def _extract_refreshed_wpdmdl_url(body, base_url, expected_id):
     text = (body or b"").decode("utf-8", errors="replace")
     wanted_id = _safe_int(expected_id)
-    for match in _WPDM_ATTR_RE.finditer(text):
-        raw_href = html.unescape(match.group(1)).strip()
+    for raw_url in _iter_wpdm_attr_urls(text):
+        raw_href = html.unescape(raw_url).strip()
         if "refresh=" not in raw_href:
             continue
         joined = urllib.parse.urljoin(base_url, raw_href)
@@ -757,16 +797,18 @@ def _select_zip_member(body, payload):
         ]
     if not members:
         return None
+    want_forced = bool(payload.get("forced"))
+    eligible = [name for name in members if _entry_flags(name)[0] == want_forced]
+    if not eligible:
+        raise ValueError("banglasubtitle archive contains no subtitle matching requested forced variant")
     season = _safe_int(payload.get("season"))
     episode = _safe_int(payload.get("episode"))
-    if len(members) < 2:
+    if len(eligible) == 1:
         if season is not None and episode is not None:
-            m_season, m_episode = _extract_season_episode(members[0])
+            m_season, m_episode = _extract_season_episode(eligible[0])
             if m_season is not None and m_episode is not None and (m_season != season or m_episode != episode):
                 raise ValueError(f"banglasubtitle archive does not contain S{season:02d}E{episode:02d}")
-        return None
-    want_forced = bool(payload.get("forced"))
-    eligible = [name for name in members if _entry_flags(name)[0] == want_forced] or members
+        return eligible[0] if len(members) > 1 else None
     if season is None or episode is None:
         return None
     matches = [name for name in eligible if _member_has_episode(name, season, episode)]
@@ -782,8 +824,8 @@ def _select_zip_member(body, payload):
 def _member_has_episode(name, season, episode):
     text = (name or "").lower()
     return bool(
-        re.search(rf"(?<![a-z0-9])s0*{season}[\s._-]*e0*{episode}(?!\d)", text)
-        or re.search(rf"(?<!\d){season}x0*{episode}(?!\d)", text)
+        re.search(rf"(?<![a-z0-9])s0{{0,2}}{season}[\s._-]{{0,3}}e0{{0,2}}{episode}(?!\d)", text)
+        or re.search(rf"(?<!\d){season}x0{{0,2}}{episode}(?!\d)", text)
         or re.search(rf"(?<![a-z0-9]){season}{episode:02d}(?![a-z0-9])", text)
     )
 

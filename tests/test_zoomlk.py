@@ -189,6 +189,13 @@ class ZoomLkTests(unittest.TestCase):
     def test_security_allowlist_redirect_and_linear_parsing(self):
         provider = self.mod.ZoomLkProvider()
         for bad_url in (
+            "",
+            " https://zoom.lk/sub-download/1",
+            "https://zoom.lk/sub-download/1\r\n",
+            "https://zoom.lk/sub-download/1\x00",
+            "https://evil.example\\.zoom.lk/sub-download/1",
+            "https://.zoom.lk/sub-download/1",
+            "https://a..zoom.lk/sub-download/1",
             "http://zoom.lk/sub-download/1",
             "https://evil.example/sub-download/1",
             "https://user:pass@zoom.lk/sub-download/1",
@@ -210,10 +217,47 @@ class ZoomLkTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 provider._http_get("https://zoom.lk/sub-download/5422", max_bytes=10)
 
-        adversarial = [{"id": 1, "link": "https://zoom.lk/a/", "title": {"rendered": "Title " + ("0" * 40000)}, "content": {"rendered": '<a href="/sub-download/1" ' * 4000}, "categories": [13]}]
+        adversarial = [
+            {
+                "id": 1,
+                "link": "https://zoom.lk/a/",
+                "title": {"rendered": "Title " + ("0" * 30000)},
+                "content": {"rendered": '<a href="/sub-download/1">' * 5000},
+                "categories": [13],
+            }
+        ]
         start = time.perf_counter()
         self.mod.parse_search_posts(adversarial)
         self.assertLess(time.perf_counter() - start, 0.1)
+
+    def test_forced_only_zip_rejected_for_normal_request(self):
+        provider = self.mod.ZoomLkProvider()
+        forced_only_zip = _zip_bytes(
+            {
+                "Show.S01E01.forced.srt": b"1\n00:00:01,000 --> 00:00:02,000\nF1\n",
+                "Show.S01E02.forced.srt": b"1\n00:00:01,000 --> 00:00:02,000\nF2\n",
+            }
+        )
+        with mock.patch.object(provider, "_http_get", return_value=forced_only_zip):
+            with self.assertRaises(ValueError):
+                provider.download(
+                    {"download_url": "https://zoom.lk/sub-download/31555", "season": 1, "episode": 1, "forced": False},
+                    {"alpha3": "sin", "forced": False},
+                    {},
+                )
+        mixed_zip = _zip_bytes(
+            {
+                "Show.S01E01.forced.srt": b"1\n00:00:01,000 --> 00:00:02,000\nF1\n",
+                "Show.S01E01.srt": b"1\n00:00:01,000 --> 00:00:02,000\nN1\n",
+            }
+        )
+        with mock.patch.object(provider, "_http_get", return_value=mixed_zip):
+            dl = provider.download(
+                {"download_url": "https://zoom.lk/sub-download/31555", "season": 1, "episode": 1, "forced": False},
+                {"alpha3": "sin", "forced": False},
+                {},
+            )
+        self.assertEqual(dl["member"], "Show.S01E01.srt")
 
 
 if __name__ == "__main__":

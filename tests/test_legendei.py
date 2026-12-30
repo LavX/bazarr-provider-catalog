@@ -281,6 +281,14 @@ class LegendeiTests(unittest.TestCase):
     def test_security_url_allowlist_and_redirect_guard(self):
         provider = self.mod.LegendeiProvider()
         for bad_url in (
+            "",
+            " https://legendei.net/inception/",
+            "https://legendei.net/inception/ ",
+            "https://legendei.net/a\r\nb",
+            "https://legendei.net/a\x00b",
+            "https://evil.example\\.legendei.net/a.zip",
+            "https://.legendei.net/a.zip",
+            "https://a..legendei.net/a.zip",
             "http://legendei.net/inception/",
             "https://legendei.tv/inception/",
             "https://evil.example/sub.zip",
@@ -318,7 +326,37 @@ class LegendeiTests(unittest.TestCase):
         adversarial = [{"id": 1, "slug": "a", "link": "https://legendei.net/a/", "title": {"rendered": "Show " + ("0" * 40000)}, "content": {"rendered": '<a href="x" ' * 4000}, "categories": [3]}]
         start = time.perf_counter()
         self.mod.parse_search_posts(adversarial)
+        self.mod._extract_season_episode("1" + (" " * 25000) + "x")
         self.assertLess(time.perf_counter() - start, 0.1)
+
+    def test_forced_only_zip_rejected_for_normal_request(self):
+        provider = self.mod.LegendeiProvider()
+        forced_only_zip = _zip_bytes(
+            {
+                "Show.S01E01.forced.srt": b"1\n00:00:01,000 --> 00:00:02,000\nForced1\n",
+                "Show.S01E02.forced.srt": b"1\n00:00:01,000 --> 00:00:02,000\nForced2\n",
+            }
+        )
+        with mock.patch.object(provider, "_http_get", return_value=forced_only_zip):
+            with self.assertRaises(ValueError):
+                provider.download(
+                    {"download_url": "https://legendei.net/show/?download=1", "season": 1, "episode": 1, "forced": False},
+                    {"alpha3": "por", "country_alpha2": "BR", "forced": False},
+                    {},
+                )
+        mixed_zip = _zip_bytes(
+            {
+                "Show.S01E01.forced.srt": b"1\n00:00:01,000 --> 00:00:02,000\nForced1\n",
+                "Show.S01E01.srt": b"1\n00:00:01,000 --> 00:00:02,000\nNormal1\n",
+            }
+        )
+        with mock.patch.object(provider, "_http_get", return_value=mixed_zip):
+            dl = provider.download(
+                {"download_url": "https://legendei.net/show/?download=1", "season": 1, "episode": 1, "forced": False},
+                {"alpha3": "por", "country_alpha2": "BR", "forced": False},
+                {},
+            )
+        self.assertEqual(dl["member"], "Show.S01E01.srt")
 
 
 if __name__ == "__main__":

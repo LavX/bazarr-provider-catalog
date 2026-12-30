@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "82b33d64711647ca24574c4adec2ff8de9b3fca8cd3ee7236353539eeb0dedcc",
+  "bundle_sha256": "0ca6c02b105757cd0adb76a406558e653408f3c41d84e596c3e3528a80d30b62",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -22,7 +22,7 @@
   "entry_class": "BanglaSubtitleProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "aebd8850b7cbe695cf6a2b3c3cc27de261e013880384eccd1ca96dcba2da91d8"
+    "provider.py": "e4efb61696f0107b06e23213af8e963ca0fed6c2469eb7633f54e1220a5ce189"
   },
   "languages": [
     "ben"

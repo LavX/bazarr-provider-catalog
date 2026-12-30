@@ -42,25 +42,28 @@ _MAX_SEARCH_RESULTS = 20
 _TAG_RE = re.compile(r"<[^>]+>")
 _WS_RE = re.compile(r"\s+")
 _NON_ALNUM_RE = re.compile(r"[\W_]+", re.UNICODE)
-_HREF_RE = re.compile(r"""\bhref=["']([^"']+)["']""", re.I)
+_HREF_RE = re.compile(r"""(?<![a-z0-9_-])href=(?:"([^"]*)"|'([^']*)')""", re.I)
 _IMDB_RE = re.compile(r"\btt\d{6,9}\b", re.I)
 _YEAR_RE = re.compile(r"(?:^|[^0-9])(19\d{2}|20\d{2})(?:[^0-9]|$)")
-_SE_RE = re.compile(r"(?<![a-z0-9])s0*(\d{1,2})[\s._-]*e0*(\d{1,3})(?!\d)", re.I)
-_NX_RE = re.compile(r"(?<!\d)(\d{1,2})x0*(\d{1,3})(?!\d)", re.I)
-_SEASON_TOKEN_RE = re.compile(r"(?<![a-z0-9])s0*(\d{1,2})(?![a-z0-9])", re.I)
-_PERSIAN_SEASON_RE = re.compile(r"فصل\s*(\d{1,2})")
-_PERSIAN_EP_RANGE_RE = re.compile(r"قسمت\s*(\d{1,3})\s*تا\s*(\d{1,3})")
-_PERSIAN_EP_SINGLE_RE = re.compile(r"قسمت\s*(\d{1,3})")
+_SE_RE = re.compile(r"(?<![a-z0-9])s0{0,2}(\d{1,2})[\s._-]{0,3}e0{0,2}(\d{1,3})(?!\d)", re.I)
+_NX_RE = re.compile(r"(?<!\d)(\d{1,2})x0{0,2}(\d{1,3})(?!\d)", re.I)
+_SEASON_TOKEN_RE = re.compile(r"(?<![a-z0-9])s0{0,2}(\d{1,2})(?![a-z0-9])", re.I)
+_PERSIAN_SEASON_RE = re.compile(r"فصل[ \t]{0,3}(\d{1,2})")
+_PERSIAN_EP_RANGE_RE = re.compile(r"قسمت[ \t]{0,3}(\d{1,3})[ \t]{0,3}تا[ \t]{0,3}(\d{1,3})")
+_PERSIAN_EP_SINGLE_RE = re.compile(r"قسمت[ \t]{0,3}(\d{1,3})")
 _FORCED_RE = re.compile(r"(?:^|\.)forced(?:\.|$)")
 _HI_RE = re.compile(r"(?:^|\.)(?:hi|sdh|cc)(?:\.|$)")
 _PERSIAN_PREFIX_RE = re.compile(
-    r"^(?:دانلود\s+)?زیرنویس\s+(?:فارسی\s+)?(?:انیمیشن\s+سریالی|انیمه\s+سریالی|فیلم|سریال|مستند|انیمیشن|انیمه)\s*",
+    r"^(?:دانلود[ \t]+)?زیرنویس[ \t]+(?:فارسی[ \t]+)?(?:انیمیشن[ \t]+سریالی|انیمه[ \t]+سریالی|فیلم|سریال|مستند|انیمیشن|انیمه)[ \t]*",
 )
 _DIGIT_TRANSLATION = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+_HOST_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789.-")
 
 
 def _verify_subkade_url(url):
-    raw = str(url or "").strip()
+    raw = str(url or "")
+    if not raw or raw != raw.strip() or "\\" in raw or any(ord(ch) < 32 or ord(ch) == 127 or ch.isspace() for ch in raw):
+        raise ValueError("subkade URL contains disallowed characters")
     split = urllib.parse.urlsplit(raw)
     if split.scheme.lower() != "https" or "@" in split.netloc:
         raise ValueError("subkade URL must target https://subkade.ir or https://*.subkade.ir")
@@ -69,7 +72,7 @@ def _verify_subkade_url(url):
         raise ValueError("subkade URL must target https://subkade.ir or https://*.subkade.ir")
     if ".." in host or host.startswith(".") or host.endswith("."):
         raise ValueError("subkade URL has invalid host")
-    if not all(ch.isalnum() or ch in ".-" for ch in host):
+    if not all(ch in _HOST_CHARS for ch in host):
         raise ValueError("subkade URL has invalid host")
     if host != "subkade.ir" and not host.endswith(".subkade.ir"):
         raise ValueError("subkade URL must target https://subkade.ir or https://*.subkade.ir")
@@ -225,7 +228,7 @@ def _iter_list_items(section_html):
 def _parse_download_li(li_html, lang_alpha3, page_url):
     download_url = None
     for match in _HREF_RE.finditer(li_html):
-        href = html.unescape(match.group(1)).strip()
+        href = html.unescape(match.group(1) if match.group(1) is not None else match.group(2)).strip()
         if not href or "/account/vip" in href.lower():
             continue
         joined = urllib.parse.urljoin(page_url, href)
@@ -675,16 +678,18 @@ def _select_zip_member(body, payload):
         ]
     if not members:
         return None
+    want_forced = bool(payload.get("forced"))
+    eligible = [name for name in members if _entry_flags(name)[0] == want_forced]
+    if not eligible:
+        raise ValueError("subkade archive contains no subtitle matching requested forced variant")
     season = _safe_int(payload.get("season"))
     episode = _safe_int(payload.get("episode"))
-    if len(members) < 2:
+    if len(eligible) == 1:
         if season is not None and episode is not None:
-            m_season, m_episode = _extract_season_episode(members[0])
+            m_season, m_episode = _extract_season_episode(eligible[0])
             if m_season is not None and m_episode is not None and (m_season != season or m_episode != episode):
                 raise ValueError(f"subkade archive does not contain S{season:02d}E{episode:02d}")
-        return None
-    want_forced = bool(payload.get("forced"))
-    eligible = [name for name in members if _entry_flags(name)[0] == want_forced] or members
+        return eligible[0] if len(members) > 1 else None
     if season is None or episode is None:
         return None
     matches = [name for name in eligible if _member_has_episode(name, season, episode)]
@@ -700,8 +705,8 @@ def _select_zip_member(body, payload):
 def _member_has_episode(name, season, episode):
     text = (name or "").lower()
     return bool(
-        re.search(rf"(?<![a-z0-9])s0*{season}[\s._-]*e0*{episode}(?!\d)", text)
-        or re.search(rf"(?<!\d){season}x0*{episode}(?!\d)", text)
+        re.search(rf"(?<![a-z0-9])s0{{0,2}}{season}[\s._-]{{0,3}}e0{{0,2}}{episode}(?!\d)", text)
+        or re.search(rf"(?<!\d){season}x0{{0,2}}{episode}(?!\d)", text)
         or re.search(rf"(?<![a-z0-9]){season}{episode:02d}(?![a-z0-9])", text)
     )
 

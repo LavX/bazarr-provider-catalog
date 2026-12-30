@@ -236,6 +236,13 @@ class BanglaSubtitleTests(unittest.TestCase):
     def test_security_allowlist_redirect_and_linear_parsing(self):
         provider = self.mod.BanglaSubtitleProvider()
         for bad_url in (
+            "",
+            " https://banglasubtitle.com/download/a/?wpdmdl=1",
+            "https://banglasubtitle.com/download/a/?wpdmdl=1\r\n",
+            "https://banglasubtitle.com/download/a/?wpdmdl=1\x00",
+            "https://evil.example\\.banglasubtitle.com/download/a/?wpdmdl=1",
+            "https://.banglasubtitle.com/download/a/?wpdmdl=1",
+            "https://a..banglasubtitle.com/download/a/?wpdmdl=1",
             "http://banglasubtitle.com/download/a/?wpdmdl=1",
             "https://evil.example/download/a/?wpdmdl=1",
             "https://user:pass@banglasubtitle.com/download/a/?wpdmdl=1",
@@ -257,10 +264,61 @@ class BanglaSubtitleTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 provider._http_get("https://banglasubtitle.com/download/a/?wpdmdl=1", max_bytes=10)
 
-        adversarial = [{"id": 1, "link": "https://banglasubtitle.com/movies/a/", "title": {"rendered": "Title " + ("0" * 40000)}, "content": {"rendered": '<div class="link-template-default">' * 4000}}]
+        adversarial = [
+            {
+                "id": 1,
+                "link": "https://banglasubtitle.com/movies/a/",
+                "title": {"rendered": "Title " + ("0" * 30000)},
+                "content": {
+                    "rendered": ('<div class="link-template-default">' * 2000)
+                    + ('<h3 class="x" ' * 3000)
+                    + ('href="' + ("a" * 25000))
+                },
+            }
+        ]
         start = time.perf_counter()
         self.mod.parse_media_posts(adversarial, "movie")
+        self.mod._extract_refreshed_wpdmdl_url(('href="' + ("wpdmdl=1&" * 3000)).encode("utf-8"), "https://banglasubtitle.com/", 1)
         self.assertLess(time.perf_counter() - start, 0.1)
+
+    def test_forced_only_zip_rejected_for_normal_request(self):
+        provider = self.mod.BanglaSubtitleProvider()
+        forced_only_zip = _zip_bytes(
+            {
+                "Show.S01E01.forced.srt": b"1\n00:00:01,000 --> 00:00:02,000\nF1\n",
+                "Show.S01E02.forced.srt": b"1\n00:00:01,000 --> 00:00:02,000\nF2\n",
+            }
+        )
+        with mock.patch.object(provider, "_http_get", return_value=forced_only_zip):
+            with self.assertRaises(ValueError):
+                provider.download(
+                    {
+                        "download_url": "https://banglasubtitle.com/download/show/?wpdmdl=33415",
+                        "season": 1,
+                        "episode": 1,
+                        "forced": False,
+                    },
+                    {"alpha3": "ben", "forced": False},
+                    {},
+                )
+        mixed_zip = _zip_bytes(
+            {
+                "Show.S01E01.forced.srt": b"1\n00:00:01,000 --> 00:00:02,000\nF1\n",
+                "Show.S01E01.srt": b"1\n00:00:01,000 --> 00:00:02,000\nN1\n",
+            }
+        )
+        with mock.patch.object(provider, "_http_get", return_value=mixed_zip):
+            dl = provider.download(
+                {
+                    "download_url": "https://banglasubtitle.com/download/show/?wpdmdl=33415",
+                    "season": 1,
+                    "episode": 1,
+                    "forced": False,
+                },
+                {"alpha3": "ben", "forced": False},
+                {},
+            )
+        self.assertEqual(dl["member"], "Show.S01E01.srt")
 
 
 if __name__ == "__main__":
