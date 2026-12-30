@@ -1,0 +1,50 @@
+{
+  "api_version": "bazarr.provider-hub.v1",
+  "bundle_sha256": "fab298225808b95ec523f8e4eab3213826324ade93444baebae697a719b1ae60",
+  "config_schema": {
+    "additionalProperties": false,
+    "properties": {
+      "request_delay_ms": {
+        "default": 0,
+        "description": "Optional politeness delay between HTTP calls to gomlab.com.",
+        "maximum": 5000,
+        "minimum": 0,
+        "title": "Delay between requests (ms)",
+        "type": "integer"
+      }
+    },
+    "type": "object"
+  },
+  "dependencies": {
+    "requirements": []
+  },
+  "description": "Scrapes the GOM Lab Subtitle Archive (gomlab.com) for Korean, English, and Japanese movie and episode subtitles. Supports direct SRT downloads, pure-Python SAMI (.smi) to UTF-8 SRT conversion, and host-side archive extraction.",
+  "entry_class": "GomLabProvider",
+  "entry_module": "provider",
+  "files": {
+    "provider.py": "19d09e2dfbb1f7088ba21b5a73f326bbfec3d39bd1a5321e4c6c26f66aca75e5"
+  },
+  "languages": [
+    "eng",
+    "jpn",
+    "kor"
+  ],
+  "name": "GOM Lab",
+  "provider_id": "gomlab",
+  "schema_version": 1,
+  "secret_fields": [],
+  "source": {
+    "catalog_url": "https://github.com/LavX/bazarr-provider-catalog/blob/main/catalog.json",
+    "commit": "0000000000000000000000000000000000000000",
+    "path": "providers/gomlab",
+    "ref": "main",
+    "repo": "LavX/bazarr-provider-catalog",
+    "trusted": true,
+    "type": "github"
+  },
+  "supported_media": [
+    "movie",
+    "episode"
+  ],
+  "version": "0.1.0"
+}

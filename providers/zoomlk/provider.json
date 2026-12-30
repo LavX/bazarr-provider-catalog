@@ -1,0 +1,48 @@
+{
+  "api_version": "bazarr.provider-hub.v1",
+  "bundle_sha256": "daa4ea7c1b5f2e37cde644551b029923d64d080f1db438e93d9cf16ee55301d1",
+  "config_schema": {
+    "additionalProperties": false,
+    "properties": {
+      "request_delay_ms": {
+        "default": 0,
+        "description": "Optional politeness delay between HTTP calls to zoom.lk.",
+        "maximum": 5000,
+        "minimum": 0,
+        "title": "Delay between requests (ms)",
+        "type": "integer"
+      }
+    },
+    "type": "object"
+  },
+  "dependencies": {
+    "requirements": []
+  },
+  "description": "Searches Zoom.lk (zoom.lk) via WordPress REST API for Sinhala movie and episode subtitles. Archives are extracted host-side.",
+  "entry_class": "ZoomLkProvider",
+  "entry_module": "provider",
+  "files": {
+    "provider.py": "6781ff0ef87489de26ecd2c3b83c766e51bcc4d67a539ac7bb8e78ed6f335f37"
+  },
+  "languages": [
+    "sin"
+  ],
+  "name": "Zoom.lk",
+  "provider_id": "zoomlk",
+  "schema_version": 1,
+  "secret_fields": [],
+  "source": {
+    "catalog_url": "https://github.com/LavX/bazarr-provider-catalog/blob/main/catalog.json",
+    "commit": "0000000000000000000000000000000000000000",
+    "path": "providers/zoomlk",
+    "ref": "main",
+    "repo": "LavX/bazarr-provider-catalog",
+    "trusted": true,
+    "type": "github"
+  },
+  "supported_media": [
+    "movie",
+    "episode"
+  ],
+  "version": "0.1.0"
+}

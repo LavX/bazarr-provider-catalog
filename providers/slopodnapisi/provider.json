@@ -1,0 +1,50 @@
+{
+  "api_version": "bazarr.provider-hub.v1",
+  "bundle_sha256": "3382e8a3c1757c0f4ebbbed738472e2aea7eb9529145a677a0af2d7a582faf46",
+  "config_schema": {
+    "additionalProperties": false,
+    "properties": {
+      "request_delay_ms": {
+        "default": 0,
+        "description": "Optional politeness delay between HTTP calls to slo-podnapisi.net.",
+        "maximum": 5000,
+        "minimum": 0,
+        "title": "Delay between requests (ms)",
+        "type": "integer"
+      }
+    },
+    "type": "object"
+  },
+  "dependencies": {
+    "requirements": []
+  },
+  "description": "Scrapes Slo-Podnapisi (slo-podnapisi.net) for Slovenian, Croatian, and English movie and episode subtitles. Downloads ZIP archives for host-side extraction.",
+  "entry_class": "SloPodnapisiProvider",
+  "entry_module": "provider",
+  "files": {
+    "provider.py": "d8191e7945cb5a174369ea0f65ff300bd4d81bf7a9f24bf5b701ccf46cac8e78"
+  },
+  "languages": [
+    "eng",
+    "hrv",
+    "slv"
+  ],
+  "name": "Slo-Podnapisi",
+  "provider_id": "slopodnapisi",
+  "schema_version": 1,
+  "secret_fields": [],
+  "source": {
+    "catalog_url": "https://github.com/LavX/bazarr-provider-catalog/blob/main/catalog.json",
+    "commit": "0000000000000000000000000000000000000000",
+    "path": "providers/slopodnapisi",
+    "ref": "main",
+    "repo": "LavX/bazarr-provider-catalog",
+    "trusted": true,
+    "type": "github"
+  },
+  "supported_media": [
+    "movie",
+    "episode"
+  ],
+  "version": "0.1.0"
+}

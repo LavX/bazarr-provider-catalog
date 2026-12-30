@@ -1,0 +1,127 @@
+{
+  "api_version": "bazarr.provider-hub.v1",
+  "bundle_sha256": "7daad038f739afa0e845ef490fcb2eb55b85ee2341e567601772a01e7ba49aea",
+  "config_schema": {
+    "additionalProperties": false,
+    "properties": {
+      "request_delay_ms": {
+        "default": 0,
+        "description": "Optional politeness delay between HTTP calls to yts-subs.com.",
+        "maximum": 5000,
+        "minimum": 0,
+        "title": "Delay between requests (ms)",
+        "type": "integer"
+      }
+    },
+    "type": "object"
+  },
+  "dependencies": {
+    "requirements": [
+      {
+        "hashes": [
+          "sha256:877285e6adab3d6b0f9b295d954d121fc21a0305be8526038218e8f08be76df6"
+        ],
+        "name": "ua-generator",
+        "version": "2.1.6"
+      }
+    ]
+  },
+  "description": "Scrapes yts-subs.com movie subtitle pages across 70+ languages by IMDb ID or title search. No login or API key required.",
+  "entry_class": "YtsSubsProvider",
+  "entry_module": "provider",
+  "files": {
+    "provider.py": "737757cade5fdde5ea7ed5ee9b2e4a736454719a42bb8a9213cbceccc32f4f34"
+  },
+  "languages": [
+    "abk",
+    "ara",
+    "aze",
+    "bel",
+    "ben",
+    "bos",
+    "bul",
+    "cat",
+    "ces",
+    "dan",
+    "deu",
+    "ell",
+    "eng",
+    "epo",
+    "est",
+    "eus",
+    "fas",
+    "fin",
+    "fra",
+    "heb",
+    "hin",
+    "hrv",
+    "hun",
+    "hye",
+    "ind",
+    "isl",
+    "ita",
+    "jpn",
+    "kal",
+    "kan",
+    "kat",
+    "kaz",
+    "khm",
+    "kor",
+    "kur",
+    "lav",
+    "lit",
+    "mal",
+    "mkd",
+    "mon",
+    "msa",
+    "mya",
+    "nep",
+    "nld",
+    "nor",
+    "pan",
+    "pol",
+    "por",
+    "por-BR",
+    "pus",
+    "ron",
+    "rus",
+    "sin",
+    "slk",
+    "slv",
+    "som",
+    "spa",
+    "spa-MX",
+    "sqi",
+    "srp",
+    "sun",
+    "swa",
+    "swe",
+    "tam",
+    "tel",
+    "tgl",
+    "tha",
+    "tur",
+    "ukr",
+    "urd",
+    "vie",
+    "zho",
+    "zho-TW"
+  ],
+  "name": "YTS-Subs",
+  "provider_id": "yts_subs",
+  "schema_version": 1,
+  "secret_fields": [],
+  "source": {
+    "catalog_url": "https://github.com/LavX/bazarr-provider-catalog/blob/main/catalog.json",
+    "commit": "0000000000000000000000000000000000000000",
+    "path": "providers/yts_subs",
+    "ref": "main",
+    "repo": "LavX/bazarr-provider-catalog",
+    "trusted": true,
+    "type": "github"
+  },
+  "supported_media": [
+    "movie"
+  ],
+  "version": "0.1.0"
+}

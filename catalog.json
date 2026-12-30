@@ -1059,6 +1059,56 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
+        "bundle_sha256": "e37b91c377a178ac27c9a8d4531067357c2669c547b2a3d81b43d27fc249a581",
+        "config_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "request_delay_ms": {
+              "default": 0,
+              "description": "Optional politeness delay between HTTP calls to banglasubtitle.com.",
+              "maximum": 5000,
+              "minimum": 0,
+              "title": "Delay between requests (ms)",
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "dependencies": {
+          "requirements": []
+        },
+        "description": "Searches BanglaSubtitle (banglasubtitle.com) via WordPress REST API and WPDM packages for Bengali movie and episode subtitles. Archives are extracted host-side.",
+        "entry_class": "BanglaSubtitleProvider",
+        "entry_module": "provider",
+        "files": {
+          "provider.py": "2cdea81931612b3f2647b1bc10ac16fd1223d5bf76866ac712bb6c6f006486bc"
+        },
+        "languages": [
+          "ben"
+        ],
+        "name": "BanglaSubtitle",
+        "provider_id": "banglasubtitle",
+        "schema_version": 1,
+        "secret_fields": [],
+        "source": {
+          "catalog_url": "https://github.com/LavX/bazarr-provider-catalog/blob/main/catalog.json",
+          "commit": "0000000000000000000000000000000000000000",
+          "path": "providers/banglasubtitle",
+          "ref": "main",
+          "repo": "LavX/bazarr-provider-catalog",
+          "trusted": true,
+          "type": "github"
+        },
+        "supported_media": [
+          "movie",
+          "episode"
+        ],
+        "version": "0.1.0"
+      }
+    },
+    {
+      "manifest": {
+        "api_version": "bazarr.provider-hub.v1",
         "bundle_sha256": "9ce0cfdcf8b169e035f9fef335318814043cf3b2f5e0bf86ec9457b62204907c",
         "config_schema": {
           "additionalProperties": false,
@@ -2314,6 +2364,58 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
+        "bundle_sha256": "fab298225808b95ec523f8e4eab3213826324ade93444baebae697a719b1ae60",
+        "config_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "request_delay_ms": {
+              "default": 0,
+              "description": "Optional politeness delay between HTTP calls to gomlab.com.",
+              "maximum": 5000,
+              "minimum": 0,
+              "title": "Delay between requests (ms)",
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "dependencies": {
+          "requirements": []
+        },
+        "description": "Scrapes the GOM Lab Subtitle Archive (gomlab.com) for Korean, English, and Japanese movie and episode subtitles. Supports direct SRT downloads, pure-Python SAMI (.smi) to UTF-8 SRT conversion, and host-side archive extraction.",
+        "entry_class": "GomLabProvider",
+        "entry_module": "provider",
+        "files": {
+          "provider.py": "19d09e2dfbb1f7088ba21b5a73f326bbfec3d39bd1a5321e4c6c26f66aca75e5"
+        },
+        "languages": [
+          "eng",
+          "jpn",
+          "kor"
+        ],
+        "name": "GOM Lab",
+        "provider_id": "gomlab",
+        "schema_version": 1,
+        "secret_fields": [],
+        "source": {
+          "catalog_url": "https://github.com/LavX/bazarr-provider-catalog/blob/main/catalog.json",
+          "commit": "0000000000000000000000000000000000000000",
+          "path": "providers/gomlab",
+          "ref": "main",
+          "repo": "LavX/bazarr-provider-catalog",
+          "trusted": true,
+          "type": "github"
+        },
+        "supported_media": [
+          "movie",
+          "episode"
+        ],
+        "version": "0.1.0"
+      }
+    },
+    {
+      "manifest": {
+        "api_version": "bazarr.provider-hub.v1",
         "bundle_sha256": "efa102483af322073662c5feaff56dcfc412726db9d3483ba67f2840b8c7c301",
         "config_schema": {
           "additionalProperties": false,
@@ -2536,6 +2638,55 @@
           "episode"
         ],
         "version": "0.1.11"
+      }
+    },
+    {
+      "manifest": {
+        "api_version": "bazarr.provider-hub.v1",
+        "bundle_sha256": "a0b98e12bb314ca5dd74a5e89cec919625f9824908c59ce505b5c1e968c66e9e",
+        "config_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "request_delay_ms": {
+              "default": 0,
+              "description": "Optional politeness delay between HTTP calls to grupahatak.pl.",
+              "maximum": 5000,
+              "minimum": 0,
+              "title": "Delay between requests (ms)",
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "dependencies": {
+          "requirements": []
+        },
+        "description": "Scrapes GrupaHatak (grupahatak.pl) for Polish TV series episode subtitles. Matches episode releases and hands downloaded ZIP archives to the host for extraction.",
+        "entry_class": "GrupaHatakProvider",
+        "entry_module": "provider",
+        "files": {
+          "provider.py": "4d288b58a4d84af2ea0bdc3be0cb2e090d73c38c1a3380fb27e5d3b2b5541037"
+        },
+        "languages": [
+          "pol"
+        ],
+        "name": "GrupaHatak",
+        "provider_id": "grupahatak",
+        "schema_version": 1,
+        "secret_fields": [],
+        "source": {
+          "catalog_url": "https://github.com/LavX/bazarr-provider-catalog/blob/main/catalog.json",
+          "commit": "0000000000000000000000000000000000000000",
+          "path": "providers/grupahatak",
+          "ref": "main",
+          "repo": "LavX/bazarr-provider-catalog",
+          "trusted": true,
+          "type": "github"
+        },
+        "supported_media": [
+          "episode"
+        ],
+        "version": "0.1.0"
       }
     },
     {
@@ -2785,6 +2936,127 @@
           "episode"
         ],
         "version": "0.1.9"
+      }
+    },
+    {
+      "manifest": {
+        "api_version": "bazarr.provider-hub.v1",
+        "bundle_sha256": "0dda7444a1b30e2958088198b8d106a103bab697c336baa2e2b132c1615f1a68",
+        "config_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "request_delay_ms": {
+              "default": 0,
+              "description": "Optional politeness delay between HTTP calls to indexsubtitle.cc.",
+              "maximum": 5000,
+              "minimum": 0,
+              "title": "Delay between requests (ms)",
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "dependencies": {
+          "requirements": []
+        },
+        "description": "Scrapes indexsubtitle.cc multilingual movie and TV series subtitle pages. Supports IMDb and title lookup with host-side ZIP extraction and no login or API key.",
+        "entry_class": "IndexSubtitleProvider",
+        "entry_module": "provider",
+        "files": {
+          "provider.py": "22250c3586980db277cdd48b6a8cfa9f2241bc86484cb5495564b2ff595fa0cd"
+        },
+        "languages": [
+          "ara",
+          "aze",
+          "bel",
+          "ben",
+          "bos",
+          "bul",
+          "cat",
+          "ces",
+          "dan",
+          "deu",
+          "ell",
+          "eng",
+          "epo",
+          "est",
+          "eus",
+          "fas",
+          "fin",
+          "fra",
+          "heb",
+          "hin",
+          "hrv",
+          "hun",
+          "hye",
+          "ind",
+          "isl",
+          "ita",
+          "jpn",
+          "kal",
+          "kan",
+          "kat",
+          "kaz",
+          "khm",
+          "kor",
+          "kur",
+          "lav",
+          "lit",
+          "mal",
+          "mkd",
+          "mon",
+          "msa",
+          "mya",
+          "nep",
+          "nld",
+          "nor",
+          "pan",
+          "pol",
+          "por",
+          "por-BR",
+          "pus",
+          "ron",
+          "rus",
+          "sin",
+          "slk",
+          "slv",
+          "som",
+          "spa",
+          "spa-MX",
+          "sqi",
+          "srp",
+          "sun",
+          "swa",
+          "swe",
+          "tam",
+          "tel",
+          "tgl",
+          "tha",
+          "tur",
+          "ukr",
+          "urd",
+          "vie",
+          "zho",
+          "zho-TW"
+        ],
+        "name": "IndexSubtitle",
+        "provider_id": "indexsubtitle",
+        "schema_version": 1,
+        "secret_fields": [],
+        "source": {
+          "catalog_url": "https://github.com/LavX/bazarr-provider-catalog/blob/main/catalog.json",
+          "commit": "0000000000000000000000000000000000000000",
+          "path": "providers/indexsubtitle",
+          "ref": "main",
+          "repo": "LavX/bazarr-provider-catalog",
+          "trusted": true,
+          "type": "github"
+        },
+        "supported_media": [
+          "movie",
+          "episode"
+        ],
+        "version": "0.1.0"
       }
     },
     {
@@ -3712,6 +3984,56 @@
           "episode"
         ],
         "version": "0.1.7"
+      }
+    },
+    {
+      "manifest": {
+        "api_version": "bazarr.provider-hub.v1",
+        "bundle_sha256": "428ac16c39fa34ed1baebaa3ef29e70baf133b1897232cdc1c52d9d14e3fc9b0",
+        "config_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "request_delay_ms": {
+              "default": 0,
+              "description": "Optional politeness delay between HTTP calls to legendei.net.",
+              "maximum": 5000,
+              "minimum": 0,
+              "title": "Delay between requests (ms)",
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "dependencies": {
+          "requirements": []
+        },
+        "description": "Searches Legendei (legendei.net) via WordPress REST API for Brazilian Portuguese movie and episode subtitles. Archives are extracted host-side.",
+        "entry_class": "LegendeiProvider",
+        "entry_module": "provider",
+        "files": {
+          "provider.py": "6ecc2fc5b27f5e57ccec2107536d9c321f3fadc8587af2a192f3c11bb6a1c13b"
+        },
+        "languages": [
+          "por-BR"
+        ],
+        "name": "Legendei",
+        "provider_id": "legendei",
+        "schema_version": 1,
+        "secret_fields": [],
+        "source": {
+          "catalog_url": "https://github.com/LavX/bazarr-provider-catalog/blob/main/catalog.json",
+          "commit": "0000000000000000000000000000000000000000",
+          "path": "providers/legendei",
+          "ref": "main",
+          "repo": "LavX/bazarr-provider-catalog",
+          "trusted": true,
+          "type": "github"
+        },
+        "supported_media": [
+          "movie",
+          "episode"
+        ],
+        "version": "0.1.0"
       }
     },
     {
@@ -5538,6 +5860,57 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
+        "bundle_sha256": "6af0188acd798692410d125efba821f1f742e3a233a8b2c8aba51ce86b6c49af",
+        "config_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "request_delay_ms": {
+              "default": 0,
+              "description": "Optional politeness delay between HTTP calls to r3sub.com.",
+              "maximum": 5000,
+              "minimum": 0,
+              "title": "Delay between requests (ms)",
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "dependencies": {
+          "requirements": []
+        },
+        "description": "Scrapes R3Sub (r3sub.com) for Traditional Chinese movie and episode subtitles using IMDb ID and title search. Direct subtitle files and RAR/ZIP archives (extracted host-side) are supported.",
+        "entry_class": "R3SubProvider",
+        "entry_module": "provider",
+        "files": {
+          "provider.py": "ae98fd56e6a02409a59c154515183672bb0d57c8b3291e5769e5caef9a8ad77a"
+        },
+        "languages": [
+          "zho",
+          "zho-TW"
+        ],
+        "name": "R3Sub",
+        "provider_id": "r3sub",
+        "schema_version": 1,
+        "secret_fields": [],
+        "source": {
+          "catalog_url": "https://github.com/LavX/bazarr-provider-catalog/blob/main/catalog.json",
+          "commit": "0000000000000000000000000000000000000000",
+          "path": "providers/r3sub",
+          "ref": "main",
+          "repo": "LavX/bazarr-provider-catalog",
+          "trusted": true,
+          "type": "github"
+        },
+        "supported_media": [
+          "movie",
+          "episode"
+        ],
+        "version": "0.1.0"
+      }
+    },
+    {
+      "manifest": {
+        "api_version": "bazarr.provider-hub.v1",
         "bundle_sha256": "283323ea978ec1b624c1d684e885d3632d993d92fbc3b81461b84799b5b0976d",
         "config_schema": {
           "additionalProperties": false,
@@ -5633,6 +6006,58 @@
           "episode"
         ],
         "version": "0.1.4"
+      }
+    },
+    {
+      "manifest": {
+        "api_version": "bazarr.provider-hub.v1",
+        "bundle_sha256": "3382e8a3c1757c0f4ebbbed738472e2aea7eb9529145a677a0af2d7a582faf46",
+        "config_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "request_delay_ms": {
+              "default": 0,
+              "description": "Optional politeness delay between HTTP calls to slo-podnapisi.net.",
+              "maximum": 5000,
+              "minimum": 0,
+              "title": "Delay between requests (ms)",
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "dependencies": {
+          "requirements": []
+        },
+        "description": "Scrapes Slo-Podnapisi (slo-podnapisi.net) for Slovenian, Croatian, and English movie and episode subtitles. Downloads ZIP archives for host-side extraction.",
+        "entry_class": "SloPodnapisiProvider",
+        "entry_module": "provider",
+        "files": {
+          "provider.py": "d8191e7945cb5a174369ea0f65ff300bd4d81bf7a9f24bf5b701ccf46cac8e78"
+        },
+        "languages": [
+          "eng",
+          "hrv",
+          "slv"
+        ],
+        "name": "Slo-Podnapisi",
+        "provider_id": "slopodnapisi",
+        "schema_version": 1,
+        "secret_fields": [],
+        "source": {
+          "catalog_url": "https://github.com/LavX/bazarr-provider-catalog/blob/main/catalog.json",
+          "commit": "0000000000000000000000000000000000000000",
+          "path": "providers/slopodnapisi",
+          "ref": "main",
+          "repo": "LavX/bazarr-provider-catalog",
+          "trusted": true,
+          "type": "github"
+        },
+        "supported_media": [
+          "movie",
+          "episode"
+        ],
+        "version": "0.1.0"
       }
     },
     {
@@ -6621,6 +7046,58 @@
           "episode"
         ],
         "version": "0.1.12"
+      }
+    },
+    {
+      "manifest": {
+        "api_version": "bazarr.provider-hub.v1",
+        "bundle_sha256": "199e013b365177eaef40fe8c99285287aecbdae66cd032109531087f3d2912ae",
+        "config_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "request_delay_ms": {
+              "default": 0,
+              "description": "Optional politeness delay between HTTP calls to subkade.ir.",
+              "maximum": 5000,
+              "minimum": 0,
+              "title": "Delay between requests (ms)",
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "dependencies": {
+          "requirements": []
+        },
+        "description": "Searches Subkade (subkade.ir) via WordPress REST API and post pages for Persian, Arabic, and English movie and episode subtitles. Archives are extracted host-side.",
+        "entry_class": "SubkadeProvider",
+        "entry_module": "provider",
+        "files": {
+          "provider.py": "e222b9dac023e108de44b5d6e6e45481f3f09f076e725c8304b48d28fca8fc49"
+        },
+        "languages": [
+          "ara",
+          "eng",
+          "fas"
+        ],
+        "name": "Subkade",
+        "provider_id": "subkade",
+        "schema_version": 1,
+        "secret_fields": [],
+        "source": {
+          "catalog_url": "https://github.com/LavX/bazarr-provider-catalog/blob/main/catalog.json",
+          "commit": "0000000000000000000000000000000000000000",
+          "path": "providers/subkade",
+          "ref": "main",
+          "repo": "LavX/bazarr-provider-catalog",
+          "trusted": true,
+          "type": "github"
+        },
+        "supported_media": [
+          "movie",
+          "episode"
+        ],
+        "version": "0.1.0"
       }
     },
     {
@@ -7974,6 +8451,140 @@
           "episode"
         ],
         "version": "0.1.12"
+      }
+    },
+    {
+      "manifest": {
+        "api_version": "bazarr.provider-hub.v1",
+        "bundle_sha256": "89d23ee6a6209422c3f5c6bc645b4a8738a03b869c782999f7391c89616c2905",
+        "config_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "request_delay_ms": {
+              "default": 0,
+              "description": "Optional politeness delay between HTTP calls to subtitles4free.net.",
+              "maximum": 5000,
+              "minimum": 0,
+              "title": "Delay between requests (ms)",
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "dependencies": {
+          "requirements": [
+            {
+              "hashes": [
+                "sha256:877285e6adab3d6b0f9b295d954d121fc21a0305be8526038218e8f08be76df6"
+              ],
+              "name": "ua-generator",
+              "version": "2.1.6"
+            }
+          ]
+        },
+        "description": "Scrapes subtitles4free.net movie and TV episode subtitles across 75+ languages by IMDb ID or title search. No login or API key required.",
+        "entry_class": "Subtitles4FreeProvider",
+        "entry_module": "provider",
+        "files": {
+          "provider.py": "9ce37da87773c7a118182c13def6a2ff4df3f28ef0e943f05a52399fe1e6a004"
+        },
+        "languages": [
+          "abk",
+          "ara",
+          "asm",
+          "bel",
+          "ben",
+          "bos",
+          "bul",
+          "cat",
+          "ces",
+          "cym",
+          "dan",
+          "deu",
+          "ell",
+          "eng",
+          "epo",
+          "est",
+          "eus",
+          "fas",
+          "fin",
+          "fra",
+          "gla",
+          "gle",
+          "glg",
+          "heb",
+          "hin",
+          "hrv",
+          "hun",
+          "hye",
+          "ind",
+          "isl",
+          "ita",
+          "jpn",
+          "kal",
+          "kan",
+          "kat",
+          "kaz",
+          "khm",
+          "kor",
+          "kur",
+          "lav",
+          "lit",
+          "ltz",
+          "mal",
+          "mkd",
+          "mon",
+          "msa",
+          "mya",
+          "nld",
+          "nor",
+          "oci",
+          "pol",
+          "por",
+          "por-BR",
+          "ron",
+          "rus",
+          "sin",
+          "slk",
+          "slv",
+          "snd",
+          "som",
+          "spa",
+          "spa-MX",
+          "sqi",
+          "srp",
+          "sun",
+          "swe",
+          "tam",
+          "tat",
+          "tel",
+          "tgl",
+          "tha",
+          "tur",
+          "ukr",
+          "urd",
+          "vie",
+          "zho",
+          "zho-TW"
+        ],
+        "name": "Subtitles4Free",
+        "provider_id": "subtitles4free",
+        "schema_version": 1,
+        "secret_fields": [],
+        "source": {
+          "catalog_url": "https://github.com/LavX/bazarr-provider-catalog/blob/main/catalog.json",
+          "commit": "0000000000000000000000000000000000000000",
+          "path": "providers/subtitles4free",
+          "ref": "main",
+          "repo": "LavX/bazarr-provider-catalog",
+          "trusted": true,
+          "type": "github"
+        },
+        "supported_media": [
+          "movie",
+          "episode"
+        ],
+        "version": "0.1.0"
       }
     },
     {
@@ -10145,6 +10756,208 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
+        "bundle_sha256": "f9286cf1f25c593885aa8667ffcfafc2e772c4688c1ec7e075ef2679501c022a",
+        "config_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "api_key": {
+              "description": "Wyzie Subs API key (claim a free key at https://sub.wyzie.io/redeem).",
+              "minLength": 1,
+              "secret": true,
+              "title": "API Key",
+              "type": "string"
+            },
+            "exclude_machine": {
+              "default": false,
+              "description": "Exclude machine-translated and AI-translated subtitles from search results.",
+              "title": "Exclude machine translations",
+              "type": "boolean"
+            },
+            "prefer_hi": {
+              "default": false,
+              "description": "Prefer hearing-impaired (SDH) subtitles when ranking candidates.",
+              "title": "Prefer hearing-impaired",
+              "type": "boolean"
+            },
+            "sources": {
+              "default": "all",
+              "description": "Comma-separated Wyzie source codenames (e.g. charlie,oscar) or 'all' to search all sources available to your key.",
+              "title": "Sources",
+              "type": "string"
+            }
+          },
+          "required": [
+            "api_key"
+          ],
+          "type": "object"
+        },
+        "dependencies": {
+          "requirements": []
+        },
+        "description": "Queries the Wyzie Subs REST API for movie and episode subtitles across 60+ languages using IMDb, TMDB, AniList, MAL, AniDB, or Kitsu IDs. Requires a Wyzie API key.",
+        "entry_class": "WyzieProvider",
+        "entry_module": "provider",
+        "files": {
+          "provider.py": "44ce722b9740a8a137420716181a8735ad02205ca5ff99bf80bb99e502f07641"
+        },
+        "languages": [
+          "afr",
+          "amh",
+          "ara",
+          "aze",
+          "bel",
+          "ben",
+          "bos",
+          "bul",
+          "cat",
+          "ces",
+          "cym",
+          "dan",
+          "deu",
+          "ell",
+          "eng",
+          "est",
+          "eus",
+          "fas",
+          "fil",
+          "fin",
+          "fra",
+          "fra-CA",
+          "gle",
+          "glg",
+          "guj",
+          "heb",
+          "hin",
+          "hrv",
+          "hun",
+          "hye",
+          "ind",
+          "isl",
+          "ita",
+          "jav",
+          "jpn",
+          "kan",
+          "kat",
+          "kaz",
+          "khm",
+          "kir",
+          "kor",
+          "kur",
+          "lao",
+          "lav",
+          "lit",
+          "mal",
+          "mar",
+          "mkd",
+          "mlt",
+          "mon",
+          "msa",
+          "mya",
+          "nep",
+          "nld",
+          "nob",
+          "nor",
+          "pan",
+          "pol",
+          "por",
+          "por-BR",
+          "por-PT",
+          "ron",
+          "rus",
+          "sin",
+          "slk",
+          "slv",
+          "spa",
+          "spa-ES",
+          "spa-MX",
+          "sqi",
+          "srp",
+          "sun",
+          "swa",
+          "swe",
+          "tam",
+          "tel",
+          "tgl",
+          "tha",
+          "tur",
+          "ukr",
+          "urd",
+          "uzb",
+          "vie",
+          "zho",
+          "zho-CN",
+          "zho-HK",
+          "zho-TW"
+        ],
+        "name": "Wyzie Subs",
+        "provider_id": "wyzie",
+        "schema_version": 1,
+        "secret_fields": [
+          "api_key"
+        ],
+        "source": {
+          "catalog_url": "https://github.com/LavX/bazarr-provider-catalog/blob/main/catalog.json",
+          "commit": "0000000000000000000000000000000000000000",
+          "path": "providers/wyzie",
+          "ref": "main",
+          "repo": "LavX/bazarr-provider-catalog",
+          "trusted": true,
+          "type": "github"
+        },
+        "supported_media": [
+          "movie",
+          "episode"
+        ],
+        "version": "0.1.0"
+      }
+    },
+    {
+      "manifest": {
+        "api_version": "bazarr.provider-hub.v1",
+        "bundle_sha256": "3a41496d55e75c95cdef2da0e5e78b64b3358ad6c4b2c03493f71c8240bc7c61",
+        "config_schema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "dependencies": {
+          "requirements": []
+        },
+        "description": "Queries the Xunlei Oracle Subtitle API for Simplified Chinese, Traditional Chinese, English, and bilingual movie and episode subtitles using Xunlei CID file hashing with filename/title fallback. No login or API key required.",
+        "entry_class": "XunleiProvider",
+        "entry_module": "provider",
+        "files": {
+          "provider.py": "168559b5e5380d359526fe80165d39e9ede4ff6d88a168f68ce06fde17c63351"
+        },
+        "languages": [
+          "eng",
+          "zho",
+          "zho-CN",
+          "zho-TW"
+        ],
+        "name": "Xunlei",
+        "provider_id": "xunlei",
+        "schema_version": 1,
+        "secret_fields": [],
+        "source": {
+          "catalog_url": "https://github.com/LavX/bazarr-provider-catalog/blob/main/catalog.json",
+          "commit": "0000000000000000000000000000000000000000",
+          "path": "providers/xunlei",
+          "ref": "main",
+          "repo": "LavX/bazarr-provider-catalog",
+          "trusted": true,
+          "type": "github"
+        },
+        "supported_media": [
+          "movie",
+          "episode"
+        ],
+        "version": "0.1.0"
+      }
+    },
+    {
+      "manifest": {
+        "api_version": "bazarr.provider-hub.v1",
         "bundle_sha256": "ead95f8398941183d8946edfc90e454e8ee3322d0efd0e1461ef657cf3918555",
         "config_schema": {
           "additionalProperties": false,
@@ -10621,6 +11434,135 @@
     },
     {
       "manifest": {
+        "api_version": "bazarr.provider-hub.v1",
+        "bundle_sha256": "7daad038f739afa0e845ef490fcb2eb55b85ee2341e567601772a01e7ba49aea",
+        "config_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "request_delay_ms": {
+              "default": 0,
+              "description": "Optional politeness delay between HTTP calls to yts-subs.com.",
+              "maximum": 5000,
+              "minimum": 0,
+              "title": "Delay between requests (ms)",
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "dependencies": {
+          "requirements": [
+            {
+              "hashes": [
+                "sha256:877285e6adab3d6b0f9b295d954d121fc21a0305be8526038218e8f08be76df6"
+              ],
+              "name": "ua-generator",
+              "version": "2.1.6"
+            }
+          ]
+        },
+        "description": "Scrapes yts-subs.com movie subtitle pages across 70+ languages by IMDb ID or title search. No login or API key required.",
+        "entry_class": "YtsSubsProvider",
+        "entry_module": "provider",
+        "files": {
+          "provider.py": "737757cade5fdde5ea7ed5ee9b2e4a736454719a42bb8a9213cbceccc32f4f34"
+        },
+        "languages": [
+          "abk",
+          "ara",
+          "aze",
+          "bel",
+          "ben",
+          "bos",
+          "bul",
+          "cat",
+          "ces",
+          "dan",
+          "deu",
+          "ell",
+          "eng",
+          "epo",
+          "est",
+          "eus",
+          "fas",
+          "fin",
+          "fra",
+          "heb",
+          "hin",
+          "hrv",
+          "hun",
+          "hye",
+          "ind",
+          "isl",
+          "ita",
+          "jpn",
+          "kal",
+          "kan",
+          "kat",
+          "kaz",
+          "khm",
+          "kor",
+          "kur",
+          "lav",
+          "lit",
+          "mal",
+          "mkd",
+          "mon",
+          "msa",
+          "mya",
+          "nep",
+          "nld",
+          "nor",
+          "pan",
+          "pol",
+          "por",
+          "por-BR",
+          "pus",
+          "ron",
+          "rus",
+          "sin",
+          "slk",
+          "slv",
+          "som",
+          "spa",
+          "spa-MX",
+          "sqi",
+          "srp",
+          "sun",
+          "swa",
+          "swe",
+          "tam",
+          "tel",
+          "tgl",
+          "tha",
+          "tur",
+          "ukr",
+          "urd",
+          "vie",
+          "zho",
+          "zho-TW"
+        ],
+        "name": "YTS-Subs",
+        "provider_id": "yts_subs",
+        "schema_version": 1,
+        "secret_fields": [],
+        "source": {
+          "catalog_url": "https://github.com/LavX/bazarr-provider-catalog/blob/main/catalog.json",
+          "commit": "0000000000000000000000000000000000000000",
+          "path": "providers/yts_subs",
+          "ref": "main",
+          "repo": "LavX/bazarr-provider-catalog",
+          "trusted": true,
+          "type": "github"
+        },
+        "supported_media": [
+          "movie"
+        ],
+        "version": "0.1.0"
+      }
+    },
+    {
+      "manifest": {
         "anti_captcha": true,
         "api_version": "bazarr.provider-hub.v1",
         "bundle_sha256": "6426c6283bf07a0bfc77c6af773456291524e73494281f88834825f281393f1b",
@@ -10711,6 +11653,56 @@
           "episode"
         ],
         "version": "0.1.17"
+      }
+    },
+    {
+      "manifest": {
+        "api_version": "bazarr.provider-hub.v1",
+        "bundle_sha256": "daa4ea7c1b5f2e37cde644551b029923d64d080f1db438e93d9cf16ee55301d1",
+        "config_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "request_delay_ms": {
+              "default": 0,
+              "description": "Optional politeness delay between HTTP calls to zoom.lk.",
+              "maximum": 5000,
+              "minimum": 0,
+              "title": "Delay between requests (ms)",
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "dependencies": {
+          "requirements": []
+        },
+        "description": "Searches Zoom.lk (zoom.lk) via WordPress REST API for Sinhala movie and episode subtitles. Archives are extracted host-side.",
+        "entry_class": "ZoomLkProvider",
+        "entry_module": "provider",
+        "files": {
+          "provider.py": "6781ff0ef87489de26ecd2c3b83c766e51bcc4d67a539ac7bb8e78ed6f335f37"
+        },
+        "languages": [
+          "sin"
+        ],
+        "name": "Zoom.lk",
+        "provider_id": "zoomlk",
+        "schema_version": 1,
+        "secret_fields": [],
+        "source": {
+          "catalog_url": "https://github.com/LavX/bazarr-provider-catalog/blob/main/catalog.json",
+          "commit": "0000000000000000000000000000000000000000",
+          "path": "providers/zoomlk",
+          "ref": "main",
+          "repo": "LavX/bazarr-provider-catalog",
+          "trusted": true,
+          "type": "github"
+        },
+        "supported_media": [
+          "movie",
+          "episode"
+        ],
+        "version": "0.1.0"
       }
     }
   ],

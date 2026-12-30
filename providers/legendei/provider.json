@@ -1,0 +1,48 @@
+{
+  "api_version": "bazarr.provider-hub.v1",
+  "bundle_sha256": "428ac16c39fa34ed1baebaa3ef29e70baf133b1897232cdc1c52d9d14e3fc9b0",
+  "config_schema": {
+    "additionalProperties": false,
+    "properties": {
+      "request_delay_ms": {
+        "default": 0,
+        "description": "Optional politeness delay between HTTP calls to legendei.net.",
+        "maximum": 5000,
+        "minimum": 0,
+        "title": "Delay between requests (ms)",
+        "type": "integer"
+      }
+    },
+    "type": "object"
+  },
+  "dependencies": {
+    "requirements": []
+  },
+  "description": "Searches Legendei (legendei.net) via WordPress REST API for Brazilian Portuguese movie and episode subtitles. Archives are extracted host-side.",
+  "entry_class": "LegendeiProvider",
+  "entry_module": "provider",
+  "files": {
+    "provider.py": "6ecc2fc5b27f5e57ccec2107536d9c321f3fadc8587af2a192f3c11bb6a1c13b"
+  },
+  "languages": [
+    "por-BR"
+  ],
+  "name": "Legendei",
+  "provider_id": "legendei",
+  "schema_version": 1,
+  "secret_fields": [],
+  "source": {
+    "catalog_url": "https://github.com/LavX/bazarr-provider-catalog/blob/main/catalog.json",
+    "commit": "0000000000000000000000000000000000000000",
+    "path": "providers/legendei",
+    "ref": "main",
+    "repo": "LavX/bazarr-provider-catalog",
+    "trusted": true,
+    "type": "github"
+  },
+  "supported_media": [
+    "movie",
+    "episode"
+  ],
+  "version": "0.1.0"
+}
