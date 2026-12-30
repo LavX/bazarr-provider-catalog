@@ -2583,6 +2583,8 @@ class ManifestTests(ProviderTestCase):
             self.assertEqual(properties[key]["default"], "")
         self.assertEqual(properties["allow_paid_downloads"]["type"], "boolean")
         self.assertIs(properties["allow_paid_downloads"]["default"], False)
+        self.assertEqual(properties["include_machine_translated"]["type"], "boolean")
+        self.assertIs(properties["include_machine_translated"]["default"], False)
         cap = properties["max_tokens_per_download"]
         self.assertEqual(cap["type"], "string")
         self.assertEqual(cap["default"], "1")
@@ -2592,7 +2594,26 @@ class ManifestTests(ProviderTestCase):
         for key in properties:
             self.assertFalse(key in ("timeout", "timeout_seconds", "worker_timeout") or key.endswith("_timeout_seconds"), key)
         self.assertEqual(manifest["supported_media"], ["episode", "movie"])
-        self.assertEqual(manifest["version"], "0.3.5")
+        self.assertEqual(manifest["version"], "0.3.6")
+
+    def test_machine_translated_rows_filtered_by_default_and_flagged_when_included(self):
+        cap = season_capture()
+        base_row = dict(cap["translations"]["items"][0], id=120299, fileId=99001, languageCode="hr", machineTranslated=False, price=0)
+        mt_row = dict(base_row, id=120300, fileId=99002, machineTranslated=True)
+        site = anonymous_site(translations={"translations": {"items": [base_row, mt_row], "total": 2}})
+        provider = self.provider(site)
+
+        default_results = provider.search(GOT_S01E02, [HRV], {})
+        self.assertEqual([r["provider_payload"]["translation_id"] for r in default_results], [120299])
+        self.assertIs(default_results[0]["machine_translated"], False)
+        self.assertIs(default_results[0]["ai_translated"], False)
+
+        included = provider.search(GOT_S01E02, [HRV], {"include_machine_translated": True})
+        by_tid = {r["provider_payload"]["translation_id"]: r for r in included}
+        self.assertEqual(set(by_tid), {120299, 120300})
+        self.assertIs(by_tid[120299]["machine_translated"], False)
+        self.assertIs(by_tid[120300]["machine_translated"], True)
+        self.assertIs(by_tid[120300]["ai_translated"], False)
 
     def test_manifest_declares_no_account_requirement(self):
         # The Provider Hub derives its sign-up badge from the setting keys: a

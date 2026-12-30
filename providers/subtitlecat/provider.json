@@ -1,12 +1,12 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "44271fd63d3ac4c5ad15aa1cd9ece6d35d58b0b78550515bf02a80ee97cb5af7",
+  "bundle_sha256": "867cc64746c4c14cc21a9bc9db613db86cf762142c1b1fa8a036ab7fc3bc0486",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
       "include_machine_translated": {
-        "default": true,
-        "description": "When off, only return the original-language file. The site caches Google-Translate-derived files from previous visitors; toggle this off if you do not want them.",
+        "default": false,
+        "description": "When off, only return the original-language file. The site caches Google-Translate-derived files from previous visitors; enable this only if you want them.",
         "title": "Include machine-translated subtitles",
         "type": "boolean"
       },
@@ -36,7 +36,7 @@
   "entry_class": "SubtitlecatProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "88fe84f817f2c955ea06527b10ffeca201d290cd5a24e95387c6baa187c49b50"
+    "provider.py": "9f8afc8a0f03cdb48ea192f456e1264a78a4e1589659d029adefe9c24fcb70e9"
   },
   "languages": [
     "eng",
@@ -109,5 +109,5 @@
     "movie",
     "episode"
   ],
-  "version": "0.1.11"
+  "version": "0.1.12"
 }

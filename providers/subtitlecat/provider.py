@@ -377,12 +377,13 @@ _DOWNLOAD_HREF_RE = re.compile(
     re.IGNORECASE,
 )
 _ORIG_FILENAME_RE = re.compile(
-    rb"[A-Za-z0-9_.-]\.([A-Za-z]+)-orig\.srt", re.IGNORECASE
+    rb"(?:^|[/>'\"\s._\-])([A-Za-z]{4,}(?:[_\s]\([A-Za-z\x80-\xff ]{2,24}\))?)-orig\.srt",
+    re.IGNORECASE,
 )
 # Loose fallback for ``...-orig.srt`` URLs that do not embed a named-language
 # token. We extract the trailing 2-3 letter language code from the path so
-# the source language can still be detected and the machine-translation
-# filter is not silently bypassed.
+# the source language can still be detected, validating it against known ISO
+# codes and rejecting release/HI tag collisions (``-web``, ``-hd``, ``-hi``).
 _ORIG_CODE_RE = re.compile(
     # Case-sensitive on purpose: the base language code is always lowercase
     # in subtitlecat URLs, while the regional suffix may be upper/lowercase
@@ -390,6 +391,39 @@ _ORIG_CODE_RE = re.compile(
     # from greedily swallowing a filename stem like ``Foo-iw`` and treating
     # it as a single code.
     rb"(?:^|[/_.\-])([a-z]{2,3}(?:-[A-Za-z0-9]{2,4})?)-orig\.srt"
+)
+_TRANSLATED_FROM_RE = re.compile(
+    r"\(translated\s+from\s+((?:[^()]|\([^()]*\))+)\)",
+    re.IGNORECASE,
+)
+# Release and subtitle-flag tokens that collide with valid ISO 639-1 codes in
+# ``...-<tag>-orig.srt`` filenames (for example ``-hi-orig.srt`` for hearing
+# impaired, ``-sd-orig.srt`` for SD, ``-ts-orig.srt`` for telesync,
+# ``-dv-orig.srt`` for Dolby Vision). Search-row ``(translated from <Language>)``
+# and full named tokens (``.Hindi-orig.srt``) still identify those languages.
+_ORIG_CODE_REJECT_TAGS = frozenset({"hi", "sd", "ts", "dv"})
+_KNOWN_REGIONAL_SUBTAGS = frozenset(
+    {
+        "CN",
+        "TW",
+        "HK",
+        "SG",
+        "BR",
+        "PT",
+        "MX",
+        "ES",
+        "419",
+        "US",
+        "GB",
+        "AU",
+        "CA",
+        "ME",
+        "FR",
+        "DE",
+        "AT",
+        "CH",
+        "LA",
+    }
 )
 
 # Subtitlecat occasionally serves download anchors with deprecated alpha2
@@ -425,63 +459,198 @@ _DOWNLOAD_ID_ALIASES = {
 }
 
 _LANGUAGE_NAME_TO_ALPHA2 = {
-    "english": "en",
-    "spanish": "es",
-    "french": "fr",
-    "german": "de",
-    "italian": "it",
-    "portuguese": "pt",
-    "polish": "pl",
-    "russian": "ru",
-    "turkish": "tr",
+    "afrikaans": "af",
+    "akan": "ak",
+    "albanian": "sq",
+    "amharic": "am",
     "arabic": "ar",
-    "hindi": "hi",
-    "indonesian": "id",
-    "dutch": "nl",
-    "chinese": "zh",
-    "japanese": "ja",
-    "korean": "ko",
-    "czech": "cs",
-    "greek": "el",
-    "hungarian": "hu",
-    "romanian": "ro",
-    "bulgarian": "bg",
-    "swedish": "sv",
-    "danish": "da",
-    "norwegian": "no",
-    "finnish": "fi",
-    "ukrainian": "uk",
-    "slovak": "sk",
-    "croatian": "hr",
-    "serbian": "sr",
-    "slovenian": "sl",
-    "lithuanian": "lt",
-    "latvian": "lv",
-    "estonian": "et",
-    "vietnamese": "vi",
-    "thai": "th",
-    "malay": "ms",
-    "filipino": "tl",
-    "hebrew": "he",
-    "persian": "fa",
-    "urdu": "ur",
-    "bengali": "bn",
-    "tamil": "ta",
-    "telugu": "te",
-    "marathi": "mr",
-    "kannada": "kn",
-    "malayalam": "ml",
-    "sinhala": "si",
-    "georgian": "ka",
     "armenian": "hy",
     "azerbaijani": "az",
+    "basque": "eu",
+    "belarusian": "be",
+    "bemba": "bem",
+    "bengali": "bn",
+    "bihari": "bh",
+    "bosnian": "bs",
+    "brazilian portuguese": "pt-BR",
+    "breton": "br",
+    "bulgarian": "bg",
+    "burmese": "my",
+    "cambodian": "km",
+    "catalan": "ca",
+    "cebuano": "ceb",
+    "cherokee": "chr",
+    "chichewa": "ny",
+    "chinese": "zh",
+    "chinese (simplified)": "zh-CN",
+    "chinese simplified": "zh-CN",
+    "simplified chinese": "zh-CN",
+    "chinese (traditional)": "zh-TW",
+    "chinese traditional": "zh-TW",
+    "traditional chinese": "zh-TW",
+    "corsican": "co",
+    "croatian": "hr",
+    "czech": "cs",
+    "danish": "da",
+    "dutch": "nl",
+    "english": "en",
+    "esperanto": "eo",
+    "estonian": "et",
+    "ewe": "ee",
+    "faroese": "fo",
+    "farsi": "fa",
+    "filipino": "tl",
+    "finnish": "fi",
+    "french": "fr",
+    "frisian": "fy",
+    "ga": "gaa",
+    "galician": "gl",
+    "georgian": "ka",
+    "german": "de",
+    "greek": "el",
+    "guarani": "gn",
+    "gujarati": "gu",
+    "haitian creole": "ht",
+    "hausa": "ha",
+    "hawaiian": "haw",
+    "hebrew": "he",
+    "hindi": "hi",
+    "hmong": "hmn",
+    "hungarian": "hu",
+    "icelandic": "is",
+    "igbo": "ig",
+    "indonesian": "id",
+    "interlingua": "ia",
+    "irish": "ga",
+    "italian": "it",
+    "japanese": "ja",
+    "javanese": "jw",
+    "kannada": "kn",
     "kazakh": "kk",
+    "khmer": "km",
+    "kinyarwanda": "rw",
+    "kirundi": "rn",
+    "kongo": "kg",
+    "korean": "ko",
+    "krio": "kri",
+    "krio (sierra leone)": "kri",
+    "kurdish": "ku",
+    "kurdish (sorani)": "ckb",
+    "kyrgyz": "ky",
+    "lao": "lo",
+    "laothian": "lo",
+    "latin": "la",
+    "latin american spanish": "es-419",
+    "latvian": "lv",
+    "lingala": "ln",
+    "lithuanian": "lt",
+    "lozi": "loz",
+    "luganda": "lg",
+    "luo": "ach",
+    "luxembourgish": "lb",
+    "macedonian": "mk",
+    "malagasy": "mg",
+    "malay": "ms",
+    "malayalam": "ml",
+    "maltese": "mt",
+    "maori": "mi",
+    "marathi": "mr",
+    "mauritian creole": "mfe",
+    "moldavian": "ro",
+    "mongolian": "mn",
+    "montenegrin": "sr-ME",
+    "myanmar": "my",
+    "myanmar (burmese)": "my",
+    "nepali": "ne",
+    "nigerian pidgin": "pcm",
+    "northern sotho": "nso",
+    "norwegian": "no",
+    "norwegian (bokmal)": "nb",
+    "norwegian (nynorsk)": "nn",
+    "nynorsk": "nn",
+    "occitan": "oc",
+    "odia": "or",
+    "oriya": "or",
+    "oromo": "om",
+    "pashto": "ps",
+    "persian": "fa",
+    "polish": "pl",
+    "portuguese": "pt",
+    "portuguese (brazil)": "pt-BR",
+    "portuguese (portugal)": "pt-PT",
+    "punjabi": "pa",
+    "quechua": "qu",
+    "romanian": "ro",
+    "romansh": "rm",
+    "runyakitara": "nyn",
+    "russian": "ru",
+    "samoan": "sm",
+    "scots gaelic": "gd",
+    "scottish gaelic": "gd",
+    "serbian": "sr",
+    "serbo-croatian": "sh",
+    "sesotho": "st",
+    "setswana": "tn",
+    "seychellois creole": "crs",
+    "shona": "sn",
+    "sindhi": "sd",
+    "sinhala": "si",
+    "sinhalese": "si",
+    "slovak": "sk",
+    "slovenian": "sl",
+    "somali": "so",
+    "spanish": "es",
+    "spanish (latin american)": "es-419",
+    "sundanese": "su",
+    "swahili": "sw",
+    "swedish": "sv",
+    "tagalog": "tl",
+    "tajik": "tg",
+    "tamil": "ta",
+    "tatar": "tt",
+    "telugu": "te",
+    "thai": "th",
+    "tigrinya": "ti",
+    "tonga": "to",
+    "tongan": "to",
+    "tshiluba": "lua",
+    "tumbuka": "tum",
+    "turkish": "tr",
+    "turkmen": "tk",
+    "twi": "tw",
+    "uighur": "ug",
+    "ukrainian": "uk",
+    "urdu": "ur",
+    "uyghur": "ug",
     "uzbek": "uz",
+    "vietnamese": "vi",
+    "welsh": "cy",
+    "wolof": "wo",
+    "xhosa": "xh",
+    "yiddish": "yi",
+    "yoruba": "yo",
+    "zulu": "zu",
 }
+
+_KNOWN_BASE_CODES = frozenset(
+    {value.split("-", 1)[0].lower() for value in _LANGUAGE_NAME_TO_ALPHA2.values()}
+    | set(_DOWNLOAD_ID_ALIASES.keys())
+    | set(_DOWNLOAD_ID_ALIASES.values())
+    | {"jv", "mo", "nb", "nn"}
+)
+
+
+def _normalize_language_name(name):
+    """Fold accents and whitespace on a SubtitleCat language display name."""
+    if not name:
+        return ""
+    decomposed = unicodedata.normalize("NFKD", str(name))
+    folded = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    return re.sub(r"\s+", " ", folded.replace("_", " ")).strip().lower()
 
 
 def _canonical_alpha2(code):
-    """Map a subtitlecat language id to a canonical bazarr alpha2.
+    """Map a subtitlecat language id to a canonical bazarr base alpha2.
 
     Handles three forms:
 
@@ -503,6 +672,104 @@ def _canonical_alpha2(code):
     return base
 
 
+def _canonical_lang_tag(code, *, strict=False):
+    """Canonicalize a language tag while preserving regional subtags.
+
+    Examples: ``zh-cn`` -> ``zh-CN``, ``pt-br`` -> ``pt-BR``,
+    ``iw`` -> ``he``, ``fre`` -> ``fr``, ``fil`` -> ``tl``.
+
+    When ``strict=True``, validates that the base code is a known ISO/SubtitleCat
+    language code, rejects release/HI collision tags, and requires any regional
+    subtag to be in :data:`_KNOWN_REGIONAL_SUBTAGS`. Returns ``None`` on invalid
+    input when strict.
+    """
+    raw = (code or "").strip()
+    if not raw:
+        return None if strict else ""
+    parts = raw.split("-", 1)
+    raw_base = parts[0].lower()
+    region = parts[1].upper() if len(parts) > 1 and parts[1] else None
+    if strict:
+        if raw_base in _ORIG_CODE_REJECT_TAGS:
+            return None
+        if raw_base not in _KNOWN_BASE_CODES and raw_base not in _ALPHA3_TO_ALPHA2:
+            return None
+        if region is not None and region not in _KNOWN_REGIONAL_SUBTAGS:
+            return None
+    base = _canonical_alpha2(raw_base)
+    if region:
+        return f"{base}-{region}"
+    return base
+
+
+def _split_lang_tag(tag):
+    """Split a canonical language tag into ``(base_lower, region_upper_or_None)``."""
+    if not tag:
+        return ("", None)
+    parts = str(tag).split("-", 1)
+    base = _canonical_alpha2(parts[0])
+    region = parts[1].upper() if len(parts) > 1 and parts[1] else None
+    return (base, region)
+
+
+def _source_matches_anchor(source_tag, anchor_tag):
+    """Return True when ``anchor_tag`` is the same language as ``source_tag``.
+
+    Fails closed when ``source_tag`` is unknown (``None``). Preserves regional
+    distinctions so ``zh-CN`` != ``zh-TW`` and ``pt-BR`` != ``pt-PT`` / ``pt``
+    (on SubtitleCat, bare ``pt`` is Portuguese (Portugal)).
+    """
+    if not source_tag or not anchor_tag:
+        return False
+    src_base, src_reg = _split_lang_tag(source_tag)
+    anc_base, anc_reg = _split_lang_tag(anchor_tag)
+    if not src_base or src_base != anc_base:
+        return False
+    if src_base == "pt":
+        src_eff = src_reg or "PT"
+        anc_eff = anc_reg or "PT"
+        return src_eff == anc_eff
+    if src_reg and anc_reg:
+        return src_reg == anc_reg
+    return True
+
+
+def _source_matches_request(source_tag, requested_specs):
+    """Return True when a known search-row source language could match a request."""
+    if not source_tag:
+        return True
+    src_base, src_reg = _split_lang_tag(source_tag)
+    for req_base, req_reg in requested_specs:
+        if src_base != req_base:
+            continue
+        if src_reg and req_reg and src_reg != req_reg:
+            continue
+        return True
+    return False
+
+
+def _resolve_source_language(detail_source, row_source):
+    """Combine detail-page and search-row source language detections.
+
+    The search row's ``(translated from <Language>)`` comes from SubtitleCat's
+    own metadata; the detail page's ``-orig.srt`` filename can carry a more
+    specific regional tag (such as ``zh-CN`` vs bare ``zh``).
+    """
+    if detail_source and not row_source:
+        return detail_source
+    if row_source and not detail_source:
+        return row_source
+    if not detail_source and not row_source:
+        return None
+    d_base, d_reg = _split_lang_tag(detail_source)
+    r_base, r_reg = _split_lang_tag(row_source)
+    if d_base == r_base:
+        if d_reg and not r_reg:
+            return detail_source
+        return row_source
+    return row_source
+
+
 def _detect_source_language(html_bytes):
     """Best-effort detection of the original-language tag from the page.
 
@@ -510,23 +777,43 @@ def _detect_source_language(html_bytes):
 
     1. ``X.English-orig.srt`` form: extract the named language and map it
        through :data:`_LANGUAGE_NAME_TO_ALPHA2`.
-    2. ``X-en-orig.srt`` / ``X-zh-CN-orig.srt`` form: the trailing
-       language code is canonicalised via :func:`_canonical_alpha2`.
+    2. ``X-en-orig.srt`` / ``X-zh-CN-orig.srt`` form: validate against known
+       ISO language codes (rejecting release/HI collisions like ``-web``,
+       ``-hd``, ``-hi``) and canonicalize while keeping regional tags intact.
 
-    When neither pattern hits, returns ``None`` (callers then skip the
-    machine-translation filter for that page).
+    When neither pattern hits, returns ``None`` (callers then fail closed and
+    classify candidates as machine-translated).
     """
-    match = _ORIG_FILENAME_RE.search(html_bytes)
-    if match:
-        candidate = match.group(1).decode("ascii", errors="replace").lower()
+    for match in _ORIG_FILENAME_RE.finditer(html_bytes):
+        candidate = _normalize_language_name(
+            match.group(1).decode("utf-8", errors="replace")
+        )
         named = _LANGUAGE_NAME_TO_ALPHA2.get(candidate)
         if named:
             return named
-    match = _ORIG_CODE_RE.search(html_bytes)
-    if match:
-        raw = match.group(1).decode("ascii", errors="replace").lower()
-        return _canonical_alpha2(raw)
+    for match in _ORIG_CODE_RE.finditer(html_bytes):
+        raw = match.group(1).decode("ascii", errors="replace")
+        tag = _canonical_lang_tag(raw, strict=True)
+        if tag:
+            return tag
     return None
+
+
+def _parse_translated_from(cell_tail_bytes):
+    """Extract the canonical source language from ``(translated from <Lang>)``."""
+    if not cell_tail_bytes:
+        return None
+    text = _strip_tags(cell_tail_bytes)
+    match = _TRANSLATED_FROM_RE.search(text)
+    if not match:
+        return None
+    lang_name = _normalize_language_name(match.group(1))
+    if not lang_name:
+        return None
+    named = _LANGUAGE_NAME_TO_ALPHA2.get(lang_name)
+    if named:
+        return named
+    return _canonical_lang_tag(lang_name, strict=True)
 
 
 def _safe_url(path):
@@ -539,17 +826,12 @@ def _safe_url(path):
     return urllib.parse.quote(path, safe="/-_.~()%")
 
 
-def parse_detail_languages(html_bytes):
-    """Return ``(source_alpha2, {alpha2: absolute_download_url})``.
-
-    Only entries with a real Download anchor are returned. Translate-only
-    languages (rendered as ``<button>``) are skipped. Subtitlecat translates
-    them via client-side JS, which the worker cannot replicate.
-    """
+def _parse_detail_download_variants(html_bytes):
+    """Return ``(source_tag, {base_alpha2: [(canonical_tag, url), ...]})``."""
     if not html_bytes:
         return (None, {})
-    downloads = {}
-    exact_alpha2 = set()
+    variants = {}
+    seen_per_base = {}
     for match in _ANCHOR_OPEN_RE.finditer(html_bytes):
         attrs = match.group("attrs")
         id_match = _DOWNLOAD_ID_ATTR_RE.search(attrs)
@@ -561,27 +843,43 @@ def parse_detail_languages(html_bytes):
         dl_match = _DOWNLOAD_HREF_RE.match(href_match.group(1))
         if not dl_match:
             continue
-        code = id_match.group(1).decode("ascii", errors="replace").lower()
+        raw_code = id_match.group(1).decode("ascii", errors="replace")
         url_suffix = dl_match.group(1).decode("utf-8", errors="replace")
         path = url_suffix.lstrip("/")
-        # Canonicalise the anchor id so it lines up with the alpha2 set
-        # bazarr produces from ``Language.alpha2``. This collapses regional
-        # tags (``zh-CN`` -> ``zh``), remaps deprecated codes
-        # (``iw`` -> ``he``), and folds alpha3 ids (``fil`` -> ``tl``).
-        base = _canonical_alpha2(code)
-        is_exact = "-" not in code
-        if is_exact:
-            # An exact base-language anchor always wins over any regional
-            # variant we may have stored earlier for the same alpha2.
-            downloads[base] = f"{BASE_URL}/{_safe_url(path)}"
-            exact_alpha2.add(base)
-        elif base not in exact_alpha2 and base not in downloads:
-            downloads[base] = f"{BASE_URL}/{_safe_url(path)}"
-    return (_detect_source_language(html_bytes), downloads)
+        tag = _canonical_lang_tag(raw_code)
+        base, _ = _split_lang_tag(tag)
+        full_url = f"{BASE_URL}/{_safe_url(path)}"
+        seen = seen_per_base.setdefault(base, set())
+        if tag in seen:
+            continue
+        seen.add(tag)
+        variants.setdefault(base, []).append((tag, full_url))
+    return (_detect_source_language(html_bytes), variants)
+
+
+def parse_detail_languages(html_bytes):
+    """Return ``(source_tag, {alpha2: absolute_download_url})``.
+
+    Only entries with a real Download anchor are returned. Translate-only
+    languages (rendered as ``<button>``) are skipped. Subtitlecat translates
+    them via client-side JS, which the worker cannot replicate.
+    """
+    source_tag, variants = _parse_detail_download_variants(html_bytes)
+    downloads = {}
+    for base, entries in variants.items():
+        # An exact base-language anchor wins over any regional variant for the
+        # same alpha2; otherwise the first regional variant wins.
+        chosen_url = entries[0][1]
+        for tag, url in entries:
+            if "-" not in tag:
+                chosen_url = url
+                break
+        downloads[base] = chosen_url
+    return (source_tag, downloads)
 
 
 def parse_search_results(html_bytes):
-    """Return a list of {detail_id, detail_url, title} dicts.
+    """Return a list of {detail_id, detail_url, title, source_language} dicts.
 
     Only the first occurrence of each detail_id is kept. The order of the
     response reflects the order in which subtitlecat presents results, which
@@ -618,6 +916,13 @@ def parse_search_results(html_bytes):
         if not title or detail_id in seen:
             continue
         seen.add(detail_id)
+        # Inspect trailing text within the same <td> cell for "(translated from <Language>)".
+        td_end = lower.find(b"</td>", pos, pos + 512)
+        next_anchor = lower.find(b"<a", pos, pos + 512)
+        tail_end = td_end if td_end >= 0 else min(len(html_bytes), pos + 256)
+        if next_anchor >= 0 and next_anchor < tail_end:
+            tail_end = next_anchor
+        source_language = _parse_translated_from(html_bytes[pos:tail_end])
         # Normalize to an absolute URL regardless of whether the source had a
         # leading slash on the href. Detail-page hrefs may contain unencoded
         # spaces or parentheses from raw release titles; sanitize them here.
@@ -627,6 +932,7 @@ def parse_search_results(html_bytes):
                 "detail_id": detail_id,
                 "detail_url": f"{BASE_URL}/{_safe_url(path)}",
                 "title": title,
+                "source_language": source_language,
             }
         )
     return results
@@ -701,6 +1007,55 @@ def _alpha2_for(language):
 
 def _alpha3_for(alpha2):
     return _ALPHA2_TO_ALPHA3.get(alpha2)
+
+
+def _requested_spec_for(language):
+    """Return ``(base_alpha2, region_upper_or_None)`` for a requested language."""
+    if not isinstance(language, dict):
+        return None
+    raw_alpha2 = (language.get("alpha2") or "").strip()
+    raw_alpha3 = (language.get("alpha3") or "").strip()
+    region = (language.get("country_alpha2") or language.get("country") or "").strip().upper() or None
+    if not region and "-" in raw_alpha2:
+        raw_alpha2, region = raw_alpha2.split("-", 1)
+        region = region.upper() or None
+    if not region and "-" in raw_alpha3:
+        raw_alpha3, region = raw_alpha3.split("-", 1)
+        region = region.upper() or None
+    base = _alpha2_for({"alpha2": raw_alpha2, "alpha3": raw_alpha3})
+    if not base:
+        return None
+    return (base, region)
+
+
+def _select_detail_variant(entries, req_region, effective_source, include_mt):
+    """Pick the best ``(tag, url)`` anchor from a base language's variants.
+
+    When ``req_region`` is specified, returns ``None`` rather than falling back
+    to a conflicting regional variant (for example, never serves ``zh-CN`` as
+    ``zh-TW`` or bare ``pt`` as ``pt-BR``). Bare ``pt`` is accepted for
+    ``req_region == "PT"`` because SubtitleCat uses ``download_pt`` for
+    Portuguese (Portugal).
+    """
+    if req_region:
+        for tag, url in entries:
+            _, anc_reg = _split_lang_tag(tag)
+            if anc_reg == req_region:
+                return (tag, url)
+        if req_region == "PT":
+            for tag, url in entries:
+                anc_base, anc_reg = _split_lang_tag(tag)
+                if anc_base == "pt" and anc_reg is None:
+                    return (tag, url)
+        return None
+    if effective_source and not include_mt:
+        for tag, url in entries:
+            if _source_matches_anchor(effective_source, tag):
+                return (tag, url)
+    for tag, url in entries:
+        if "-" not in tag:
+            return (tag, url)
+    return entries[0]
 
 
 def _sleep(config, max_seconds=None):
@@ -982,19 +1337,21 @@ class SubtitlecatProvider:
 
     def search(self, video, languages, config):
         config = dict(config or {})
-        requested_alpha2 = set()
+        requested_specs = []
+        requested_by_base = {}
         for lang in languages or []:
-            code = _alpha2_for(lang)
-            if code:
-                requested_alpha2.add(code)
-        if not requested_alpha2:
+            spec = _requested_spec_for(lang)
+            if spec and spec not in requested_specs:
+                requested_specs.append(spec)
+                requested_by_base.setdefault(spec[0], []).append(spec[1])
+        if not requested_specs:
             return []
 
         queries = build_queries(video)
         if not queries:
             return []
 
-        include_mt = config.get("include_machine_translated", True)
+        include_mt = bool(config.get("include_machine_translated", False))
         deadline = self._monotonic() + SEARCH_BUDGET_SECONDS
         results = []
         seen_ids = set()
@@ -1018,19 +1375,23 @@ class SubtitlecatProvider:
                     break
                 raise
             searched = True
-            # Apply MAX_CANDIDATES_PER_QUERY after dedup, otherwise the
-            # precise query can fill the first ``N`` slots with IDs that
-            # appear again in the loose page and starve the fallback of
-            # any new candidates to process.
+            # Apply MAX_CANDIDATES_PER_QUERY after dedup and known foreign-source
+            # filtering so foreign-source rows at the top of the page cannot
+            # crowd out original-language rows further down.
             new_candidates = []
             for entry in parse_search_results(html):
                 if entry["detail_id"] in seen_ids:
                     continue
                 seen_ids.add(entry["detail_id"])
+                row_source = entry.get("source_language")
+                if not include_mt and row_source is not None:
+                    if not _source_matches_request(row_source, requested_specs):
+                        continue
                 new_candidates.append(entry)
                 if len(new_candidates) >= MAX_CANDIDATES_PER_QUERY:
                     break
             for candidate in new_candidates:
+                row_source = candidate.get("source_language")
                 timeout = self._next_request_timeout(config, deadline)
                 if timeout is None:
                     # Out of budget: keep what the finished detail pages
@@ -1048,56 +1409,73 @@ class SubtitlecatProvider:
                     # not poison the whole search; skip it and try the next
                     # candidate so partial results still surface.
                     continue
-                source_alpha2, downloads = parse_detail_languages(detail_html)
-                for alpha2, srt_url in downloads.items():
-                    if alpha2 not in requested_alpha2:
-                        continue
-                    if (
-                        not include_mt
-                        and source_alpha2
-                        and alpha2 != source_alpha2
-                    ):
+                detail_source, variants = _parse_detail_download_variants(detail_html)
+                effective_source = _resolve_source_language(detail_source, row_source)
+                for alpha2, entries in variants.items():
+                    if alpha2 not in requested_by_base:
                         continue
                     alpha3 = _alpha3_for(alpha2)
                     if not alpha3:
                         continue
-                    score = compute_score(video, candidate["title"])
-                    results.append(
-                        {
-                            "provider": PROVIDER_ID,
-                            "id": f"subtitlecat-{candidate['detail_id']}-{alpha3}",
-                            "language": {
-                                "alpha3": alpha3,
-                                "alpha2": alpha2,
-                                "hi": False,
-                                "forced": False,
-                            },
-                            "release_info": candidate["title"],
-                            "filename": (
-                                f"subtitlecat.{candidate['detail_id']}.{alpha2}.srt"
-                            ),
-                            "matches": derive_matches(video, candidate["title"]),
-                            "score": score,
-                            "score_without_hash": score,
-                            "score_out_of": 100,
-                            "hash_verifiable": False,
-                            "hearing_impaired_verifiable": False,
-                            "hearing_impaired": False,
-                            "page_link": candidate["detail_url"],
-                            "display": {
-                                "source": "subtitlecat",
-                                "title": candidate["title"],
-                                "detail_url": candidate["detail_url"],
-                            },
-                            "provider_payload": {
-                                "provider": PROVIDER_ID,
-                                "schema": 1,
-                                "subtitle_url": srt_url,
-                                "detail_id": candidate["detail_id"],
-                                "language": alpha3,
-                            },
+                    seen_urls = set()
+                    for req_region in requested_by_base[alpha2]:
+                        selected = _select_detail_variant(
+                            entries, req_region, effective_source, include_mt
+                        )
+                        if selected is None:
+                            continue
+                        anchor_tag, srt_url = selected
+                        if srt_url in seen_urls:
+                            continue
+                        is_mt = not _source_matches_anchor(effective_source, anchor_tag)
+                        if not include_mt and is_mt:
+                            continue
+                        seen_urls.add(srt_url)
+                        score = compute_score(video, candidate["title"])
+                        language_obj = {
+                            "alpha3": alpha3,
+                            "alpha2": alpha2,
+                            "hi": False,
+                            "forced": False,
                         }
-                    )
+                        if req_region:
+                            language_obj["country_alpha2"] = req_region
+                        id_lang = f"{alpha3}-{req_region.lower()}" if req_region else alpha3
+                        file_lang = f"{alpha2}-{req_region}" if req_region else alpha2
+                        results.append(
+                            {
+                                "provider": PROVIDER_ID,
+                                "id": f"subtitlecat-{candidate['detail_id']}-{id_lang}",
+                                "language": language_obj,
+                                "release_info": candidate["title"],
+                                "filename": (
+                                    f"subtitlecat.{candidate['detail_id']}.{file_lang}.srt"
+                                ),
+                                "matches": derive_matches(video, candidate["title"]),
+                                "score": score,
+                                "score_without_hash": score,
+                                "score_out_of": 100,
+                                "hash_verifiable": False,
+                                "hearing_impaired_verifiable": False,
+                                "hearing_impaired": False,
+                                "ai_translated": False,
+                                "machine_translated": is_mt,
+                                "page_link": candidate["detail_url"],
+                                "display": {
+                                    "source": "subtitlecat",
+                                    "title": candidate["title"],
+                                    "detail_url": candidate["detail_url"],
+                                    "machine_translated": is_mt,
+                                },
+                                "provider_payload": {
+                                    "provider": PROVIDER_ID,
+                                    "schema": 1,
+                                    "subtitle_url": srt_url,
+                                    "detail_id": candidate["detail_id"],
+                                    "language": alpha3,
+                                },
+                            }
+                        )
             # Fall back to the loose query only if the precise one produced
             # no usable results after language and machine-translation
             # filtering, not just because it returned zero search rows.
