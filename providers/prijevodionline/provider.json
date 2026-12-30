@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "9140af38d66ca0e5ddcfa1de47ac187e46db08a51131c0be556616fb99e42c90",
+  "bundle_sha256": "379ff555ff1c6c1ac7a5b5511a01bde3c787f7ca92d2de9ff26e24d9e42158a9",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -37,6 +37,12 @@
         "description": "Optional. FlareSolverr /v1 endpoint, used only if prijevodi-online.org starts answering with a Cloudflare challenge. The site does not challenge requests today, so leave it empty unless searches fail with a Cloudflare error. Sign-in details and session cookies are never sent to FlareSolverr.",
         "title": "FlareSolverr URL",
         "type": "string"
+      },
+      "include_machine_translated": {
+        "default": false,
+        "description": "Include subtitles marked by Prijevodi-Online as machine translated. Off by default.",
+        "title": "Include machine-translated subtitles",
+        "type": "boolean"
       },
       "max_tokens_per_download": {
         "default": "1",
@@ -90,7 +96,7 @@
   "entry_class": "PrijevodiOnlineProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "b8a705ba8a59c61ff27b5d9689982f43718ee011e3311caaba5c5893d518eb14"
+    "provider.py": "54edfbd2e768b0f04231a0a15a087a10f06a0312fb5109710fbdd38dfb6b3f60"
   },
   "flaresolverr": true,
   "languages": [
@@ -123,5 +129,5 @@
     "episode",
     "movie"
   ],
-  "version": "0.3.5"
+  "version": "0.3.6"
 }

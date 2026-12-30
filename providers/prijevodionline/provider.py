@@ -2078,11 +2078,14 @@ class PrijevodiOnlineProvider:
         spending_on = (
             member and config.get("allow_paid_downloads") is True and not self._overcharged.get(identity.account_key)
         )
+        include_mt = config.get("include_machine_translated") is True
         cap = parse_cap(config.get("max_tokens_per_download", DEFAULT_CAP))
         balance = snapshot.get("token_balance") if member else None
         candidates = []
         seen = set()
         for item in rows:
+            if item.get("machineTranslated") is True and not include_mt:
+                continue
             key = language_for_row(item.get("languageCode"), requested)
             translation_id = _as_int(item.get("id"))
             if key is None or not translation_id or translation_id <= 0 or (translation_id, key) in seen:
@@ -2151,6 +2154,8 @@ class PrijevodiOnlineProvider:
             "hash_verifiable": False,
             "hearing_impaired_verifiable": True,
             "hearing_impaired": bool(item.get("hearingImpaired")),
+            "ai_translated": False,
+            "machine_translated": bool(item.get("machineTranslated")),
             "display": {"source": "prijevodi-online-api", "uploader": uploader},
             "provider_payload": {
                 "v": 1,

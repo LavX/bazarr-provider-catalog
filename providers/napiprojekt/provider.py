@@ -64,6 +64,35 @@ _MACHINE_AUTHORS = {
     "chat" + "gpt",
     "a" + "i",
 }
+_MT_EXACT_AUTHORS = frozenset(
+    {
+        "automat",
+        "automatyczne",
+        "bot",
+        "deepl",
+        "google translate",
+        "maszynowe",
+        "robot",
+        "tlumaczenie maszynowe",
+        "translator",
+    }
+)
+_MT_AUTHOR_TOKENS = frozenset({"automat", "automatyczne", "deepl", "maszynowe", "robot"})
+_AI_EXACT_AUTHORS = frozenset(
+    {
+        "a" + "i",
+        "chat" + "gpt",
+        "claude",
+        "gemini",
+        "gpt",
+        "gpt 4",
+        "gpt 4o",
+        "llm",
+        "openai",
+        "si",
+    }
+)
+_AI_AUTHOR_TOKENS = frozenset({"chat" + "gpt", "claude", "gemini", "llm", "openai"})
 _TITLE_RE = re.compile(r"[\W_]+", re.UNICODE)
 _IMDB_RE = re.compile(r"imdb\.com/title/(?P<id>tt\d+)", re.I)
 _META_REFRESH_RE = re.compile(
@@ -379,6 +408,7 @@ class NapiProjektProvider:
             if not _is_valid_hash(row.get("hash")):
                 continue
             payload = _payload_for_hash(row["hash"], "catalog")
+            machine_translated, ai_translated = _author_translation_flags(row.get("author"))
             candidates.append(
                 _candidate(
                     payload,
@@ -391,6 +421,8 @@ class NapiProjektProvider:
                         "release": row["release_info"],
                         "author": row.get("author"),
                     },
+                    machine_translated=machine_translated,
+                    ai_translated=ai_translated,
                 )
             )
         return candidates
@@ -892,7 +924,16 @@ def _flaresolverr_timeout_ms(config):
     return min(max(timeout, 5000), MAX_FLARESOLVERR_TIMEOUT_MS)
 
 
-def _candidate(payload, release_info, matches, score, display=None):
+def _candidate(
+    payload,
+    release_info,
+    matches,
+    score,
+    display=None,
+    *,
+    machine_translated=False,
+    ai_translated=False,
+):
     video_hash = payload["hash"]
     return {
         "provider": PROVIDER_ID,
@@ -907,6 +948,8 @@ def _candidate(payload, release_info, matches, score, display=None):
         "hash_verifiable": payload.get("source") == "hash",
         "hearing_impaired_verifiable": False,
         "hearing_impaired": False,
+        "ai_translated": bool(ai_translated),
+        "machine_translated": bool(machine_translated),
         "page_link": hash_download_url(video_hash, "pl"),
         "display": display or {"source": "NapiProjekt", "title": release_info, "release": release_info},
         "provider_payload": payload,
@@ -981,12 +1024,21 @@ def _detect_subtitle_encoding(body):
 
 def _dedupe_results(results):
     deduped = []
-    seen = set()
+    seen = {}
     for item in results:
         video_hash = item.get("provider_payload", {}).get("hash")
-        if not video_hash or video_hash in seen:
+        if not video_hash:
             continue
-        seen.add(video_hash)
+        existing = seen.get(video_hash)
+        if existing is not None:
+            # Preserve MT/AI provenance discovered in catalog rows when the
+            # hash lookup won deduplication without author metadata.
+            if item.get("machine_translated"):
+                existing["machine_translated"] = True
+            if item.get("ai_translated"):
+                existing["ai_translated"] = True
+            continue
+        seen[video_hash] = item
         deduped.append(item)
     deduped.sort(key=lambda item: item["score"], reverse=True)
     return deduped
@@ -1020,6 +1072,33 @@ def _extract_label(value, label):
 def _is_machine_author(author):
     normalized = _normalize(author)
     return normalized in _MACHINE_AUTHORS
+
+
+def _author_translation_flags(author):
+    """Return ``(machine_translated, ai_translated)`` for a NapiProjekt author.
+
+    Leaves ``brak`` (Polish for none/missing) and unknown human authors unflagged.
+    """
+    normalized = _normalize(author).replace("ł", "l")
+    if not normalized or normalized == "brak":
+        return False, False
+    tokens = set(normalized.split())
+    if (
+        normalized in _AI_EXACT_AUTHORS
+        or bool(tokens & _AI_AUTHOR_TOKENS)
+        or "tlumaczenie ai" in normalized
+        or "tlumaczenie si" in normalized
+        or re.search(r"\bgpt\s*\d", normalized)
+    ):
+        return False, True
+    if (
+        normalized in _MT_EXACT_AUTHORS
+        or bool(tokens & _MT_AUTHOR_TOKENS)
+        or "google translate" in normalized
+        or "tlumaczenie maszynowe" in normalized
+    ):
+        return True, False
+    return False, False
 
 
 def _looks_like_real_name(author):

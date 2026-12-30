@@ -390,6 +390,7 @@ class _Options(NamedTuple):
     library_only: bool
     use_hash: bool
     include_ai_translated: bool
+    include_machine_translated: bool
 
 
 class _Outcome(NamedTuple):
@@ -515,6 +516,7 @@ def _options(config):
         library_only=flag("library_only", True),
         use_hash=flag("use_hash", True),
         include_ai_translated=flag("include_ai_translated", False),
+        include_machine_translated=flag("include_machine_translated", False),
     )
 
 
@@ -1036,6 +1038,9 @@ def _candidate(video, endpoint, row, requested, options, identity):
     ai_translated = attributes.get("ai_translated") is True
     if ai_translated and not options.include_ai_translated:
         return None
+    machine_translated = attributes.get("machine_translated") is True
+    if machine_translated and not options.include_machine_translated:
+        return None
     alpha3, alpha2, region = language
     # A flag the peer omits, or sends as a non-boolean, is unknown: None, not False.
     hearing_impaired = attributes.get("hearing_impaired")
@@ -1096,6 +1101,7 @@ def _candidate(video, endpoint, row, requested, options, identity):
         "hearing_impaired_verifiable": False,
         "hearing_impaired": hearing_impaired,
         "ai_translated": ai_translated,
+        "machine_translated": machine_translated,
         "display": {
             "source": PROVIDER_ID,
             "peer": endpoint.host,

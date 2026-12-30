@@ -1,11 +1,16 @@
 import base64
 import hashlib
+import http.server
 import importlib.util
 import io
 import json
+import socket
+import threading
 import unittest
+import urllib.error
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 PROVIDER_DIR = ROOT / "providers" / "subhd"
@@ -714,6 +719,139 @@ class SubHDProviderDownloadTests(unittest.TestCase):
         self.assertTrue(self.mod._has_keyword("show.s03e07.gbk.srt", ["gb", "gbk"]))
         self.assertTrue(self.mod._has_keyword("show.s03e07.zh-tw.srt", ["zh-tw"]))
         self.assertTrue(self.mod._has_keyword("show.s03e07.简英.ass", ["简英"]))
+
+
+TURNSTILE_PAGE = (
+    b'<button class="down" sid="uhC1c2"></button><script>\n'
+    b'    const turnstileConfig = {"siteKey":"0x4AAA_b-c","required":true,"words":{"hint":"verify; first"}};\n'
+    b'    const wechatConfig = {"required":false};\n</script>'
+)
+
+
+class SubHDTurnstileTests(unittest.TestCase):
+    """Downloads from a page that asks for a Turnstile check, with a solver on a local port."""
+
+    _stub_provider = SubHDProviderDownloadTests._stub_provider
+
+    def setUp(self):
+        self.mod = _load_provider_module()
+
+    def solver(self, status=200, answer=None):
+        requests = []
+        body = json.dumps(answer or {"status": "ok", "solution": {"turnstile_token": "0.token"}}).encode()
+
+        class Solver(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                requests.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+                self.send_response(status)
+                if status == 302:
+                    self.send_header("Location", "/elsewhere")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                requests.append((self.path, None))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Solver)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return {"flaresolverr_url": f"http://127.0.0.1:{server.server_port}/v1"}, requests
+
+    def test_the_token_of_the_solver_is_sent_with_the_download(self):
+        config, solved = self.solver()
+        provider, called = self._stub_provider(temp_body=TURNSTILE_PAGE)
+
+        result = provider.download(dict(PAYLOAD), {"alpha3": "zho", "alpha2": "zh"}, config)
+
+        self.assertEqual(solved, [("/v1", {
+            "cmd": "turnstile.solve",
+            "url": "https://subhd.tv/down/uhC1c2",
+            "sitekey": "0x4AAA_b-c",
+            "action": "download",
+            "maxTimeout": 30000,
+        })])
+        self.assertEqual(called[3], (
+            "POST", "https://subhd.tv/api/sub/down", "https://subhd.tv/down/uhC1c2",
+            {"sid": "uhC1c2", "turnstileToken": "0.token", "timeZone": "UTC"},
+        ))
+        self.assertEqual(base64.b64decode(result["content_b64"]), SRT_BODY)
+
+    def test_a_page_that_asks_for_no_check_never_calls_the_solver(self):
+        for page in (
+            DOWN_PAGE_EPISODE,
+            TURNSTILE_PAGE.replace(b'"required":true', b'"required":false', 1),
+            b"<script>const turnstileConfig = null;</script>",
+            b"<script>const turnstileConfig = {broken;</script>",
+        ):
+            with self.subTest(page=page[-60:]):
+                config, solved = self.solver()
+                provider, called = self._stub_provider(temp_body=page)
+                provider.download(dict(PAYLOAD), {"alpha3": "zho"}, config)
+                self.assertEqual(solved, [])
+                self.assertEqual(called[3][3], {"sid": "uhC1c2"})
+
+    def test_without_a_solver_the_download_is_not_attempted(self):
+        provider, called = self._stub_provider(temp_body=TURNSTILE_PAGE)
+        with self.assertRaisesRegex(self.mod.ServiceUnavailable, "Turnstile challenge.*Cloudflare Bypass"):
+            provider.download(dict(PAYLOAD), {"alpha3": "zho"}, {})
+        self.assertEqual(len(called), 3)
+
+    def test_a_solver_that_fails_is_reported_with_its_reason(self):
+        refusal = {"status": "error", "message": "Error: Request parameter 'cmd' = 'turnstile.solve' is invalid."}
+        for status, answer, reason in (
+            (500, refusal, "is invalid.*Cloudflare Bypass"),
+            (200, refusal, "is invalid"),
+            (200, {"status": "ok", "solution": {}}, "no token"),
+            (200, ["ok"], "no token"),
+            (302, None, "HTTP 302"),
+        ):
+            with self.subTest(status=status, answer=answer):
+                config, solved = self.solver(status, answer)
+                provider, called = self._stub_provider(temp_body=TURNSTILE_PAGE)
+                with self.assertRaisesRegex(self.mod.ServiceUnavailable, reason):
+                    provider.download(dict(PAYLOAD), {"alpha3": "zho"}, config)
+                self.assertEqual((len(solved), len(called)), (1, 3))
+
+    def test_a_solver_that_cannot_be_reached_is_reported(self):
+        with socket.socket() as unused:
+            unused.bind(("127.0.0.1", 0))
+            url = f"http://127.0.0.1:{unused.getsockname()[1]}/v1"
+            provider, _called = self._stub_provider(temp_body=TURNSTILE_PAGE)
+            with self.assertRaisesRegex(self.mod.ServiceUnavailable, "Turnstile challenge"):
+                provider.download(dict(PAYLOAD), {"alpha3": "zho"}, {"flaresolverr_url": url})
+
+    def test_the_solver_address_must_be_http(self):
+        provider, _called = self._stub_provider(temp_body=TURNSTILE_PAGE)
+        for url in ("file:///etc/passwd", "ftp://solver/v1"):
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                provider.download(dict(PAYLOAD), {"alpha3": "zho"}, {"flaresolverr_url": url})
+
+    def test_the_daily_limit_is_a_download_limit(self):
+        body = '{"success":false,"dailyLimitReached":true,"turnstileRequired":true,"msg":"请明天再来"}'.encode()
+        with self.assertRaisesRegex(self.mod.DownloadLimitExceeded, "请明天再来"):
+            self.mod.parse_download_response(body)
+        for code in (403, 429):
+            with self.subTest(code=code):
+                provider = self.mod.SubHDProvider()
+                stream = io.BytesIO(body)
+                error = urllib.error.HTTPError("https://subhd.tv/api/sub/down", code, "Refused", {}, stream)
+                with mock.patch.object(provider._opener, "open", side_effect=error):
+                    with self.assertRaises(self.mod.DownloadLimitExceeded):
+                        provider._http_post_json("https://subhd.tv/api/sub/down", {"sid": "uhC1c2"})
+                self.assertTrue(stream.closed)
+
+    def test_the_manifest_lets_the_host_hand_over_its_solver(self):
+        manifest = json.loads((PROVIDER_DIR / "provider.json").read_text(encoding="utf-8"))
+        self.assertIs(manifest["flaresolverr"], True)
+        self.assertIn("flaresolverr_url", manifest["config_schema"]["properties"])
 
 
 class SubHDCrossTitleMergeTests(unittest.TestCase):

@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "426039b2f4a001172a371cfeda4451144e47afef6551fd21155640404e6478d6",
+  "bundle_sha256": "1bb2bacae17b7160b44a99f40af5b0c739f69b9240c501395431ef185926c98d",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -22,6 +22,12 @@
         "default": false,
         "description": "Include subtitles that the peer marks as AI translated.",
         "title": "Include AI translated subtitles",
+        "type": "boolean"
+      },
+      "include_machine_translated": {
+        "default": false,
+        "description": "Include subtitles that the peer marks as machine translated.",
+        "title": "Include machine-translated subtitles",
         "type": "boolean"
       },
       "library_only": {
@@ -58,7 +64,7 @@
   "entry_class": "BazarrPeerProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "17d73719f07fc69b166c01fef62227cbbf2db3a93b001d7ba174516ac4f4c507"
+    "provider.py": "b23074c211b6cd089df8c16932cb425af6addb3310f8afdd38ce11dcc0d3db5a"
   },
   "languages": [
     "ara",
@@ -152,5 +158,5 @@
     "movie",
     "episode"
   ],
-  "version": "0.1.5"
+  "version": "0.1.6"
 }

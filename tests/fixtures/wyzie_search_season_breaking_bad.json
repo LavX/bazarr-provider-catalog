@@ -1,0 +1,48 @@
+{
+  "id": "tt0903747",
+  "tmdbId": 1396,
+  "imdbId": "tt0903747",
+  "season": 1,
+  "language": "en",
+  "episodes": 2,
+  "found": 2,
+  "pending": [],
+  "cost": 2,
+  "refunded": 0,
+  "results": [
+    {
+      "episode": 1,
+      "name": "Pilot",
+      "airDate": "2008-01-20",
+      "ok": true,
+      "subtitle": {
+        "id": "7001",
+        "url": "https://sub.wyzie.io/c/a1b2c3d4/id/7001?format=srt&tok=REDACTED_SEASON_1&lang=en",
+        "format": "srt",
+        "language": "en",
+        "display": "English",
+        "isHearingImpaired": false,
+        "source": "charlie",
+        "release": "Breaking.Bad.S01E01.1080p.BluRay.x264-ROVERS",
+        "fileName": "Breaking.Bad.S01E01.srt"
+      }
+    },
+    {
+      "episode": 2,
+      "name": "Cat's in the Bag...",
+      "airDate": "2008-01-27",
+      "ok": true,
+      "subtitle": {
+        "id": "7002",
+        "url": "https://sub.wyzie.io/c/a1b2c3d4/id/7002?format=srt&tok=REDACTED_SEASON_2&lang=en",
+        "format": "srt",
+        "language": "en",
+        "display": "English",
+        "isHearingImpaired": false,
+        "source": "charlie",
+        "release": "Breaking.Bad.S01E02.1080p.BluRay.x264-ROVERS",
+        "fileName": "Breaking.Bad.S01E02.srt"
+      }
+    }
+  ]
+}

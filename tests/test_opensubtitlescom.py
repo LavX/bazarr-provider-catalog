@@ -980,6 +980,7 @@ class OpenSubtitlesComSearchTests(unittest.TestCase):
         result = self._result_for(provider, _subtitle_item(machine_translated=True))
 
         self.assertIsNot(result.get("ai_translated"), True)
+        self.assertIs(result.get("machine_translated"), True)
         self.assertIs(result["display"]["ai_translated"], False)
         self.assertIs(result["display"]["machine_translated"], True)
 
@@ -988,6 +989,7 @@ class OpenSubtitlesComSearchTests(unittest.TestCase):
         result = self._result_for(provider, _subtitle_item())
 
         self.assertIsNot(result.get("ai_translated"), True)
+        self.assertIs(result.get("machine_translated"), False)
         self.assertIs(result["display"]["ai_translated"], False)
 
     def test_search_marks_included_ai_rows_at_the_top_level(self):

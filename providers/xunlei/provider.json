@@ -1,0 +1,42 @@
+{
+  "api_version": "bazarr.provider-hub.v1",
+  "bundle_sha256": "3a41496d55e75c95cdef2da0e5e78b64b3358ad6c4b2c03493f71c8240bc7c61",
+  "config_schema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+  },
+  "dependencies": {
+    "requirements": []
+  },
+  "description": "Queries the Xunlei Oracle Subtitle API for Simplified Chinese, Traditional Chinese, English, and bilingual movie and episode subtitles using Xunlei CID file hashing with filename/title fallback. No login or API key required.",
+  "entry_class": "XunleiProvider",
+  "entry_module": "provider",
+  "files": {
+    "provider.py": "168559b5e5380d359526fe80165d39e9ede4ff6d88a168f68ce06fde17c63351"
+  },
+  "languages": [
+    "eng",
+    "zho",
+    "zho-CN",
+    "zho-TW"
+  ],
+  "name": "Xunlei",
+  "provider_id": "xunlei",
+  "schema_version": 1,
+  "secret_fields": [],
+  "source": {
+    "catalog_url": "https://github.com/LavX/bazarr-provider-catalog/blob/main/catalog.json",
+    "commit": "0000000000000000000000000000000000000000",
+    "path": "providers/xunlei",
+    "ref": "main",
+    "repo": "LavX/bazarr-provider-catalog",
+    "trusted": true,
+    "type": "github"
+  },
+  "supported_media": [
+    "movie",
+    "episode"
+  ],
+  "version": "0.1.0"
+}
