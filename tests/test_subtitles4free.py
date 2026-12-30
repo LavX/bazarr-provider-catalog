@@ -436,6 +436,34 @@ class Subtitles4FreeHardeningTests(unittest.TestCase):
         self.assertIn("spa-MX", manifest["languages"])
         self.assertIn("zho-TW", manifest["languages"])
 
+    def test_parses_hex_token_subtitle_and_download_urls(self):
+        listing_html = (
+            b'<!doctype html><html><head>'
+            b'<link rel="canonical" href="https://subtitles4free.net/search-subtitles-The-Matrix-1999-133093-eng-dae489-1.htm">'
+            b'</head><body><table class="subs"><tbody>'
+            b'<tr><td class="rel"><a href="/The-Matrix-1999-s1775434752-d5c3a3-subtitles.htm">The.Matrix.1999.WEB-DL.TUBI</a></td>'
+            b'<td class="sm">SRT</td><td class="sm">2023-03-02</td>'
+            b'<td class="act"><a class="get" href="/The-Matrix-1999-s1775434752-d5c3a3-subtitles.htm">Download</a></td></tr>'
+            b'</tbody></table></body></html>'
+        )
+        rows = self.mod.parse_subtitle_rows(listing_html, expected_site_lang="eng")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["subtitle_id"], "1775434752")
+        self.assertEqual(
+            rows[0]["page_url"],
+            "https://subtitles4free.net/The-Matrix-1999-s1775434752-d5c3a3-subtitles.htm",
+        )
+
+        detail_html = (
+            b'<html><body><p class="dlrow">'
+            b'<a class="sbtn big" href="/download/1775434752-d5c3a3/" rel="nofollow">Download</a>'
+            b'</p></body></html>'
+        )
+        self.assertEqual(
+            self.mod.parse_download_url(detail_html),
+            "https://subtitles4free.net/download/1775434752-d5c3a3/",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
