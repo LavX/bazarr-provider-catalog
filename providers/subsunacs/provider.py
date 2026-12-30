@@ -227,27 +227,25 @@ class SubsUnacsProvider:
         config = dict(config or {})
         for alpha3, variants in requested.items():
             _sleep(config)
-            rows = parse_search_results(self._http_post(SEARCH_URL, _search_payload(video, title, alpha3), referer=HOME_URL))
+            search_body = self._http_post(SEARCH_URL, _search_payload(video, title, alpha3), referer=HOME_URL)
+            if _is_bot_verification_html(search_body):
+                raise RuntimeError("subsunacs search blocked by browser verification challenge")
+            rows = parse_search_results(search_body)
             for row in rows[:20]:
                 if not _row_matches_video(row, match_video, media_type):
                     continue
-                _sleep(config)
-                try:
-                    entries = _entries_from_download_body(self._http_get(row["download_url"], referer=SEARCH_URL), row["download_url"], row)
-                except Exception:
+                entry = {"filename": _archive_release_name(row, row["download_url"]), "archive": True}
+                if not _file_matches_video(entry["filename"], video, media_type):
                     continue
-                for entry in entries:
-                    if not _file_matches_video(entry["filename"], video, media_type):
+                for variant in variants:
+                    if not _variant_matches_entry(variant, entry["filename"]):
                         continue
-                    for variant in variants:
-                        if not _variant_matches_entry(variant, entry["filename"]):
-                            continue
-                        item = {**row, **entry, "media_type": media_type, "language": variant}
-                        key = (row["download_url"], _entry_identity(entry), _language_variant_key(variant))
-                        if key in seen:
-                            continue
-                        seen.add(key)
-                        results.append(self._result(match_video, item))
+                    item = {**row, **entry, "media_type": media_type, "language": variant}
+                    key = (row["download_url"], _entry_identity(entry), _language_variant_key(variant))
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    results.append(self._result(match_video, item))
         return sorted(results, key=lambda item: item["score"], reverse=True)
 
     def _result(self, video, item):
@@ -268,6 +266,13 @@ class SubsUnacsProvider:
         ):
             if match_name in matches:
                 score += value
+        season = item.get("season")
+        episode = item.get("episode")
+        if item.get("media_type") == "episode":
+            if season is None:
+                season = video.get("season")
+            if episode is None:
+                episode = video.get("episode")
         payload = {
             "provider": PROVIDER_ID,
             "schema": 1,
@@ -277,9 +282,11 @@ class SubsUnacsProvider:
             "path": item.get("path"),
             "title": item.get("title"),
             "year": item.get("year"),
-            "season": item.get("season"),
-            "episode": item.get("episode"),
+            "season": season,
+            "episode": episode,
             "language": language["alpha3"],
+            "forced": bool(language.get("forced")),
+            "hi": bool(language.get("hi")),
             "release_info": item["filename"],
         }
         identity = item.get("path") or item.get("entry_url") or item["filename"]
@@ -314,8 +321,11 @@ class SubsUnacsProvider:
     def download(self, provider_payload, language, config):
         del config
         payload = dict(provider_payload or {})
-        if isinstance(language, dict) and "forced" in language:
-            payload["forced"] = bool(language["forced"])
+        if isinstance(language, dict):
+            if "forced" in language:
+                payload["forced"] = bool(language["forced"])
+            if "hi" in language:
+                payload["hi"] = bool(language["hi"])
         if payload.get("entry_url"):
             entry_url = _verify_subsunacs_url(payload["entry_url"])
             body = self._http_get(entry_url, referer=payload.get("download_url") or SEARCH_URL)
@@ -325,6 +335,10 @@ class SubsUnacsProvider:
             raise ValueError("subsunacs download requires download_url or entry_url")
         safe_url = _verify_subsunacs_url(url)
         body = self._http_get(safe_url, referer=SEARCH_URL)
+        if safe_url.endswith("/!") and _is_bot_verification_html(body):
+            direct_url = _download_url(safe_url)
+            body = self._http_get(direct_url, referer=SEARCH_URL)
+            return self._resolve_download(body, {**payload, "download_url": direct_url}, referer=direct_url)
         return self._resolve_download(body, payload, referer=safe_url)
 
     def _resolve_download(self, body, payload, referer):
@@ -333,16 +347,49 @@ class SubsUnacsProvider:
         if not body or not body.strip():
             raise ValueError(f"subsunacs empty download for {payload.get('download_url')}")
         if _is_html_body(body):
-            # An HTML detail page lists getentry.php members; resolve the wanted member and
-            # fetch its direct subtitle bytes.
+            # An HTML detail page lists getentry.php members; filter by requested variant
+            # and episode before resolving the wanted member and fetching its subtitle bytes.
             entries = parse_detail_entries(body)
             if entries:
-                selected = select_subtitle_file(entries, payload)
+                filtered = _filter_detail_entries(entries, payload)
+                selected = select_subtitle_file(filtered, payload)
                 entry_url = _verify_subsunacs_url(selected["entry_url"])
                 data = self._http_get(entry_url, referer=referer)
                 return _download_payload(data, {**payload, "filename": selected["filename"]})
+            if _is_bot_verification_html(body):
+                raise ValueError(f"subsunacs returned a browser verification challenge for {payload.get('download_url')}")
             raise ValueError(f"subsunacs returned an HTML/error page for {payload.get('download_url')}")
         return _download_payload(body, payload)
+
+
+def _filter_detail_entries(entries, payload):
+    payload = payload or {}
+    variant = {
+        "forced": bool(payload.get("forced")),
+        "hi": bool(payload.get("hi")),
+    }
+    eligible = [entry for entry in entries if _variant_matches_entry(variant, entry["filename"])]
+    if not eligible:
+        raise ValueError("subsunacs detail page contains no subtitle matching requested language variant")
+    season = _safe_int(payload.get("season"))
+    episode = _safe_int(payload.get("episode"))
+    if season is not None and episode is not None:
+        exact = [
+            entry
+            for entry in eligible
+            if _member_has_episode(entry["filename"], season, episode)
+        ]
+        if exact:
+            return exact
+        non_conflicting = [
+            entry
+            for entry in eligible
+            if _file_matches_video(entry["filename"], {"season": season, "episode": episode}, "episode")
+        ]
+        if not non_conflicting:
+            raise ValueError(f"subsunacs detail page contains no subtitle matching S{season:02d}E{episode:02d}")
+        return non_conflicting
+    return eligible
 
 
 def select_subtitle_file(files, payload):
@@ -454,10 +501,12 @@ def _subtitle_id_from_href(href):
 
 
 def _download_url(href):
-    url = _absolute_url(href)
+    # Direct archive download lives at /subtitles/<slug>-<id>/ (without the trailing "!").
+    # The "/!" detail page is gated by a JavaScript proof-of-work browser check.
+    url = _absolute_url(href).rstrip("!")
     if not url.endswith("/"):
         url += "/"
-    return url + "!"
+    return url
 
 
 def _absolute_url(value):
@@ -635,6 +684,8 @@ def _download_payload(body, payload):
     # HTML/error page that would otherwise look like a successful download.
     if not body or not body.strip():
         raise ValueError(f"subsunacs empty download for {payload.get('download_url')}")
+    if _is_bot_verification_html(body):
+        raise ValueError(f"subsunacs returned a browser verification challenge for {payload.get('download_url')}")
     if _is_html_body(body):
         raise ValueError(f"subsunacs returned an HTML/error page for {payload.get('download_url')}")
     if _is_archive_body(body):
@@ -724,6 +775,17 @@ def _is_html_body(body):
         or head.startswith(b"<!--")
         or b"<body" in head
         or b"<head" in head
+    )
+
+
+def _is_bot_verification_html(body):
+    if not _is_html_body(body):
+        return False
+    sample = (body or b"")[:8192].lower()
+    return (
+        b"verify_bot.php" in sample
+        or b"<title>browser verification</title>" in sample
+        or b"checking your browser" in sample
     )
 
 
