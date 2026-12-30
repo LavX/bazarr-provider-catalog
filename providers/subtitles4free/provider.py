@@ -139,9 +139,9 @@ _ATTR_RE = re.compile(
     r"(?<![-A-Za-z0-9_:.])([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^'\"\s>]+))"
 )
 _HOST_CHARS_RE = re.compile(r"^[a-z0-9.-]+$")
-_SUBTITLE_ID_RE = re.compile(r"-s(\d+)-subtitles\.htm$", re.I | re.ASCII)
+_SUBTITLE_ID_RE = re.compile(r"-s(\d+)(?:-[0-9a-f]+)?-subtitles\.htm$", re.I | re.ASCII)
 _EPISODE_CODE_RE = re.compile(r"^\s*S(\d{1,3})E(\d{1,3})\s*$", re.I | re.ASCII)
-_DOWNLOAD_PATH_RE = re.compile(r"^/download/(\d+)/?$", re.I | re.ASCII)
+_DOWNLOAD_PATH_RE = re.compile(r"^/download/(\d+)(?:-[0-9a-f]+)?/?$", re.I | re.ASCII)
 _CONTENT_DISPOSITION_FILENAME_RE = re.compile(r'filename="?([^";\r\n]+)"?', re.I)
 _YEAR_PREFIX_RE = re.compile(r"\b((?:19|20)\d{2})\b")
 _TAG_RE = re.compile(r"<[^>]+>")
