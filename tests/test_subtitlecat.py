@@ -390,9 +390,50 @@ class OrigSourceDetectionTests(unittest.TestCase):
         html = b'<a href="/subs/1/Foo-en-orig.srt">orig</a>'
         self.assertEqual(self.mod._detect_source_language(html), "en")
 
-    def test_regional_code_orig_filename_canonicalised(self):
+    def test_regional_code_orig_filename_preserves_region(self):
         html = b'<a href="/subs/1/Foo-zh-CN-orig.srt">orig</a>'
-        self.assertEqual(self.mod._detect_source_language(html), "zh")
+        self.assertEqual(self.mod._detect_source_language(html), "zh-CN")
+        self.assertEqual(
+            self.mod._detect_source_language(b'<a href="/subs/1/Foo-zh-TW-orig.srt">orig</a>'),
+            "zh-TW",
+        )
+        self.assertEqual(
+            self.mod._detect_source_language(b'<a href="/subs/1/Foo-pt-BR-orig.srt">orig</a>'),
+            "pt-BR",
+        )
+        self.assertEqual(
+            self.mod._detect_source_language(b'<a href="/subs/1/Foo-pt-PT-orig.srt">orig</a>'),
+            "pt-PT",
+        )
+
+    def test_orig_code_rejects_release_and_hi_tag_collisions(self):
+        for bad in (
+            b'<a href="/subs/1/Movie.2024-web-orig.srt">orig</a>',
+            b'<a href="/subs/1/Movie.2024-hd-orig.srt">orig</a>',
+            b'<a href="/subs/1/Movie.2024-hi-orig.srt">orig</a>',
+            b'<a href="/subs/1/Movie.2024.en-hi-orig.srt">orig</a>',
+            b'<a href="/subs/1/Movie.2024-sd-orig.srt">orig</a>',
+        ):
+            with self.subTest(html=bad):
+                self.assertIsNone(self.mod._detect_source_language(bad))
+
+    def test_parse_search_results_extracts_translated_from_language(self):
+        entries = self.mod.parse_search_results(SEARCH_FIXTURE)
+        by_id = {entry["detail_id"]: entry for entry in entries}
+        self.assertEqual(by_id["55"]["source_language"], "en")
+        self.assertEqual(by_id["1244"]["source_language"], "pt")
+        synthetic = (
+            b'<table><tr><td><a href="subs/1/A.html">A</a> (translated from Chinese (Simplified))</td></tr>'
+            b'<tr><td><a href="subs/2/B.html">B</a> (translated from Chinese (Traditional))</td></tr>'
+            b'<tr><td><a href="subs/3/C.html">C</a> (translated from Portuguese (Brazil))</td></tr>'
+            b'<tr><td><a href="subs/4/D.html">D</a> (translated from Kurdish (Soran\xc3\xae))</td></tr>'
+            b'<tr><td><a href="subs/5/E.html">E</a></td></tr></table>'
+        )
+        parsed = {e["detail_id"]: e["source_language"] for e in self.mod.parse_search_results(synthetic)}
+        self.assertEqual(
+            parsed,
+            {"1": "zh-CN", "2": "zh-TW", "3": "pt-BR", "4": "ckb", "5": None},
+        )
 
     def test_deprecated_iw_orig_filename_mapped_to_he(self):
         html = b'<a href="/subs/1/Foo-iw-orig.srt">orig</a>'
@@ -837,6 +878,116 @@ class SubtitlecatProviderSearchTests(unittest.TestCase):
         # Both precise and loose search URLs must have been called.
         self.assertIn(precise_url, called)
         self.assertIn(loose_url, called)
+
+    def test_default_config_excludes_mt_and_fails_closed_on_unknown_source(self):
+        import json
+
+        manifest = json.loads((PROVIDER_DIR / "provider.json").read_text(encoding="utf-8"))
+        self.assertIs(
+            manifest["config_schema"]["properties"]["include_machine_translated"]["default"],
+            False,
+        )
+
+        search_url = "https://www.subtitlecat.com/index.php?search=Mystery%202024"
+        loose_url = "https://www.subtitlecat.com/index.php?search=Mystery"
+        search_html = (
+            b'<table>'
+            b'<tr><td><a href="subs/10/Mystery_unknown.html">Mystery 2024 Unknown</a></td></tr>'
+            b'<tr><td><a href="subs/11/Mystery_pt.html">Mystery 2024 PT</a> (translated from Portuguese)</td></tr>'
+            b'<tr><td><a href="subs/12/Mystery_en.html">Mystery 2024 EN</a> (translated from English)</td></tr>'
+            b'</table>'
+        )
+        # Unknown source (no -orig.srt, no search-row source) must fail closed as MT.
+        unknown_detail = b'<a id="download_en" href="/subs/10/mystery-en.srt">EN</a>'
+        en_detail = b'<a id="download_en" href="/subs/12/mystery-en.srt">EN</a>English-orig.srt'
+        pt_detail = b'<a id="download_en" href="/subs/11/mystery-en.srt">EN</a>Portuguese-orig.srt'
+        responses = {
+            search_url: search_html,
+            loose_url: b"<html></html>",
+            "https://www.subtitlecat.com/subs/10/Mystery_unknown.html": unknown_detail,
+            "https://www.subtitlecat.com/subs/11/Mystery_pt.html": pt_detail,
+            "https://www.subtitlecat.com/subs/12/Mystery_en.html": en_detail,
+        }
+        provider, called = self._provider_with_stub(responses)
+        # Default config (include_machine_translated omitted -> False):
+        # - Row 11 (Portuguese) detail page MUST NOT be fetched (budget optimization).
+        # - Row 10 (unknown source) fails closed -> excluded.
+        # - Row 12 (English original) is returned with machine_translated=False, ai_translated=False.
+        results = provider.search(
+            video={"kind": "movie", "title": "Mystery", "year": 2024},
+            languages=[{"alpha3": "eng", "alpha2": "en"}],
+            config={},
+        )
+        self.assertEqual([r["id"] for r in results], ["subtitlecat-12-eng"])
+        self.assertIs(results[0]["machine_translated"], False)
+        self.assertIs(results[0]["ai_translated"], False)
+        self.assertNotIn("https://www.subtitlecat.com/subs/11/Mystery_pt.html", called)
+
+        # With include_machine_translated=True, all three return with accurate MT flags.
+        provider2, called2 = self._provider_with_stub(responses)
+        all_results = provider2.search(
+            video={"kind": "movie", "title": "Mystery", "year": 2024},
+            languages=[{"alpha3": "eng", "alpha2": "en"}],
+            config={"include_machine_translated": True},
+        )
+        by_id = {r["id"]: r for r in all_results}
+        self.assertEqual(set(by_id), {"subtitlecat-10-eng", "subtitlecat-11-eng", "subtitlecat-12-eng"})
+        self.assertIs(by_id["subtitlecat-10-eng"]["machine_translated"], True)
+        self.assertIs(by_id["subtitlecat-10-eng"]["ai_translated"], False)
+        self.assertIs(by_id["subtitlecat-11-eng"]["machine_translated"], True)
+        self.assertIs(by_id["subtitlecat-12-eng"]["machine_translated"], False)
+        self.assertIn("https://www.subtitlecat.com/subs/11/Mystery_pt.html", called2)
+
+    def test_regional_tags_distinguish_mt_variants(self):
+        search_url = "https://www.subtitlecat.com/index.php?search=Region%202024"
+        loose_url = "https://www.subtitlecat.com/index.php?search=Region"
+        search_html = (
+            b'<table>'
+            b'<tr><td><a href="subs/20/Region_zh.html">Region 2024</a> (translated from Chinese)</td></tr>'
+            b'<tr><td><a href="subs/21/Region_pt.html">Region 2024</a> (translated from Portuguese)</td></tr>'
+            b'</table>'
+        )
+        zh_detail = (
+            b'<a id="download_zh-CN" href="/subs/20/region-zh-CN.srt">ZH-CN</a>'
+            b'<a id="download_zh-TW" href="/subs/20/region-zh-TW.srt">ZH-TW</a>'
+            b'Region-zh-CN-orig.srt'
+        )
+        pt_detail = (
+            b'<a id="download_pt-BR" href="/subs/21/region-pt-BR.srt">PT-BR</a>'
+            b'<a id="download_pt" href="/subs/21/region-pt.srt">PT</a>'
+            b'Region-pt-BR-orig.srt'
+        )
+        responses = {
+            search_url: search_html,
+            loose_url: b"<html></html>",
+            "https://www.subtitlecat.com/subs/20/Region_zh.html": zh_detail,
+            "https://www.subtitlecat.com/subs/21/Region_pt.html": pt_detail,
+        }
+        provider, _ = self._provider_with_stub(responses)
+        # Asking for zh-TW when original is zh-CN is MT -> excluded when MT off.
+        tw_off = provider.search(
+            video={"kind": "movie", "title": "Region", "year": 2024},
+            languages=[{"alpha3": "zho", "alpha2": "zh", "country_alpha2": "TW"}],
+            config={"include_machine_translated": False},
+        )
+        self.assertEqual(tw_off, [])
+        tw_on = provider.search(
+            video={"kind": "movie", "title": "Region", "year": 2024},
+            languages=[{"alpha3": "zho", "alpha2": "zh", "country_alpha2": "TW"}],
+            config={"include_machine_translated": True},
+        )
+        self.assertEqual(len(tw_on), 1)
+        self.assertIs(tw_on[0]["machine_translated"], True)
+
+        # Asking for pt-BR when original is pt-BR is NOT MT.
+        br_off = provider.search(
+            video={"kind": "movie", "title": "Region", "year": 2024},
+            languages=[{"alpha3": "por", "alpha2": "pt", "country_alpha2": "BR"}],
+            config={"include_machine_translated": False},
+        )
+        self.assertEqual(len(br_off), 1)
+        self.assertIs(br_off[0]["machine_translated"], False)
+        self.assertTrue(br_off[0]["provider_payload"]["subtitle_url"].endswith("region-pt-BR.srt"))
 
 
 class _FakeClock:

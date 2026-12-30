@@ -99,7 +99,14 @@ PROVIDER = _load_provider_module()
 ALPHA3_ORDER = list(PROVIDER._LANGUAGE_CODES)
 
 
-def _config(pairs, timeout_seconds=45, library_only=None, use_hash=None, include_ai_translated=None):
+def _config(
+    pairs,
+    timeout_seconds=45,
+    library_only=None,
+    use_hash=None,
+    include_ai_translated=None,
+    include_machine_translated=None,
+):
     config = {
         "endpoints": " ".join(url for url, _key in pairs),
         "api_keys": " ".join(key for _url, key in pairs),
@@ -111,6 +118,8 @@ def _config(pairs, timeout_seconds=45, library_only=None, use_hash=None, include
         config["use_hash"] = use_hash
     if include_ai_translated is not None:
         config["include_ai_translated"] = include_ai_translated
+    if include_machine_translated is not None:
+        config["include_machine_translated"] = include_machine_translated
     return config
 
 
@@ -1732,6 +1741,20 @@ class CandidateTests(PeerTestCase):
         self.assertTrue(included[f"{_tag(base)}:2"]["ai_translated"])
         self.assertFalse(included[f"{_tag(base)}:1"]["ai_translated"])
 
+    def test_machine_translated_rows_are_dropped_unless_the_setting_includes_them(self):
+        records = [_row(1), _row(2, machine_translated=True)]
+        _server, base = self.serve(lambda record: _envelope(records))
+        default_results = self.search([(base, "key-a")])
+        self.assertEqual([c["id"] for c in default_results], [f"{_tag(base)}:1"])
+        self.assertIs(default_results[0]["machine_translated"], False)
+        included = {
+            candidate["id"]: candidate
+            for candidate in self.search([(base, "key-a")], include_machine_translated=True)
+        }
+        self.assertEqual(set(included), {f"{_tag(base)}:1", f"{_tag(base)}:2"})
+        self.assertIs(included[f"{_tag(base)}:2"]["machine_translated"], True)
+        self.assertIs(included[f"{_tag(base)}:1"]["machine_translated"], False)
+
     def test_episode_matches_come_from_the_series_imdb_and_the_season_and_episode(self):
         _server, base = self.serve(lambda record: _envelope([_episode_row(4)]))
         (candidate,) = self.search([(base, "key-a")], video=EPISODE_VIDEO)
@@ -3197,7 +3220,15 @@ class ManifestTests(PeerTestCase):
         self.assertFalse(schema["additionalProperties"])
         self.assertEqual(
             set(properties),
-            {"endpoints", "api_keys", "library_only", "use_hash", "include_ai_translated", "timeout_seconds"},
+            {
+                "endpoints",
+                "api_keys",
+                "library_only",
+                "use_hash",
+                "include_ai_translated",
+                "include_machine_translated",
+                "timeout_seconds",
+            },
         )
         self.assertEqual(manifest["secret_fields"], ["api_keys"])
         self.assertTrue(properties["api_keys"]["secret"])
@@ -3206,6 +3237,7 @@ class ManifestTests(PeerTestCase):
         self.assertIs(properties["library_only"]["default"], True)
         self.assertIs(properties["use_hash"]["default"], True)
         self.assertIs(properties["include_ai_translated"]["default"], False)
+        self.assertIs(properties["include_machine_translated"]["default"], False)
         timeout = properties["timeout_seconds"]
         self.assertEqual(
             (timeout["type"], timeout["default"], timeout["minimum"], timeout["maximum"]),
