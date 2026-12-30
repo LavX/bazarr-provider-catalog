@@ -1,0 +1,124 @@
+[
+  {
+    "id": "1955024019",
+    "url": "https://sub.wyzie.io/c/198e0c4d/id/1955024019?format=srt&encoding=UTF-8&tok=REDACTED_TOKEN_1&lang=en",
+    "flagUrl": "https://flagsapi.com/US/flat/24.png",
+    "format": "srt",
+    "encoding": "UTF-8",
+    "display": "English",
+    "language": "en",
+    "media": "The Martian",
+    "isHearingImpaired": false,
+    "source": "charlie",
+    "release": "The.Martian.2015.1080p.WEB-DL.x264-NTb",
+    "releases": [
+      "The.Martian.2015.1080p.WEB-DL.x264-NTb"
+    ],
+    "fileName": "the.martian.2015.1080p.web-dl.x264-ntb.srt",
+    "downloadCount": 48213,
+    "origin": "WEB-DL",
+    "matchedRelease": "The.Martian.2015.1080p.WEB-DL.x264-NTb",
+    "ai": false,
+    "machine": false,
+    "match": {
+      "score": 100,
+      "reasons": [
+        "hash",
+        "group",
+        "source",
+        "resolution",
+        "codec"
+      ]
+    },
+    "rank": {
+      "score": 96,
+      "reasons": [
+        "hash"
+      ]
+    }
+  },
+  {
+    "id": "1955024020",
+    "url": "https://sub.wyzie.io/c/198e0c4d/id/1955024020?format=srt&encoding=UTF-8&tok=REDACTED_TOKEN_2&lang=en",
+    "flagUrl": "https://flagsapi.com/US/flat/24.png",
+    "format": "srt",
+    "encoding": "UTF-8",
+    "display": "English",
+    "language": "en",
+    "media": "The Martian",
+    "isHearingImpaired": true,
+    "source": "charlie",
+    "release": "The.Martian.2015.1080p.BluRay.x264-SPARKS",
+    "releases": [
+      "The.Martian.2015.1080p.BluRay.x264-SPARKS"
+    ],
+    "fileName": "the.martian.2015.1080p.bluray.x264-sparks.hi.srt",
+    "downloadCount": 9102,
+    "origin": "BLURAY",
+    "ai": false,
+    "machine": false,
+    "match": {
+      "score": 82,
+      "reasons": [
+        "resolution",
+        "codec"
+      ]
+    },
+    "rank": {
+      "score": 80,
+      "reasons": [
+        "sdh"
+      ]
+    }
+  },
+  {
+    "id": "1955024021",
+    "url": "https://sub.wyzie.io/c/198e0c4d/id/1955024021?format=srt&encoding=UTF-8&tok=REDACTED_TOKEN_3&lang=pt-BR",
+    "flagUrl": "https://flagsapi.com/BR/flat/24.png",
+    "format": "srt",
+    "encoding": "UTF-8",
+    "display": "Portuguese (Brazil)",
+    "language": "pt-BR",
+    "media": "The Martian",
+    "isHearingImpaired": false,
+    "source": "papa",
+    "release": "The.Martian.2015.1080p.WEB-DL",
+    "releases": [
+      "The.Martian.2015.1080p.WEB-DL"
+    ],
+    "fileName": "the.martian.2015.1080p.web-dl.pt-br.srt",
+    "downloadCount": 1400,
+    "origin": "WEB-DL",
+    "ai": false,
+    "machine": false,
+    "rank": {
+      "score": 88,
+      "reasons": []
+    }
+  },
+  {
+    "id": "1955024022",
+    "url": "https://sub.wyzie.io/c/198e0c4d/id/1955024022?format=ass&encoding=UTF-8&tok=REDACTED_TOKEN_4&lang=zh-TW",
+    "flagUrl": "https://flagsapi.com/TW/flat/24.png",
+    "format": "ass",
+    "encoding": "UTF-8",
+    "display": "Chinese (Traditional)",
+    "language": "zh-TW",
+    "media": "The Martian",
+    "isHearingImpaired": false,
+    "source": "zulu",
+    "release": "The.Martian.2015.1080p.BluRay",
+    "releases": [
+      "The.Martian.2015.1080p.BluRay"
+    ],
+    "fileName": "the.martian.2015.zh-tw.ass",
+    "downloadCount": 320,
+    "origin": "BLURAY",
+    "ai": false,
+    "machine": false,
+    "rank": {
+      "score": 85,
+      "reasons": []
+    }
+  }
+]

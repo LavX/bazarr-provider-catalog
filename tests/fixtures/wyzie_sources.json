@@ -1,0 +1,141 @@
+{
+  "sources": [
+    "charlie",
+    "foxtrot",
+    "india",
+    "juliet",
+    "mike",
+    "oscar",
+    "papa",
+    "quebec",
+    "romeo",
+    "xray",
+    "zulu",
+    "tango",
+    "victor",
+    "delta",
+    "echo"
+  ],
+  "free": [
+    "charlie",
+    "oscar",
+    "quebec",
+    "xray"
+  ],
+  "paid": [
+    "foxtrot",
+    "india",
+    "juliet",
+    "mike",
+    "papa",
+    "romeo",
+    "zulu",
+    "tango",
+    "victor",
+    "delta",
+    "echo"
+  ],
+  "tiered": [
+    {
+      "key": "charlie",
+      "name": "charlie",
+      "tier": "free",
+      "tags": []
+    },
+    {
+      "key": "foxtrot",
+      "name": "foxtrot",
+      "tier": "paid",
+      "tags": [
+        "anime"
+      ]
+    },
+    {
+      "key": "india",
+      "name": "india",
+      "tier": "paid",
+      "tags": []
+    },
+    {
+      "key": "juliet",
+      "name": "juliet",
+      "tier": "paid",
+      "tags": [
+        "anime"
+      ]
+    },
+    {
+      "key": "mike",
+      "name": "mike",
+      "tier": "paid",
+      "tags": [
+        "anime"
+      ]
+    },
+    {
+      "key": "oscar",
+      "name": "oscar",
+      "tier": "free",
+      "tags": []
+    },
+    {
+      "key": "papa",
+      "name": "papa",
+      "tier": "paid",
+      "tags": []
+    },
+    {
+      "key": "quebec",
+      "name": "quebec",
+      "tier": "free",
+      "tags": []
+    },
+    {
+      "key": "romeo",
+      "name": "romeo",
+      "tier": "paid",
+      "tags": [
+        "anime"
+      ]
+    },
+    {
+      "key": "xray",
+      "name": "xray",
+      "tier": "free",
+      "tags": []
+    },
+    {
+      "key": "zulu",
+      "name": "zulu",
+      "tier": "paid",
+      "tags": [
+        "anime"
+      ]
+    },
+    {
+      "key": "tango",
+      "name": "tango",
+      "tier": "paid",
+      "tags": []
+    },
+    {
+      "key": "victor",
+      "name": "victor",
+      "tier": "paid",
+      "tags": []
+    },
+    {
+      "key": "delta",
+      "name": "delta",
+      "tier": "paid",
+      "tags": []
+    },
+    {
+      "key": "echo",
+      "name": "echo",
+      "tier": "paid",
+      "tags": []
+    }
+  ],
+  "allFree": false
+}
