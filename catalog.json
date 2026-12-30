@@ -6336,7 +6336,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "91a192090896ff0dd02181aa9c549304089c855f866703fc78f9c33d9c79e09e",
+        "bundle_sha256": "390261b33180800eaa2bd5df53b1f963df491e1deb1bae540fbd94c4ff53fc2e",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -6344,6 +6344,20 @@
               "default": "",
               "description": "Optional mirror base URL (defaults to https://subhd.tv).",
               "title": "Base URL",
+              "type": "string"
+            },
+            "flaresolverr_timeout_ms": {
+              "default": 30000,
+              "description": "Maximum time the solver may spend on the Turnstile check.",
+              "maximum": 60000,
+              "minimum": 5000,
+              "title": "FlareSolverr timeout (ms)",
+              "type": "integer"
+            },
+            "flaresolverr_url": {
+              "default": "",
+              "description": "Address (/v1) of the solver for the Turnstile check SubHD asks for before a download. It must support the turnstile.solve command, as the Cloudflare Bypass plugin does. FlareSolverr does not.",
+              "title": "FlareSolverr URL",
               "type": "string"
             },
             "request_delay_ms": {
@@ -6372,8 +6386,9 @@
         "entry_class": "SubHDProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "23062510d747eb89d57ac4155fffb3099aaff284c4ef8b6354a210f18a594b8b"
+          "provider.py": "4152ae7430b23e706c8106de6e3068c27df569fc1e894fa7abdbcec98710ad0d"
         },
+        "flaresolverr": true,
         "languages": [
           "zho",
           "zho-CN",
@@ -6410,7 +6425,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.11"
+        "version": "0.1.12"
       }
     },
     {

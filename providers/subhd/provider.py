@@ -3,6 +3,7 @@
 import base64 as _base64
 import hashlib as _hashlib
 import html
+import http.client
 import io
 import json
 import logging
@@ -31,13 +32,29 @@ MAX_FALLBACK_TITLE_SEARCHES = 5
 MAX_GET_BYTES = 16 * 1024 * 1024
 MAX_POST_BYTES = 2 * 1024 * 1024
 MAX_ERROR_BYTES = 64 * 1024
+DEFAULT_SOLVER_TIMEOUT_MS = 30000
+MIN_SOLVER_TIMEOUT_MS = 5000
+MAX_SOLVER_TIMEOUT_MS = 60000
+SOLVER_GRACE_SECONDS = 10
 SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".vtt", ".sub")
 _SUBTITLE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_TURNSTILE_CONFIG_RE = re.compile(r"\bturnstileConfig\s*=\s*(?=\{)")
 _FORCED_MEMBER_RE = re.compile(r"(?:^|[.\s_\-\[(])forced(?:$|[.\s_\-\])])", re.IGNORECASE)
 
 
 class ServiceUnavailable(RuntimeError):
     """Raised when SubHD gates downloads behind a Turnstile challenge."""
+
+
+class DownloadLimitExceeded(RuntimeError):
+    """Raised when SubHD gives no more files today. The host backs off on this class name."""
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """The solver's address is the user's own, so nothing it answers may send the request elsewhere."""
+
+    def redirect_request(self, *_args):
+        return None
 
 
 def _validate_http_url(url):
@@ -486,22 +503,46 @@ def parse_temp_page_sid(html_bytes, temp_url):
     return urllib.parse.urlparse(temp_url).path.rstrip("/").rsplit("/", 1)[-1]
 
 
-def _turnstile_message(body):
+def parse_turnstile_sitekey(html_bytes):
+    """The sitekey of the Turnstile check the temp page asks for, or None when it asks for none."""
+    page = _decode(html_bytes or b"")
+    match = _TURNSTILE_CONFIG_RE.search(page)
+    if not match:
+        return None
+    try:
+        config, _end = json.JSONDecoder().raw_decode(page, match.end())
+    except json.JSONDecodeError:
+        return None
+    sitekey = config.get("siteKey")
+    return sitekey if config.get("required") is True and isinstance(sitekey, str) and sitekey else None
+
+
+def _raise_if_gated(body):
+    """Raise when SubHD refuses the caller and not the subtitle. Any other answer is left to the parsers."""
     try:
         data = json.loads(_decode(body))
     except (json.JSONDecodeError, TypeError, ValueError):
-        return None
-    if isinstance(data, dict) and data.get("turnstileRequired") is True:
-        return str(data.get("msg") or "Cloudflare Turnstile verification required")
-    return None
-
-
-def parse_download_response(body):
-    data = _parse_json_response(body, "download")
+        return
+    if not isinstance(data, dict):
+        return
+    if data.get("dailyLimitReached") is True:
+        raise DownloadLimitExceeded(f"subhd daily download limit reached: {data.get('msg') or 'try again tomorrow'}")
     if data.get("turnstileRequired") is True:
         raise ServiceUnavailable(
             f"subhd download blocked by Turnstile challenge: {data.get('msg') or 'verification required'}"
         )
+
+
+def _solver_failure(reason):
+    return ServiceUnavailable(
+        f"subhd download blocked by Turnstile challenge: {reason}. "
+        "It needs a solver with the turnstile.solve command, such as the Cloudflare Bypass plugin."
+    )
+
+
+def parse_download_response(body):
+    _raise_if_gated(body)
+    data = _parse_json_response(body, "download")
     # pass=false is a refusal (rate limit or spent temp page) with a plain-text msg.
     # The temp page is single-use, so retrying the same sid cannot succeed.
     if data.get("success") is not True or data.get("pass") is False:
@@ -735,17 +776,13 @@ class SubHDProvider:
         except urllib.error.HTTPError as exc:
             err_body = b""
             try:
-                if exc.code == 403:
+                if exc.code in (403, 429):
                     err_body = exc.read(MAX_ERROR_BYTES)
             except Exception:
                 err_body = b""
             finally:
                 exc.close()
-            turnstile_msg = _turnstile_message(err_body)
-            if turnstile_msg is not None:
-                raise ServiceUnavailable(
-                    f"subhd download blocked by Turnstile challenge: {turnstile_msg}"
-                ) from exc
+            _raise_if_gated(err_body)
             raise
         if len(body) > MAX_POST_BYTES:
             raise ValueError(f"subhd API response exceeded {MAX_POST_BYTES} bytes")
@@ -931,6 +968,48 @@ class SubHDProvider:
             "provider_payload": provider_payload,
         }
 
+    @staticmethod
+    def _solve_turnstile(page_url, sitekey, config):
+        endpoint = str((config or {}).get("flaresolverr_url") or "").strip()
+        if not endpoint:
+            raise _solver_failure("no solver is set up")
+        _validate_http_url(endpoint)
+        timeout_ms = _safe_int((config or {}).get("flaresolverr_timeout_ms")) or DEFAULT_SOLVER_TIMEOUT_MS
+        timeout_ms = min(max(timeout_ms, MIN_SOLVER_TIMEOUT_MS), MAX_SOLVER_TIMEOUT_MS)
+        payload = {
+            "cmd": "turnstile.solve",
+            "url": page_url,
+            "sitekey": sitekey,
+            "action": "download",
+            "maxTimeout": timeout_ms,
+        }
+        request = urllib.request.Request(
+            endpoint, data=json.dumps(payload).encode("utf-8"), headers={"Content-Type": "application/json"}
+        )
+        failed = None
+        try:
+            with urllib.request.build_opener(_NoRedirect()).open(
+                request, timeout=timeout_ms / 1000 + SOLVER_GRACE_SECONDS
+            ) as response:
+                body = response.read(MAX_POST_BYTES)
+        except urllib.error.HTTPError as exc:
+            with exc:
+                body = exc.read(MAX_ERROR_BYTES)
+            failed = f"the solver failed with HTTP {exc.code}"
+        except (OSError, http.client.HTTPException) as exc:
+            raise _solver_failure(f"the solver could not be reached ({type(exc).__name__})") from exc
+        try:
+            answer = json.loads(_decode(body))
+        except json.JSONDecodeError:
+            answer = None
+        answer = answer if isinstance(answer, dict) else {}
+        solution = answer.get("solution")
+        token = solution.get("turnstile_token") if isinstance(solution, dict) else None
+        if not failed and answer.get("status") == "ok" and isinstance(token, str) and token:
+            return token
+        reason = failed or "the solver returned no token"
+        raise _solver_failure(f"{reason}: {answer['message']}" if answer.get("message") else reason)
+
     def download(self, provider_payload, language, config):
         base_url = _resolve_base_url(config)
         payload = provider_payload or {}
@@ -950,23 +1029,24 @@ class SubHDProvider:
             self._http_post_json(prepare_url, {"sid": subtitle_id}, referer=detail_url),
             base_url=base_url,
         )
-        temp_sid = parse_temp_page_sid(self._http_get(temp_url, referer=detail_url), temp_url)
+        temp_page = self._http_get(temp_url, referer=detail_url)
+        down_payload = {"sid": parse_temp_page_sid(temp_page, temp_url)}
+        sitekey = parse_turnstile_sitekey(temp_page)
+        if sitekey:
+            down_payload["turnstileToken"] = self._solve_turnstile(temp_url, sitekey, config)
+            down_payload["timeZone"] = "UTC"
         try:
-            down_body = self._http_post_json(down_url, {"sid": temp_sid}, referer=temp_url)
+            down_body = self._http_post_json(down_url, down_payload, referer=temp_url)
         except urllib.error.HTTPError as exc:
             err_body = b""
             try:
-                if exc.code == 403:
+                if exc.code in (403, 429):
                     err_body = exc.read(MAX_ERROR_BYTES)
             except Exception:
                 err_body = b""
             finally:
                 exc.close()
-            turnstile_msg = _turnstile_message(err_body)
-            if turnstile_msg is not None:
-                raise ServiceUnavailable(
-                    f"subhd download blocked by Turnstile challenge: {turnstile_msg}"
-                ) from exc
+            _raise_if_gated(err_body)
             raise
         final_url = parse_download_response(down_body)
         body = self._http_get(final_url, referer=temp_url)
