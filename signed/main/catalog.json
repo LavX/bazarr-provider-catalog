@@ -1,8 +1,8 @@
 {
   "channel": "main",
-  "expires": "2027-03-30T13:59:36Z",
+  "expires": "2027-03-30T23:21:40Z",
   "name": "Bazarr Provider Catalog",
-  "not_before": "2026-12-30T13:59:36Z",
+  "not_before": "2026-12-30T23:21:40Z",
   "plugins": [],
   "providers": [
     {
@@ -9982,7 +9982,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "608073d8b763e1ce56f480c720dbb44d41a0ae730cf69e8fdebe2a12d2886bfe",
+        "bundle_sha256": "2f65c3355253b51e7acb0a20da3f7199c4a3ed52aa3db684a5e7d1d101e88870",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -10041,7 +10041,7 @@
         "entry_class": "WhisperAIProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "c36fd0698b3b64ebd759757bccdbb48ff25c264148b634e32618a1d56a3641f3"
+          "provider.py": "c992ac60fb39ec0285d8b7e7294865dc654a0921be7111ab6b854dcd942a3286"
         },
         "languages": [
           "afr",
@@ -10161,7 +10161,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.5"
+        "version": "0.1.6"
       }
     },
     {
@@ -11711,6 +11711,6 @@
     }
   ],
   "schema_version": 2,
-  "signed_version": 1798639176,
-  "source_commit": "8ff5d97933a7a5beb751d2af26f0e87a4c5a3b26"
+  "signed_version": 1798672900,
+  "source_commit": "eae96094c77b1da8f0bf1e6a8410c4c0ee5e372b"
 }
