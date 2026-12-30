@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "608073d8b763e1ce56f480c720dbb44d41a0ae730cf69e8fdebe2a12d2886bfe",
+  "bundle_sha256": "2f65c3355253b51e7acb0a20da3f7199c4a3ed52aa3db684a5e7d1d101e88870",
   "config_schema": {
     "additionalProperties": false,
     "properties": {
@@ -59,7 +59,7 @@
   "entry_class": "WhisperAIProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "c36fd0698b3b64ebd759757bccdbb48ff25c264148b634e32618a1d56a3641f3"
+    "provider.py": "c992ac60fb39ec0285d8b7e7294865dc654a0921be7111ab6b854dcd942a3286"
   },
   "languages": [
     "afr",
@@ -179,5 +179,5 @@
     "movie",
     "episode"
   ],
-  "version": "0.1.5"
+  "version": "0.1.6"
 }

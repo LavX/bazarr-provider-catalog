@@ -1,8 +1,8 @@
 {
   "channel": "beta",
-  "expires": "2027-03-30T13:25:56Z",
+  "expires": "2027-03-30T19:16:29Z",
   "name": "Bazarr Provider Catalog",
-  "not_before": "2026-12-30T13:25:56Z",
+  "not_before": "2026-12-30T19:16:29Z",
   "plugins": [],
   "providers": [
     {
@@ -8460,7 +8460,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "89d23ee6a6209422c3f5c6bc645b4a8738a03b869c782999f7391c89616c2905",
+        "bundle_sha256": "a5d316e123a330ce7e885cf2f41ef24e4d4746597fc1b330f4ea3f1b09d6277f",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -8490,7 +8490,7 @@
         "entry_class": "Subtitles4FreeProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "9ce37da87773c7a118182c13def6a2ff4df3f28ef0e943f05a52399fe1e6a004"
+          "provider.py": "76618bb554ca9d13e3332f03390b60e14ac12bf7c9628d494c88a7b47a87c3f4"
         },
         "languages": [
           "abk",
@@ -8588,7 +8588,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.0"
+        "version": "0.1.1"
       }
     },
     {
@@ -9982,7 +9982,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "608073d8b763e1ce56f480c720dbb44d41a0ae730cf69e8fdebe2a12d2886bfe",
+        "bundle_sha256": "2f65c3355253b51e7acb0a20da3f7199c4a3ed52aa3db684a5e7d1d101e88870",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -10041,7 +10041,7 @@
         "entry_class": "WhisperAIProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "c36fd0698b3b64ebd759757bccdbb48ff25c264148b634e32618a1d56a3641f3"
+          "provider.py": "c992ac60fb39ec0285d8b7e7294865dc654a0921be7111ab6b854dcd942a3286"
         },
         "languages": [
           "afr",
@@ -10161,7 +10161,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.5"
+        "version": "0.1.6"
       }
     },
     {
@@ -11711,6 +11711,6 @@
     }
   ],
   "schema_version": 2,
-  "signed_version": 1798637156,
-  "source_commit": "338c068334b7fa24174c7027689841b24c35e93a"
+  "signed_version": 1798658189,
+  "source_commit": "84b33ca93e71233b8bdd89152c4d3a51b3ff3455"
 }

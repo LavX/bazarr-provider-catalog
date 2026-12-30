@@ -500,5 +500,252 @@ class WhisperAIDetectSecondsAndCacheTests(unittest.TestCase):
             self.assertNotIn(url, self.mod._DETECTION_CACHE)
 
 
+class WhisperAIStreamingTests(unittest.TestCase):
+    def setUp(self):
+        self.mod = _load_provider_module()
+
+    def test_provider_defaults_to_extract_audio_to_file(self):
+        provider = self.mod.WhisperAIProvider()
+        self.assertIs(provider.audio_runner, self.mod.extract_audio_to_file)
+
+    def test_extract_audio_to_file_streams_ffmpeg_stdout_to_temp_file(self):
+        captured = {}
+        payload = b"pcm-sample-" * 1024
+
+        def run(command, **kwargs):
+            captured["command"] = command
+            captured["stdout"] = kwargs["stdout"]
+            kwargs["stdout"].write(payload)
+            kwargs["stdout"].flush()
+            return mock.Mock(returncode=0, stderr=b"")
+
+        with mock.patch.object(self.mod.subprocess, "run", side_effect=run):
+            tmp_file = self.mod.extract_audio_to_file(
+                "/media/movie.mkv",
+                "/usr/bin/ffmpeg",
+                max_duration_seconds=45,
+            )
+        try:
+            self.assertIsNot(captured["stdout"], self.mod.subprocess.PIPE)
+            self.assertEqual(captured["command"][:5], ["/usr/bin/ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin"])
+            self.assertIn("-vn", captured["command"])
+            self.assertIn("-sn", captured["command"])
+            self.assertIn("-dn", captured["command"])
+            self.assertEqual(captured["command"][captured["command"].index("-t") + 1], "45")
+            self.assertEqual(tmp_file.tell(), 0)
+            self.assertEqual(tmp_file.read(), payload)
+        finally:
+            tmp_file.close()
+
+    def test_extract_audio_to_file_closes_temp_file_on_error_and_timeout(self):
+        created = []
+        real_temp = self.mod.tempfile.TemporaryFile
+
+        def tracked_temp(*args, **kwargs):
+            handle = real_temp(*args, **kwargs)
+            created.append(handle)
+            return handle
+
+        with (
+            mock.patch.object(self.mod.tempfile, "TemporaryFile", side_effect=tracked_temp),
+            mock.patch.object(
+                self.mod.subprocess,
+                "run",
+                return_value=mock.Mock(returncode=1, stderr=b"boom"),
+            ),
+        ):
+            with self.assertRaises(self.mod.WhisperAIError):
+                self.mod.extract_audio_to_file("/media/movie.mkv", "/usr/bin/ffmpeg")
+        self.assertEqual(len(created), 1)
+        self.assertTrue(created[0].closed)
+
+        with (
+            mock.patch.object(self.mod.tempfile, "TemporaryFile", side_effect=tracked_temp),
+            mock.patch.object(
+                self.mod.subprocess,
+                "run",
+                side_effect=self.mod.subprocess.TimeoutExpired(["ffmpeg"], 5),
+            ),
+        ):
+            with self.assertRaises(self.mod.subprocess.TimeoutExpired):
+                self.mod.extract_audio_to_file("/media/movie.mkv", "/usr/bin/ffmpeg", timeout_seconds=5)
+        self.assertEqual(len(created), 2)
+        self.assertTrue(created[1].closed)
+
+    def test_http_client_streams_file_like_audio_with_exact_content_length_and_rewind(self):
+        import io
+
+        client = self.mod.WhisperHttpClient(CONFIG)
+        raw_audio = b"0123456789abcdef" * 9000  # > 2 * 64 KiB
+        stream = io.BytesIO(raw_audio)
+
+        with mock.patch.object(
+            client._opener,
+            "open",
+            return_value=FakeUrlopenResponse(),
+        ) as opener_open:
+            client.post_multipart(
+                "/asr",
+                {"task": "transcribe", "language": "en", "output": "srt", "encode": "false"},
+                {"audio_file": ("audio.raw", stream, self.mod.PCM_MIME_TYPE)},
+                timeout=30,
+            )
+
+        request = opener_open.call_args.args[0]
+        self.assertIsInstance(request.data, self.mod._MultipartStream)
+        chunks_first = list(request.data)
+        chunks_second = list(request.data)
+        self.assertEqual(chunks_first, chunks_second)
+        assembled = b"".join(chunks_first)
+        self.assertEqual(int(request.get_header("Content-length")), len(assembled))
+        self.assertIn(raw_audio, assembled)
+        self.assertGreater(len(chunks_first), 3)
+
+    def test_http_client_streams_temp_file_over_real_local_http_server(self):
+        import http.server
+        import tempfile
+        import threading
+
+        received = {}
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                received["path"] = self.path
+                received["content_length"] = length
+                received["transfer_encoding"] = self.headers.get("Transfer-Encoding")
+                received["content_type"] = self.headers.get("Content-Type")
+                received["body"] = self.rfile.read(length)
+                reply = b"1\n00:00:00,000 --> 00:00:01,000\nStreamed\n"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.send_header("Content-Length", str(len(reply)))
+                self.end_headers()
+                self.wfile.write(reply)
+
+            def log_message(self, format, *args):
+                return
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        raw_audio = bytes(range(256)) * 1024  # 256 KiB (4 chunks)
+        try:
+            with tempfile.TemporaryFile(prefix="whisperai-test-", suffix=".raw") as tmp_file:
+                tmp_file.write(raw_audio)
+                tmp_file.seek(0)
+                client = self.mod.WhisperHttpClient(
+                    {**CONFIG, "endpoint": f"http://127.0.0.1:{port}"}
+                )
+                body, _ctype = client.post_multipart(
+                    "/asr",
+                    {"task": "transcribe", "language": "en", "output": "srt", "encode": "false"},
+                    {"audio_file": ("audio.raw", tmp_file, self.mod.PCM_MIME_TYPE)},
+                    timeout=10,
+                )
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+
+        self.assertIn(b"Streamed", body)
+        self.assertIsNone(received["transfer_encoding"])
+        self.assertEqual(received["content_length"], len(received["body"]))
+        self.assertIn(raw_audio, received["body"])
+        self.assertIn(b'name="audio_file"; filename="audio.raw"', received["body"])
+
+    def test_multipart_stream_handles_unseekable_and_truncated_streams(self):
+        import io
+
+        class Unseekable:
+            def __init__(self, data):
+                self._data = data
+
+            def read(self, size=-1):
+                return self._data
+
+        body, _ctype, length = self.mod._prepare_multipart_body(
+            {},
+            {"audio_file": ("audio.raw", Unseekable(b"abc"), self.mod.PCM_MIME_TYPE)},
+        )
+        self.assertIsInstance(body, bytes)
+        self.assertEqual(length, len(body))
+        self.assertIn(b"abc", body)
+
+        stream = io.BytesIO(b"1234567890")
+        multipart_stream, _ctype, _length = self.mod._prepare_multipart_body(
+            {},
+            {"audio_file": ("audio.raw", stream, self.mod.PCM_MIME_TYPE)},
+        )
+        stream.truncate(4)
+        with self.assertRaises(self.mod.WhisperAIError):
+            list(multipart_stream)
+
+    def test_download_and_detect_language_close_file_like_audio_on_success_and_error(self):
+        import io
+
+        class TrackedStream(io.BytesIO):
+            def __init__(self, data):
+                super().__init__(data)
+                self.was_closed = False
+
+            def close(self):
+                self.was_closed = True
+                super().close()
+
+        # Download success closes stream
+        s_ok = TrackedStream(b"pcm-download")
+        provider = self.mod.WhisperAIProvider(
+            audio_runner=FakeAudioRunner(s_ok),
+            http_client_factory=lambda cfg: FakeHttpClient(),
+        )
+        payload = {
+            "provider": "whisperai",
+            "schema": 1,
+            "path": "/media/Example.Movie.2024.mkv",
+            "task": "transcribe",
+            "input_language": "eng",
+            "output_language": "eng",
+        }
+        provider.download(payload, {"alpha3": "eng"}, CONFIG)
+        self.assertTrue(s_ok.was_closed)
+
+        # Download HTTP failure still closes stream
+        s_err = TrackedStream(b"pcm-download-err")
+        failing_http = FakeHttpClient()
+        failing_http.post_multipart = mock.Mock(side_effect=RuntimeError("network down"))
+        provider_err = self.mod.WhisperAIProvider(
+            audio_runner=FakeAudioRunner(s_err),
+            http_client_factory=lambda cfg: failing_http,
+        )
+        with self.assertRaises(RuntimeError):
+            provider_err.download(payload, {"alpha3": "eng"}, CONFIG)
+        self.assertTrue(s_err.was_closed)
+
+        # Language detection closes stream on both success and failure
+        s_det_ok = TrackedStream(b"pcm-detect")
+        provider_det = self.mod.WhisperAIProvider(
+            audio_runner=FakeAudioRunner(s_det_ok),
+            http_client_factory=lambda cfg: FakeHttpClient({"language_code": "en"}),
+            path_exists=lambda p: True,
+        )
+        self.assertEqual(
+            len(provider_det.search({**VIDEO, "audio_languages": []}, [{"alpha3": "eng"}], CONFIG)),
+            1,
+        )
+        self.assertTrue(s_det_ok.was_closed)
+
+        s_det_err = TrackedStream(b"pcm-detect-err")
+        provider_det_err = self.mod.WhisperAIProvider(
+            audio_runner=FakeAudioRunner(s_det_err),
+            http_client_factory=lambda cfg: failing_http,
+            path_exists=lambda p: True,
+        )
+        with self.assertRaises(RuntimeError):
+            provider_det_err.search({**VIDEO, "audio_languages": []}, [{"alpha3": "eng"}], CONFIG)
+        self.assertTrue(s_det_err.was_closed)
+
+
 if __name__ == "__main__":
     unittest.main()
