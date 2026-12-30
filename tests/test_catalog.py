@@ -245,6 +245,55 @@ class SdkCliTests(unittest.TestCase):
 
         self.assertEqual(generated, checked_in)
 
+    def test_readme_provider_table_matches_the_manifests(self):
+        from sdk import cli as sdk_cli
+
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        expected = sdk_cli.sync_readme_table(readme, sdk_cli.build_catalog(ROOT))
+
+        self.assertTrue(readme == expected, "README.md is stale, run: python3 -B -m sdk build-catalog")
+
+    def test_sync_readme_table_updates_adds_and_removes_rows(self):
+        from sdk import cli as sdk_cli
+
+        def entry(folder, provider_id, version, description="From the manifest."):
+            return {"manifest": {"provider_id": provider_id, "version": version, "description": description,
+                                 "source": {"path": f"providers/{folder}"}}}
+
+        head = "# Title\n\n| Provider | Version | Notes |\n| --- | --- | --- |\n"
+        tail = "\nText after.\n\n| Other | Table |\n| --- | --- |\n"
+        readme = (
+            head
+            + "| [`smokehub`](providers/smoke/) | 0.1.0 | Notes with a [link](https://a.example) \\| pipe. |\n"
+            + "| [`gone`](providers/gone/) | 0.1.0 | Removed provider. |\n"
+            + "| [`alpha`](providers/alpha/) | 1.0.0 | Alpha. |\n"
+            + tail
+        )
+        catalog = {"providers": [
+            entry("alpha", "alpha", "1.0.0"),
+            entry("beta", "beta", "0.1.0", "Movies | shows.\nTwo lines."),
+            entry("smoke", "smokehub", "0.2.0"),
+        ]}
+        expected = (
+            head
+            + "| [`alpha`](providers/alpha/) | 1.0.0 | Alpha. |\n"
+            + "| [`beta`](providers/beta/) | 0.1.0 | Movies \\| shows. Two lines. |\n"
+            + "| [`smokehub`](providers/smoke/) | 0.2.0 | Notes with a [link](https://a.example) \\| pipe. |\n"
+            + tail
+        )
+
+        self.assertEqual(sdk_cli.sync_readme_table(readme, catalog), expected)
+        self.assertEqual(sdk_cli.sync_readme_table(expected, catalog), expected)
+
+    def test_sync_readme_table_refuses_a_table_it_cannot_read(self):
+        from sdk import cli as sdk_cli
+
+        header = "| Provider | Version | Notes |\n| --- | --- | --- |\n"
+        row = "| [`a`](providers/a/) | 1.0.0 | A. |\n"
+        for readme in ("# No table\n", header + "| a | 1.0.0 | A. |\n", header + row + row):
+            with self.subTest(readme=readme), self.assertRaises(sdk_cli.CatalogError):
+                sdk_cli.sync_readme_table(readme, {"providers": []})
+
     @unittest.skipUnless(importlib.util.find_spec("humanfriendly"), "requires smokehub provider dependencies")
     def test_smoke_test_runs_worker_shape_contract(self):
         result = self.run_cli("smoke-test")
