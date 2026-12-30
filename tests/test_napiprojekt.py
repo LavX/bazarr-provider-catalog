@@ -846,6 +846,86 @@ class NapiProjektHardeningTests(unittest.TestCase):
                     config={"flaresolverr_url": "http://127.0.0.1:8191/v1"},
                 )
 
+    def test_author_translation_flags_classify_mt_ai_and_leave_brak_unflagged(self):
+        classify = self.mod._author_translation_flags
+        for author in ("automat", "Robot", "Tłumaczenie maszynowe", "DeepL", "Google Translate"):
+            with self.subTest(mt_author=author):
+                self.assertEqual(classify(author), (True, False))
+        for author in ("ChatGPT", "AI", "SI", "GPT-4", "OpenAI", "Tłumaczenie AI"):
+            with self.subTest(ai_author=author):
+                self.assertEqual(classify(author), (False, True))
+        for author in ("brak", "", "Jan Kowalski", "Kasia", "Szymon"):
+            with self.subTest(human_or_unknown=author):
+                self.assertEqual(classify(author), (False, False))
+
+        provider = self.mod.NapiProjektProvider()
+        search_html = (
+            b'<div class="greyBoxCatcher">'
+            b'<a href="https://www.imdb.com/title/tt0133093/">IMDb</a>'
+            b'<a class="movieTitleCat" href="napisy-matrix">The Matrix (1999)</a>'
+            b'</div>'
+        )
+        rows_html = (
+            b'<table>'
+            b'<tr title="<b>Autor:</b> automat"><a class="tableA" href="napiprojekt:11111111111111111111111111111111">x</a>'
+            b'<p>a</p><p>10 KB</p><p>c</p><p>1:00</p><p>automat</p><p>2025</p></tr>'
+            b'<tr title="<b>Autor:</b> ChatGPT"><a class="tableA" href="napiprojekt:22222222222222222222222222222222">x</a>'
+            b'<p>a</p><p>10 KB</p><p>c</p><p>1:00</p><p>ChatGPT</p><p>2025</p></tr>'
+            b'<tr title="<b>Autor:</b> brak"><a class="tableA" href="napiprojekt:33333333333333333333333333333333">x</a>'
+            b'<p>a</p><p>10 KB</p><p>c</p><p>1:00</p><p>brak</p><p>2025</p></tr>'
+            b'</table>'
+        )
+        provider._http_post = lambda *a, **k: search_html
+        provider._http_get = lambda *a, **k: rows_html
+        results = provider.search(
+            {"kind": "movie", "title": "The Matrix", "year": 1999, "imdb_id": "tt0133093"},
+            [{"alpha3": "pol", "alpha2": "pl"}],
+            {},
+        )
+        by_hash = {r["provider_payload"]["hash"]: r for r in results}
+        self.assertIs(by_hash["11111111111111111111111111111111"]["machine_translated"], True)
+        self.assertIs(by_hash["11111111111111111111111111111111"]["ai_translated"], False)
+        self.assertIs(by_hash["22222222222222222222222222222222"]["machine_translated"], False)
+        self.assertIs(by_hash["22222222222222222222222222222222"]["ai_translated"], True)
+        self.assertIs(by_hash["33333333333333333333333333333333"]["machine_translated"], False)
+        self.assertIs(by_hash["33333333333333333333333333333333"]["ai_translated"], False)
+
+    def test_dedupe_merges_catalog_mt_and_ai_flags_onto_hash_candidate(self):
+        provider = self.mod.NapiProjektProvider()
+        search_html = (
+            b'<div class="greyBoxCatcher">'
+            b'<a href="https://www.imdb.com/title/tt0133093/">IMDb</a>'
+            b'<a class="movieTitleCat" href="napisy-matrix">The Matrix (1999)</a>'
+            b'</div>'
+        )
+        rows_html = (
+            b'<table>'
+            b'<tr title="<b>Autor:</b> automat"><a class="tableA" href="napiprojekt:11111111111111111111111111111111">x</a>'
+            b'<p>a</p><p>10 KB</p><p>c</p><p>1:00</p><p>automat</p><p>2025</p></tr>'
+            b'</table>'
+        )
+        provider._http_post = lambda *a, **k: search_html
+        provider._http_get = lambda url, **k: (
+            b"1\n00:00:01,000 --> 00:00:02,000\nCzesc\n"
+            if "dl.php" in url
+            else rows_html
+        )
+        results = provider.search(
+            {
+                "kind": "movie",
+                "title": "The Matrix",
+                "year": 1999,
+                "imdb_id": "tt0133093",
+                "hashes": {"napiprojekt": "11111111111111111111111111111111"},
+            },
+            [{"alpha3": "pol", "alpha2": "pl"}],
+            {},
+        )
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["provider_payload"]["source"], "hash")
+        self.assertIs(results[0]["machine_translated"], True)
+        self.assertIs(results[0]["ai_translated"], False)
+
 
 class _FakeUrlOpenResponse:
     def __init__(self, body):

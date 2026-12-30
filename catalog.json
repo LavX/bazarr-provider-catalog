@@ -1117,7 +1117,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "426039b2f4a001172a371cfeda4451144e47afef6551fd21155640404e6478d6",
+        "bundle_sha256": "1bb2bacae17b7160b44a99f40af5b0c739f69b9240c501395431ef185926c98d",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -1139,6 +1139,12 @@
               "default": false,
               "description": "Include subtitles that the peer marks as AI translated.",
               "title": "Include AI translated subtitles",
+              "type": "boolean"
+            },
+            "include_machine_translated": {
+              "default": false,
+              "description": "Include subtitles that the peer marks as machine translated.",
+              "title": "Include machine-translated subtitles",
               "type": "boolean"
             },
             "library_only": {
@@ -1175,7 +1181,7 @@
         "entry_class": "BazarrPeerProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "17d73719f07fc69b166c01fef62227cbbf2db3a93b001d7ba174516ac4f4c507"
+          "provider.py": "b23074c211b6cd089df8c16932cb425af6addb3310f8afdd38ce11dcc0d3db5a"
         },
         "languages": [
           "ara",
@@ -1269,7 +1275,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.5"
+        "version": "0.1.6"
       }
     },
     {
@@ -3696,7 +3702,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "461a11c7171455df27f066691b100741a53bbfbcba7f51248da5b6d5bfdfcc21",
+        "bundle_sha256": "8feccdce1e20dfa174320b7115d58bc9301bf7c4f7f4b58a3501fa28845737c6",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -4021,7 +4027,7 @@
         "entry_class": "NapiProjektProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "2ce9e9b7e3a0125941b89e6764634df1b2328cb58bebba6ddfcd68e2e5ac2c64"
+          "provider.py": "3380a8b283fdc0bad811aa7b76d924d87f3b61fe1b66b51121400a52e6fbf306"
         },
         "flaresolverr": true,
         "languages": [
@@ -4044,7 +4050,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.13"
+        "version": "0.1.14"
       }
     },
     {
@@ -4959,7 +4965,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "2baf8b45d0d798e2e14bf926fc2fa34f90d592c9b157095eadbb412f7b13f611",
+        "bundle_sha256": "b48c3b9cc5f382943c5f0675e56b579308d225d251260f499aec22ec1b8f6787",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -5009,7 +5015,7 @@
         "entry_class": "OpenSubtitlesComProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "39004e64466a25109ba76d155db04f0ce1c295d7585b7e69c1e62f2a2c04e4ef"
+          "provider.py": "a634253cbf4d2cff1912c14004e3dc6bf82ac27907760331b25ed0e12594ce66"
         },
         "languages": [
           "abk",
@@ -5130,7 +5136,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.16"
+        "version": "0.1.17"
       }
     },
     {
@@ -5214,7 +5220,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "9140af38d66ca0e5ddcfa1de47ac187e46db08a51131c0be556616fb99e42c90",
+        "bundle_sha256": "379ff555ff1c6c1ac7a5b5511a01bde3c787f7ca92d2de9ff26e24d9e42158a9",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -5251,6 +5257,12 @@
               "description": "Optional. FlareSolverr /v1 endpoint, used only if prijevodi-online.org starts answering with a Cloudflare challenge. The site does not challenge requests today, so leave it empty unless searches fail with a Cloudflare error. Sign-in details and session cookies are never sent to FlareSolverr.",
               "title": "FlareSolverr URL",
               "type": "string"
+            },
+            "include_machine_translated": {
+              "default": false,
+              "description": "Include subtitles marked by Prijevodi-Online as machine translated. Off by default.",
+              "title": "Include machine-translated subtitles",
+              "type": "boolean"
             },
             "max_tokens_per_download": {
               "default": "1",
@@ -5304,7 +5316,7 @@
         "entry_class": "PrijevodiOnlineProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "b8a705ba8a59c61ff27b5d9689982f43718ee011e3311caaba5c5893d518eb14"
+          "provider.py": "54edfbd2e768b0f04231a0a15a087a10f06a0312fb5109710fbdd38dfb6b3f60"
         },
         "flaresolverr": true,
         "languages": [
@@ -5337,7 +5349,7 @@
           "episode",
           "movie"
         ],
-        "version": "0.3.5"
+        "version": "0.3.6"
       }
     },
     {
@@ -7669,13 +7681,13 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "44271fd63d3ac4c5ad15aa1cd9ece6d35d58b0b78550515bf02a80ee97cb5af7",
+        "bundle_sha256": "867cc64746c4c14cc21a9bc9db613db86cf762142c1b1fa8a036ab7fc3bc0486",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
             "include_machine_translated": {
-              "default": true,
-              "description": "When off, only return the original-language file. The site caches Google-Translate-derived files from previous visitors; toggle this off if you do not want them.",
+              "default": false,
+              "description": "When off, only return the original-language file. The site caches Google-Translate-derived files from previous visitors; enable this only if you want them.",
               "title": "Include machine-translated subtitles",
               "type": "boolean"
             },
@@ -7705,7 +7717,7 @@
         "entry_class": "SubtitlecatProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "88fe84f817f2c955ea06527b10ffeca201d290cd5a24e95387c6baa187c49b50"
+          "provider.py": "9f8afc8a0f03cdb48ea192f456e1264a78a4e1589659d029adefe9c24fcb70e9"
         },
         "languages": [
           "eng",
@@ -7778,7 +7790,7 @@
           "movie",
           "episode"
         ],
-        "version": "0.1.11"
+        "version": "0.1.12"
       }
     },
     {
