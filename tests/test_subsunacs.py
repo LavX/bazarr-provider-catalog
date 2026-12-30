@@ -375,6 +375,76 @@ class SubsUnacsProviderTests(unittest.TestCase):
         )
         self.assertEqual(base64.b64decode(content["content_b64"]), b"1\n00:00:01,000 --> 00:00:02,000\nHello\n")
 
+    def test_download_detail_page_rejects_forced_only_for_normal_request(self):
+        provider = self.mod.SubsUnacsProvider()
+        seen_urls = []
+
+        def get_stub(url, timeout=10, referer=None):
+            del timeout, referer
+            seen_urls.append(url)
+            if "getentry.php" in url:
+                return b"1\r\n00:00:01,000 --> 00:00:02,000\r\nForced\r\n"
+            return DETAIL_FORCED_ONLY
+
+        provider._http_get = get_stub
+        with self.assertRaisesRegex(ValueError, "language variant"):
+            provider.download(
+                {"download_url": "https://subsunacs.net/subtitles/Dune-144478/", "filename": "Dune"},
+                {"alpha3": "eng", "alpha2": "en", "forced": False, "hi": False},
+                {},
+            )
+        self.assertEqual(seen_urls, ["https://subsunacs.net/subtitles/Dune-144478/"])
+
+        content = provider.download(
+            {"download_url": "https://subsunacs.net/subtitles/Dune-144478/", "filename": "Dune"},
+            {"alpha3": "eng", "alpha2": "en", "forced": True, "hi": False},
+            {},
+        )
+        self.assertEqual(base64.b64decode(content["content_b64"]), b"1\n00:00:01,000 --> 00:00:02,000\nForced\n")
+
+    def test_download_detail_page_filters_season_pack_by_season_and_episode(self):
+        provider = self.mod.SubsUnacsProvider()
+        seen_urls = []
+
+        def get_stub(url, timeout=10, referer=None):
+            del timeout, referer
+            seen_urls.append(url)
+            if "getentry.php" in url:
+                return b"1\r\n00:00:01,000 --> 00:00:02,000\r\nEpisode 2\r\n"
+            return DETAIL_GOT
+
+        provider._http_get = get_stub
+        content = provider.download(
+            {
+                "download_url": "https://subsunacs.net/subtitles/Game_Of_Thrones_Season_1-70362/",
+                "filename": "Game Of Thrones",
+                "season": 1,
+                "episode": 2,
+            },
+            {"alpha3": "bul", "alpha2": "bg"},
+            {},
+        )
+        self.assertEqual(
+            seen_urls,
+            [
+                "https://subsunacs.net/subtitles/Game_Of_Thrones_Season_1-70362/",
+                "https://subsunacs.net/getentry.php?id=70362&ei=1",
+            ],
+        )
+        self.assertEqual(base64.b64decode(content["content_b64"]), b"1\n00:00:01,000 --> 00:00:02,000\nEpisode 2\n")
+
+        with self.assertRaisesRegex(ValueError, "S01E99"):
+            provider.download(
+                {
+                    "download_url": "https://subsunacs.net/subtitles/Game_Of_Thrones_Season_1-70362/",
+                    "filename": "Game Of Thrones",
+                    "season": 1,
+                    "episode": 99,
+                },
+                {"alpha3": "bul", "alpha2": "bg"},
+                {},
+            )
+
     def test_search_keeps_generic_resolution_file_for_other_episodes(self):
         # Without the fix, "720p" is parsed as S07E20 and the file is dropped for S01E05.
         self.assertTrue(

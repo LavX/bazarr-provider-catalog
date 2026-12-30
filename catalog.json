@@ -7497,7 +7497,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "c9a87e34bc846aa6d0674bcf65db03f1033a74def05a3d49248a282ab648557c",
+        "bundle_sha256": "f7f23e7a66c4edf115f9b1429b55a954972b26ee2549ac6eceabf03cac37144a",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -7527,7 +7527,7 @@
         "entry_class": "SubsUnacsProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "187dd989f434873f2e64a8abe1a0c898ee9e2614a4b6b01b78054d1d10d20cde"
+          "provider.py": "d49512cdc3183674634678a2f215abb91c1e62612f5b39304cec6076c54586f2"
         },
         "languages": [
           "bul",
