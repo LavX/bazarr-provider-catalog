@@ -987,7 +987,116 @@ class SubtitlecatProviderSearchTests(unittest.TestCase):
         )
         self.assertEqual(len(br_off), 1)
         self.assertIs(br_off[0]["machine_translated"], False)
+        self.assertEqual(br_off[0]["id"], "subtitlecat-21-por-br")
+        self.assertEqual(br_off[0]["filename"], "subtitlecat.21.pt-BR.srt")
         self.assertTrue(br_off[0]["provider_payload"]["subtitle_url"].endswith("region-pt-BR.srt"))
+
+        # Bare pt (Portugal) source vs pt-BR anchor is MT (symmetric).
+        self.assertFalse(self.mod._source_matches_anchor("pt", "pt-BR"))
+        self.assertFalse(self.mod._source_matches_anchor("pt-BR", "pt"))
+        self.assertTrue(self.mod._source_matches_anchor("pt", "pt"))
+        self.assertTrue(self.mod._source_matches_anchor("pt", "pt-PT"))
+        self.assertTrue(self.mod._source_matches_anchor("pt-PT", "pt"))
+
+        # Requesting zh-CN + zh-TW together yields distinct candidate IDs and filenames.
+        both_zh = provider.search(
+            video={"kind": "movie", "title": "Region", "year": 2024},
+            languages=[
+                {"alpha3": "zho", "alpha2": "zh", "country_alpha2": "CN"},
+                {"alpha3": "zho", "alpha2": "zh", "country_alpha2": "TW"},
+            ],
+            config={"include_machine_translated": True},
+        )
+        self.assertEqual({r["id"] for r in both_zh}, {"subtitlecat-20-zho-cn", "subtitlecat-20-zho-tw"})
+        self.assertEqual(
+            {r["filename"] for r in both_zh},
+            {"subtitlecat.20.zh-CN.srt", "subtitlecat.20.zh-TW.srt"},
+        )
+
+    def test_regional_request_does_not_fallback_to_wrong_region(self):
+        search_url = "https://www.subtitlecat.com/index.php?search=SingleRegion%202024"
+        loose_url = "https://www.subtitlecat.com/index.php?search=SingleRegion"
+        search_html = (
+            b'<table>'
+            b'<tr><td><a href="subs/30/SingleRegion_zh.html">SingleRegion 2024</a> (translated from Chinese)</td></tr>'
+            b'<tr><td><a href="subs/31/SingleRegion_pt.html">SingleRegion 2024</a> (translated from Portuguese)</td></tr>'
+            b'</table>'
+        )
+        # Only zh-CN anchor exists; requesting zh-TW must NOT return zh-CN.
+        zh_only_cn = (
+            b'<a id="download_zh-CN" href="/subs/30/single-zh-CN.srt">ZH-CN</a>'
+            b'Single-zh-CN-orig.srt'
+        )
+        # Only bare pt (Portugal) anchor exists; requesting pt-BR must NOT return pt.
+        pt_only_pt = (
+            b'<a id="download_pt" href="/subs/31/single-pt.srt">PT</a>'
+            b'Single-pt-orig.srt'
+        )
+        responses = {
+            search_url: search_html,
+            loose_url: b"<html></html>",
+            "https://www.subtitlecat.com/subs/30/SingleRegion_zh.html": zh_only_cn,
+            "https://www.subtitlecat.com/subs/31/SingleRegion_pt.html": pt_only_pt,
+        }
+        provider, _ = self._provider_with_stub(responses)
+        self.assertEqual(
+            provider.search(
+                video={"kind": "movie", "title": "SingleRegion", "year": 2024},
+                languages=[{"alpha3": "zho", "alpha2": "zh", "country_alpha2": "TW"}],
+                config={"include_machine_translated": False},
+            ),
+            [],
+        )
+        self.assertEqual(
+            provider.search(
+                video={"kind": "movie", "title": "SingleRegion", "year": 2024},
+                languages=[{"alpha3": "por", "alpha2": "pt", "country_alpha2": "BR"}],
+                config={"include_machine_translated": True},
+            ),
+            [],
+        )
+        # Requesting pt-PT accepts bare download_pt as Portugal Portuguese.
+        pt_pt = provider.search(
+            video={"kind": "movie", "title": "SingleRegion", "year": 2024},
+            languages=[{"alpha3": "por", "alpha2": "pt", "country_alpha2": "PT"}],
+            config={"include_machine_translated": False},
+        )
+        self.assertEqual(len(pt_pt), 1)
+        self.assertIs(pt_pt[0]["machine_translated"], False)
+        self.assertEqual(pt_pt[0]["id"], "subtitlecat-31-por-pt")
+
+    def test_foreign_source_rows_filtered_before_per_query_cap(self):
+        search_url = "https://www.subtitlecat.com/index.php?search=Buried%202024"
+        rows = []
+        for idx in range(self.mod.MAX_CANDIDATES_PER_QUERY + 2):
+            rows.append(
+                f'<tr><td><a href="subs/{400 + idx}/Buried_2024_pt_{idx}.html">Buried 2024 PT {idx}</a> '
+                f'(translated from Portuguese)</td></tr>'.encode()
+            )
+        rows.append(
+            b'<tr><td><a href="subs/999/Buried_2024_en.html">Buried 2024 EN</a> '
+            b'(translated from English)</td></tr>'
+        )
+        search_html = b"<table>" + b"".join(rows) + b"</table>"
+        en_detail = (
+            b'<a id="download_en" href="/subs/999/buried-en.srt">EN</a>'
+            b'Buried.English-orig.srt'
+        )
+        responses = {
+            search_url: search_html,
+            "https://www.subtitlecat.com/subs/999/Buried_2024_en.html": en_detail,
+        }
+        provider, called = self._provider_with_stub(responses)
+        results = provider.search(
+            video={"kind": "movie", "title": "Buried", "year": 2024},
+            languages=[{"alpha3": "eng", "alpha2": "en"}],
+            config={"include_machine_translated": False},
+        )
+        self.assertEqual([r["id"] for r in results], ["subtitlecat-999-eng"])
+        self.assertEqual(
+            called,
+            [search_url, "https://www.subtitlecat.com/subs/999/Buried_2024_en.html"],
+        )
 
 
 class _FakeClock:

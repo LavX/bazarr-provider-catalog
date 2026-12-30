@@ -725,14 +725,12 @@ def _source_matches_anchor(source_tag, anchor_tag):
     anc_base, anc_reg = _split_lang_tag(anchor_tag)
     if not src_base or src_base != anc_base:
         return False
+    if src_base == "pt":
+        src_eff = src_reg or "PT"
+        anc_eff = anc_reg or "PT"
+        return src_eff == anc_eff
     if src_reg and anc_reg:
         return src_reg == anc_reg
-    # On SubtitleCat, bare ``pt`` is Portuguese (Portugal), distinct from ``pt-BR``.
-    if src_base == "pt":
-        if src_reg == "BR" and anc_reg is None:
-            return False
-        if src_reg == "PT" and anc_reg == "BR":
-            return False
     return True
 
 
@@ -1031,12 +1029,25 @@ def _requested_spec_for(language):
 
 
 def _select_detail_variant(entries, req_region, effective_source, include_mt):
-    """Pick the best ``(tag, url)`` anchor from a base language's variants."""
+    """Pick the best ``(tag, url)`` anchor from a base language's variants.
+
+    When ``req_region`` is specified, returns ``None`` rather than falling back
+    to a conflicting regional variant (for example, never serves ``zh-CN`` as
+    ``zh-TW`` or bare ``pt`` as ``pt-BR``). Bare ``pt`` is accepted for
+    ``req_region == "PT"`` because SubtitleCat uses ``download_pt`` for
+    Portuguese (Portugal).
+    """
     if req_region:
         for tag, url in entries:
             _, anc_reg = _split_lang_tag(tag)
             if anc_reg == req_region:
                 return (tag, url)
+        if req_region == "PT":
+            for tag, url in entries:
+                anc_base, anc_reg = _split_lang_tag(tag)
+                if anc_base == "pt" and anc_reg is None:
+                    return (tag, url)
+        return None
     if effective_source and not include_mt:
         for tag, url in entries:
             if _source_matches_anchor(effective_source, tag):
@@ -1364,23 +1375,23 @@ class SubtitlecatProvider:
                     break
                 raise
             searched = True
-            # Apply MAX_CANDIDATES_PER_QUERY after dedup, otherwise the
-            # precise query can fill the first ``N`` slots with IDs that
-            # appear again in the loose page and starve the fallback of
-            # any new candidates to process.
+            # Apply MAX_CANDIDATES_PER_QUERY after dedup and known foreign-source
+            # filtering so foreign-source rows at the top of the page cannot
+            # crowd out original-language rows further down.
             new_candidates = []
             for entry in parse_search_results(html):
                 if entry["detail_id"] in seen_ids:
                     continue
                 seen_ids.add(entry["detail_id"])
+                row_source = entry.get("source_language")
+                if not include_mt and row_source is not None:
+                    if not _source_matches_request(row_source, requested_specs):
+                        continue
                 new_candidates.append(entry)
                 if len(new_candidates) >= MAX_CANDIDATES_PER_QUERY:
                     break
             for candidate in new_candidates:
                 row_source = candidate.get("source_language")
-                if not include_mt and row_source is not None:
-                    if not _source_matches_request(row_source, requested_specs):
-                        continue
                 timeout = self._next_request_timeout(config, deadline)
                 if timeout is None:
                     # Out of budget: keep what the finished detail pages
@@ -1408,9 +1419,12 @@ class SubtitlecatProvider:
                         continue
                     seen_urls = set()
                     for req_region in requested_by_base[alpha2]:
-                        anchor_tag, srt_url = _select_detail_variant(
+                        selected = _select_detail_variant(
                             entries, req_region, effective_source, include_mt
                         )
+                        if selected is None:
+                            continue
+                        anchor_tag, srt_url = selected
                         if srt_url in seen_urls:
                             continue
                         is_mt = not _source_matches_anchor(effective_source, anchor_tag)
@@ -1426,14 +1440,16 @@ class SubtitlecatProvider:
                         }
                         if req_region:
                             language_obj["country_alpha2"] = req_region
+                        id_lang = f"{alpha3}-{req_region.lower()}" if req_region else alpha3
+                        file_lang = f"{alpha2}-{req_region}" if req_region else alpha2
                         results.append(
                             {
                                 "provider": PROVIDER_ID,
-                                "id": f"subtitlecat-{candidate['detail_id']}-{alpha3}",
+                                "id": f"subtitlecat-{candidate['detail_id']}-{id_lang}",
                                 "language": language_obj,
                                 "release_info": candidate["title"],
                                 "filename": (
-                                    f"subtitlecat.{candidate['detail_id']}.{alpha2}.srt"
+                                    f"subtitlecat.{candidate['detail_id']}.{file_lang}.srt"
                                 ),
                                 "matches": derive_matches(video, candidate["title"]),
                                 "score": score,
