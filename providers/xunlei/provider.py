@@ -196,7 +196,7 @@ def compute_xunlei_cid(path):
         file_size = os.path.getsize(path)
         if file_size <= 0:
             return None
-        digest = hashlib.sha1()
+        digest = hashlib.sha1(usedforsecurity=False)
         with open(path, "rb") as handle:
             if file_size < _CID_SMALL_FILE_THRESHOLD:
                 data = handle.read(file_size)

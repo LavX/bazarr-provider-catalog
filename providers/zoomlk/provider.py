@@ -236,7 +236,7 @@ def _extract_download_links(content_html, page_url):
 
 def _clean_title(text):
     cleaned = _SINHALA_SUFFIX_RE.sub("", str(text or "")).strip()
-    cleaned = re.sub(r"\([^)]*[\u0d80-\u0dff][^)]*\)", "", cleaned)
+    cleaned = re.sub(r"\([^)\u0d80-\u0dff]*[\u0d80-\u0dff][^)]*\)", "", cleaned)
     return _WS_RE.sub(" ", cleaned).strip(" -:\u2013")
 
 

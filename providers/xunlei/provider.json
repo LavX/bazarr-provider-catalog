@@ -1,6 +1,6 @@
 {
   "api_version": "bazarr.provider-hub.v1",
-  "bundle_sha256": "aee2ee158539f80a619cc13d6135381328d1c7df8a45a6338ce307e49a55b8c4",
+  "bundle_sha256": "3a41496d55e75c95cdef2da0e5e78b64b3358ad6c4b2c03493f71c8240bc7c61",
   "config_schema": {
     "additionalProperties": false,
     "properties": {},
@@ -13,7 +13,7 @@
   "entry_class": "XunleiProvider",
   "entry_module": "provider",
   "files": {
-    "provider.py": "c0331a52ca25e9eb8f8af7788ccee7cad40bd0a8531d173e3d8de62ce5fa1a04"
+    "provider.py": "168559b5e5380d359526fe80165d39e9ede4ff6d88a168f68ce06fde17c63351"
   },
   "languages": [
     "eng",

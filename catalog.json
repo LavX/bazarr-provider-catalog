@@ -8246,7 +8246,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "6d67cdabed87f12e9aa48c70546d50e41149f99ae5e25861173f70aec6acc849",
+        "bundle_sha256": "ded5093f5ac2e4eda9b9c25089e484aa4767ab33f2eb5f40f5f284d3621ac791",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -8276,7 +8276,7 @@
         "entry_class": "Subtitles4FreeProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "c35ca3d051ef9e4aac148174ca5137ffc7885f40d676c8a6b3dac98841afbaed"
+          "provider.py": "0b5158335cb50d7d0c1632fd125da6340f932b33851cbf59e505bf560ce9ea1e"
         },
         "languages": [
           "abk",
@@ -10704,7 +10704,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "aee2ee158539f80a619cc13d6135381328d1c7df8a45a6338ce307e49a55b8c4",
+        "bundle_sha256": "3a41496d55e75c95cdef2da0e5e78b64b3358ad6c4b2c03493f71c8240bc7c61",
         "config_schema": {
           "additionalProperties": false,
           "properties": {},
@@ -10717,7 +10717,7 @@
         "entry_class": "XunleiProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "c0331a52ca25e9eb8f8af7788ccee7cad40bd0a8531d173e3d8de62ce5fa1a04"
+          "provider.py": "168559b5e5380d359526fe80165d39e9ede4ff6d88a168f68ce06fde17c63351"
         },
         "languages": [
           "eng",
@@ -11448,7 +11448,7 @@
     {
       "manifest": {
         "api_version": "bazarr.provider-hub.v1",
-        "bundle_sha256": "5015dffe9c250374f4036337912cc51feef05d11063e90367cdeb85aa3ffeed5",
+        "bundle_sha256": "159d6a457f3d5c73944af8e235ca5666896b8ef0ad471d84fe59c7187041ae9b",
         "config_schema": {
           "additionalProperties": false,
           "properties": {
@@ -11470,7 +11470,7 @@
         "entry_class": "ZoomLkProvider",
         "entry_module": "provider",
         "files": {
-          "provider.py": "2a2434d820a178ea720534fbd4585b161784f72ceba44f2cb7d06b530b0188a7"
+          "provider.py": "811248fde0ee26546255a5d0656eaaab384fd67503cb930cc8a5ff3456fe5f16"
         },
         "languages": [
           "sin"

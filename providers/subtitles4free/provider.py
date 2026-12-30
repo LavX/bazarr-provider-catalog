@@ -1016,11 +1016,10 @@ def _absolute_url(url):
 
 def _imdb_numeric_id(value):
     value = _coerce_text(value)
-    match = re.search(r"(?:tt)?0*(\d+)", value, re.I)
+    match = re.search(r"(?:tt)?(\d+)", value, re.I)
     if not match:
         return ""
-    num = match.group(1)
-    return num if num != "0" else ""
+    return match.group(1).lstrip("0")
 
 
 def _coerce_int(value):
